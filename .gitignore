@@ -20,7 +20,13 @@ CMakeUserPresets.json
 # Local third-party checkouts (tsunami-core is consumed as a sibling repo).
 /extern/
 
+# Packaged releases: CPack rebuilds them from the tree, and one archive is tens
+# of megabytes. The pattern is generator-agnostic — ZIP and WiX share the base
+# name, so an .msi at the root would otherwise slip in.
+/NskTSH-TsunamiSimUI-*
+
 # Misc
 .claude/
+/.codex-tmp/
 _*
 *.log

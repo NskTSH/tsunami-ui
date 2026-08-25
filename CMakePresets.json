@@ -7,60 +7,74 @@
     },
     "configurePresets": [
         {
-            "name": "msvc-debug",
-            "displayName": "MSVC 2022 Debug",
-            "description": "Visual Studio 2022 x64 Debug with Qt 6.11.0 MSVC",
-            "generator": "Visual Studio 17 2022",
-            "architecture": "x64",
-            "binaryDir": "${sourceDir}/build-msvc",
+            "name": "qt-base",
+            "hidden": true,
             "cacheVariables": {
-                "CMAKE_PREFIX_PATH": "D:/Qt/6.11.0/msvc2022_64"
+                "BUILD_TESTING": "ON",
+                "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}"
             }
         },
         {
-            "name": "msvc-release",
-            "displayName": "MSVC 2022 Release",
-            "description": "Visual Studio 2022 x64 Release with Qt 6.11.0 MSVC",
+            "name": "windows-msvc-x64",
+            "displayName": "Windows x64 UI architecture",
+            "description": "Machine-independent Visual Studio 2022 preset; set QT_ROOT_DIR or override it in CMakeUserPresets.json",
+            "inherits": "qt-base",
             "generator": "Visual Studio 17 2022",
             "architecture": "x64",
-            "binaryDir": "${sourceDir}/build-msvc",
+            "binaryDir": "${sourceDir}/out/build/windows-msvc-x64"
+        },
+        {
+            "name": "msvc-release",
+            "displayName": "Compatibility alias: Windows x64 Release",
+            "inherits": "windows-msvc-x64"
+        },
+        {
+            "name": "msvc-debug",
+            "displayName": "Compatibility alias: Windows x64 Debug",
+            "inherits": "windows-msvc-x64"
+        },
+        {
+            "name": "windows-mingw-x64-release",
+            "displayName": "Windows MinGW x64 Release",
+            "description": "Machine-independent Ninja preset; put the compiler and Ninja on PATH and set QT_ROOT_DIR",
+            "inherits": "qt-base",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/windows-mingw-x64-release",
             "cacheVariables": {
-                "CMAKE_PREFIX_PATH": "D:/Qt/6.11.0/msvc2022_64"
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "windows-mingw-x64-debug",
+            "displayName": "Windows MinGW x64 Debug",
+            "description": "Machine-independent Ninja preset; put the compiler and Ninja on PATH and set QT_ROOT_DIR",
+            "inherits": "qt-base",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/windows-mingw-x64-debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
             }
         },
         {
             "name": "mingw-release",
-            "displayName": "MinGW Release",
-            "description": "Qt 6.11.0 MinGW 13.1 Release build",
-            "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build-release",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release",
-                "CMAKE_PREFIX_PATH": "D:/Qt/6.11.0/mingw_64",
-                "CMAKE_CXX_COMPILER": "D:/Qt/Tools/mingw1310_64/bin/g++.exe",
-                "CMAKE_C_COMPILER": "D:/Qt/Tools/mingw1310_64/bin/gcc.exe",
-                "CMAKE_MAKE_PROGRAM": "D:/Qt/Tools/Ninja/ninja.exe"
-            }
+            "displayName": "Compatibility alias: Windows MinGW Release",
+            "inherits": "windows-mingw-x64-release"
         },
         {
             "name": "mingw-debug",
-            "displayName": "MinGW Debug",
-            "description": "Qt 6.11.0 MinGW 13.1 Debug build",
-            "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build-debug",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
-                "CMAKE_PREFIX_PATH": "D:/Qt/6.11.0/mingw_64",
-                "CMAKE_CXX_COMPILER": "D:/Qt/Tools/mingw1310_64/bin/g++.exe",
-                "CMAKE_C_COMPILER": "D:/Qt/Tools/mingw1310_64/bin/gcc.exe",
-                "CMAKE_MAKE_PROGRAM": "D:/Qt/Tools/Ninja/ninja.exe"
-            }
+            "displayName": "Compatibility alias: Windows MinGW Debug",
+            "inherits": "windows-mingw-x64-debug"
         }
     ],
     "buildPresets": [
         {
-            "name": "msvc-debug",
-            "configurePreset": "msvc-debug",
+            "name": "windows-msvc-x64-release",
+            "configurePreset": "windows-msvc-x64",
+            "configuration": "Release"
+        },
+        {
+            "name": "windows-msvc-x64-debug",
+            "configurePreset": "windows-msvc-x64",
             "configuration": "Debug"
         },
         {
@@ -69,12 +83,42 @@
             "configuration": "Release"
         },
         {
+            "name": "msvc-debug",
+            "configurePreset": "msvc-debug",
+            "configuration": "Debug"
+        },
+        {
+            "name": "windows-mingw-x64-release",
+            "configurePreset": "windows-mingw-x64-release"
+        },
+        {
+            "name": "windows-mingw-x64-debug",
+            "configurePreset": "windows-mingw-x64-debug"
+        },
+        {
             "name": "mingw-release",
             "configurePreset": "mingw-release"
         },
         {
             "name": "mingw-debug",
             "configurePreset": "mingw-debug"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "windows-msvc-x64-release",
+            "configurePreset": "windows-msvc-x64",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "windows-mingw-x64-release",
+            "configurePreset": "windows-mingw-x64-release",
+            "output": {
+                "outputOnFailure": true
+            }
         }
     ]
 }

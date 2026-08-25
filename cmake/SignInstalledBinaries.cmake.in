@@ -1,0 +1,20 @@
+find_program(_signtool signtool REQUIRED)
+file(GLOB _executables
+    "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/*.exe"
+    "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/tools/*.exe"
+    "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/simulator/*.exe")
+foreach(_file IN LISTS _executables)
+    execute_process(
+        COMMAND "${_signtool}" sign /sha1 "@TSUNAMI_SIGNING_CERT_SHA1@"
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "${_file}"
+        RESULT_VARIABLE _sign_result)
+    if(NOT _sign_result EQUAL 0)
+        message(FATAL_ERROR "Authenticode signing failed for ${_file}")
+    endif()
+    execute_process(
+        COMMAND "${_signtool}" verify /pa /all "${_file}"
+        RESULT_VARIABLE _verify_result)
+    if(NOT _verify_result EQUAL 0)
+        message(FATAL_ERROR "Authenticode verification failed for ${_file}")
+    endif()
+endforeach()

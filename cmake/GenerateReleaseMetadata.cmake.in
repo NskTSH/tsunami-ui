@@ -1,0 +1,57 @@
+set(_install_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+file(GLOB_RECURSE _payload LIST_DIRECTORIES false "${_install_root}/*")
+list(FILTER _payload EXCLUDE REGEX "/(SHA256SUMS|build-provenance.json|sbom.spdx.json)$")
+list(SORT _payload)
+
+string(TIMESTAMP _created "%Y-%m-%dT%H:%M:%SZ" UTC)
+set(_checksums "")
+set(_spdx_files "")
+set(_relationships "")
+set(_index 0)
+foreach(_file IN LISTS _payload)
+    file(RELATIVE_PATH _relative "${_install_root}" "${_file}")
+    string(REPLACE "\\" "/" _relative "${_relative}")
+    file(SHA256 "${_file}" _sha256)
+    string(APPEND _checksums "${_sha256}  ${_relative}\n")
+    math(EXPR _index "${_index} + 1")
+    if(NOT _spdx_files STREQUAL "")
+        string(APPEND _spdx_files ",\n")
+        string(APPEND _relationships ",\n")
+    endif()
+    string(REPLACE "\\" "\\\\" _json_name "${_relative}")
+    string(REPLACE "\"" "\\\"" _json_name "${_json_name}")
+    string(APPEND _spdx_files
+        "    {\"SPDXID\":\"SPDXRef-File-${_index}\",\"fileName\":\"./${_json_name}\",\"checksums\":[{\"algorithm\":\"SHA256\",\"checksumValue\":\"${_sha256}\"}]}")
+    string(APPEND _relationships
+        "    {\"spdxElementId\":\"SPDXRef-Package\",\"relationshipType\":\"CONTAINS\",\"relatedSpdxElement\":\"SPDXRef-File-${_index}\"}")
+endforeach()
+
+file(WRITE "${_install_root}/SHA256SUMS" "${_checksums}")
+file(WRITE "${_install_root}/build-provenance.json"
+    "{\n"
+    "  \"schema_version\": 1,\n"
+    "  \"product\": \"TsunamiSimUI\",\n"
+    "  \"version\": \"@PROJECT_VERSION@\",\n"
+    "  \"source_revision\": \"@TSUNAMI_SOURCE_REVISION@\",\n"
+    "  \"source_dirty\": @TSUNAMI_SOURCE_DIRTY@,\n"
+    "  \"generator\": \"@CMAKE_GENERATOR@\",\n"
+    "  \"compiler\": \"@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@\",\n"
+    "  \"system\": \"@CMAKE_SYSTEM_NAME@ @CMAKE_SYSTEM_PROCESSOR@\",\n"
+    "  \"windows_runtime_bundled\": @TSUNAMI_WINDOWS_RUNTIME_BUNDLED_JSON@,\n"
+    "  \"msvc_redist_version\": \"@TSUNAMI_MSVC_REDIST_VERSION@\",\n"
+    "  \"dxc_runtime_bundled\": @TSUNAMI_DXC_RUNTIME_BUNDLED_JSON@,\n"
+    "  \"created_utc\": \"${_created}\",\n"
+    "  \"authenticode_required\": @TSUNAMI_SIGNING_REQUIRED_JSON@\n"
+    "}\n")
+file(WRITE "${_install_root}/sbom.spdx.json"
+    "{\n"
+    "  \"spdxVersion\": \"SPDX-2.3\",\n"
+    "  \"dataLicense\": \"CC0-1.0\",\n"
+    "  \"SPDXID\": \"SPDXRef-DOCUMENT\",\n"
+    "  \"name\": \"NskTSH-TsunamiSimUI-@PROJECT_VERSION@\",\n"
+    "  \"documentNamespace\": \"https://github.com/NskTSH/tsunami-ui/spdx/@PROJECT_VERSION@/@TSUNAMI_SOURCE_REVISION@\",\n"
+    "  \"creationInfo\": {\"created\": \"${_created}\", \"creators\": [\"Tool: CMake-@CMAKE_VERSION@\"]},\n"
+    "  \"packages\": [{\"name\":\"TsunamiSimUI\",\"SPDXID\":\"SPDXRef-Package\",\"versionInfo\":\"@PROJECT_VERSION@\",\"downloadLocation\":\"NOASSERTION\",\"filesAnalyzed\":true,\"licenseConcluded\":\"Apache-2.0\",\"licenseDeclared\":\"Apache-2.0\",\"copyrightText\":\"Copyright 2026 NskTSH\"}],\n"
+    "  \"files\": [\n${_spdx_files}\n  ],\n"
+    "  \"relationships\": [\n${_relationships}\n  ]\n"
+    "}\n")

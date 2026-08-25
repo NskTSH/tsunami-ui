@@ -1,0 +1,8 @@
+# CPack evaluates this file once per selected generator. Archive consumers
+# need a single extraction root, while MSI upgrades need a stable install tree
+# whose directory name does not contain the package version.
+if(CPACK_GENERATOR STREQUAL "WIX")
+    set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+else()
+    set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+endif()
