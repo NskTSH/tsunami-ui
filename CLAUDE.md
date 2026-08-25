@@ -1,10 +1,12 @@
 # Инструкции для Claude Code — tsunami-ui
 
 ## Build & Test
-- Configure: `cmake -B build -DCMAKE_PREFIX_PATH=<path-to-Qt6>` (core берётся из соседнего `../tsunami-core`).
-  Если core не сосед — `-DTSUNAMI_CORE_DIR=<path-to-tsunami-core>`.
-- Build: `cmake --build build --config Release`.
-- Запуск: `build/Release/TsunamiSimUI` (или `build_and_run.bat`).
+- Кит задаётся переменной окружения: `$env:QT_ROOT_DIR = '<path-to-Qt6>'` (core берётся из соседнего
+  `../tsunami-core`; если core не сосед — `-DTSUNAMI_CORE_DIR=<path-to-tsunami-core>`).
+- Configure: `cmake --preset windows-msvc-x64`. Build: `cmake --build --preset windows-msvc-x64-release`.
+- Tests: `ctest --preset windows-msvc-x64-release`.
+- Дерево сборки — `out/build/windows-msvc-x64/Release` (или `build_and_run.bat` для MinGW-кита).
+- UI не запускать без аргументов; для проверки — `--release-smoke` / `--workspace-smoke`.
 
 ## Зависимость от core
 - UI подключает header-only таргет `NskTSH::tsunami-io` из `tsunami-core` (**соседний репозиторий** по конвенции, НЕ submodule, НЕ DLL).
@@ -16,9 +18,8 @@
   нет — кнопка Launch disabled.
 
 ## Конвенция путей (ОБЯЗАТЕЛЬНО)
-- Данные: `$NSKTSH_DATA` (default `../Data` — папка уровнем выше репо).
-- Результаты: `$NSKTSH_RESULTS` (default `../Results`).
-- Без абсолютных путей `F:\`.
+- UI не разрешает `$NSKTSH_DATA` / `$NSKTSH_RESULTS` сам — батиметрию и результаты выбирают явно.
+- Без абсолютных путей `F:\` и без путей конкретной машины в файлах репозитория.
 
 ## Не трогать
 - Каталоги сборки (`build*/`, `.vs/`, `x64/`), бинарники Qt.

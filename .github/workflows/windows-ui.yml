@@ -1,0 +1,63 @@
+name: Windows UI architecture
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ui-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui-contract:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out UI
+        uses: actions/checkout@v6
+        with:
+          path: tsunami-ui
+          persist-credentials: false
+
+      - name: Check out shared core
+        uses: actions/checkout@v6
+        with:
+          repository: NskTSH/tsunami-core
+          path: tsunami-core
+          persist-credentials: false
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.*
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Configure UI graph
+        working-directory: tsunami-ui
+        run: cmake --preset windows-msvc-x64
+
+      - name: Build UI graph
+        working-directory: tsunami-ui
+        run: cmake --build --preset windows-msvc-x64-release
+
+      - name: Test UI contracts
+        working-directory: tsunami-ui
+        run: ctest --preset windows-msvc-x64-release
+
+      - name: Archive UI evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-ui-contract-${{ github.run_id }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            tsunami-ui/out/build/windows-msvc-x64/Release/*.exe
+            tsunami-ui/out/build/windows-msvc-x64/Release/*.pdb
+            tsunami-ui/out/build/windows-msvc-x64/Testing/Temporary/**
