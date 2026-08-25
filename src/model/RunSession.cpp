@@ -1,11 +1,34 @@
 #include "RunSession.h"
 
-#include <QFile>
-#include <QJsonDocument>
-
 RunSession::RunSession(QObject* parent)
     : QObject(parent)
 {
+}
+
+void RunSession::reset()
+{
+    state_ = State::Idle;
+    currentTimestep_ = 0;
+    totalTimesteps_ = 0;
+    exitCode_ = -1;
+    parPath_.clear();
+    bathymetryPath_.clear();
+    simulatorPath_.clear();
+    arguments_.clear();
+    outputDir_.clear();
+    log_.clear();
+    startTime_ = {};
+    endTime_ = {};
+    telemetry_.reset();
+    emit stateChanged(state_);
+    emit progressChanged(currentTimestep_, totalTimesteps_);
+    emit telemetryChanged();
+}
+
+void RunSession::setTelemetry(const RunTelemetry& telemetry)
+{
+    telemetry_ = telemetry;
+    emit telemetryChanged();
 }
 
 void RunSession::setState(State s)
@@ -26,38 +49,4 @@ void RunSession::appendLog(const QString& text)
 {
     log_ += text;
     emit logAppended(text);
-}
-
-QJsonObject RunSession::toManifest() const
-{
-    QJsonObject obj;
-    obj["parFile"] = parPath_;
-    obj["outputDir"] = outputDir_;
-    obj["startTime"] = startTime_.toString(Qt::ISODate);
-    obj["endTime"] = endTime_.toString(Qt::ISODate);
-    obj["exitCode"] = exitCode_;
-    obj["totalTimesteps"] = totalTimesteps_;
-    obj["lastTimestep"] = currentTimestep_;
-
-    QString stateStr;
-    switch (state_) {
-        case State::Idle:      stateStr = "idle"; break;
-        case State::Running:   stateStr = "running"; break;
-        case State::Finished:  stateStr = "finished"; break;
-        case State::Failed:    stateStr = "failed"; break;
-        case State::Cancelled: stateStr = "cancelled"; break;
-    }
-    obj["state"] = stateStr;
-
-    return obj;
-}
-
-bool RunSession::saveManifest(const QString& path) const
-{
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return false;
-
-    file.write(QJsonDocument(toManifest()).toJson());
-    return true;
 }

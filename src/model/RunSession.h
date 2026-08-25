@@ -2,18 +2,24 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QDateTime>
-#include <QJsonObject>
+
+#include <optional>
+
+#include "RunTelemetry.h"
 
 class RunSession : public QObject
 {
     Q_OBJECT
 
 public:
-    enum class State { Idle, Running, Finished, Failed, Cancelled };
+    enum class State { Idle, Queued, Preparing, Running, Finished, Failed, Cancelled };
     Q_ENUM(State)
 
     explicit RunSession(QObject* parent = nullptr);
+
+    void reset();
 
     State state() const { return state_; }
     void setState(State s);
@@ -30,6 +36,15 @@ public:
     QString parFilePath() const { return parPath_; }
     void setParFilePath(const QString& p) { parPath_ = p; }
 
+    QString bathymetryPath() const { return bathymetryPath_; }
+    void setBathymetryPath(const QString& p) { bathymetryPath_ = p; }
+
+    QString simulatorPath() const { return simulatorPath_; }
+    void setSimulatorPath(const QString& p) { simulatorPath_ = p; }
+
+    QStringList arguments() const { return arguments_; }
+    void setArguments(const QStringList& args) { arguments_ = args; }
+
     QString outputDirectory() const { return outputDir_; }
     void setOutputDirectory(const QString& p) { outputDir_ = p; }
 
@@ -42,14 +57,14 @@ public:
     QDateTime endTime() const { return endTime_; }
     void setEndTime(const QDateTime& t) { endTime_ = t; }
 
-    // Save run manifest as JSON
-    QJsonObject toManifest() const;
-    bool saveManifest(const QString& path) const;
+    std::optional<RunTelemetry> telemetry() const { return telemetry_; }
+    void setTelemetry(const RunTelemetry& telemetry);
 
 signals:
     void stateChanged(RunSession::State state);
     void progressChanged(int current, int total);
     void logAppended(const QString& text);
+    void telemetryChanged();
 
 private:
     State state_ = State::Idle;
@@ -57,8 +72,12 @@ private:
     int totalTimesteps_ = 0;
     int exitCode_ = -1;
     QString parPath_;
+    QString bathymetryPath_;
+    QString simulatorPath_;
+    QStringList arguments_;
     QString outputDir_;
     QString log_;
     QDateTime startTime_;
     QDateTime endTime_;
+    std::optional<RunTelemetry> telemetry_;
 };

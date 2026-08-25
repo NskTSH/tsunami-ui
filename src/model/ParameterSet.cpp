@@ -73,6 +73,18 @@ bool ParameterSet::loadFromFile(const QString& path)
 
 bool ParameterSet::saveToFile(const QString& path) const
 {
+    return writeFile(path, inputBathGenType_, inputBathType_);
+}
+
+bool ParameterSet::saveRunFile(const QString& path, const int bathymetryType) const
+{
+    return writeFile(path, 1, bathymetryType);
+}
+
+bool ParameterSet::writeFile(const QString& path,
+                             const int bathymetryGenerationType,
+                             const int bathymetryType) const
+{
     try {
         std::ofstream out(path.toStdString());
         if (!out.is_open()) return false;
@@ -97,8 +109,8 @@ bool ParameterSet::saveToFile(const QString& path) const
             << sources_.size() << "\n";
 
         // Bathymetry line
-        out << inputBathGenType_ << " "
-            << inputBathType_ << " "
+        out << bathymetryGenerationType << " "
+            << bathymetryType << " "
             << minDepth_ << "\n";
 
         // Coord system

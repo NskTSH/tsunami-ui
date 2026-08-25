@@ -4,6 +4,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QString>
+#include <QStringList>
 #include <QMap>
 #include <vector>
 #include <memory>
@@ -29,26 +30,40 @@ class ResultDataset : public QObject
 public:
     explicit ResultDataset(QObject* parent = nullptr);
 
-    // Scan directory for result files (eta_timestep_*.txt or any *.txt)
-    bool scanDirectory(const QString& dirPath);
+    // Load only artifacts admitted by the versioned terminal run manifest.
+    // An empty expectedRunId is reserved for an explicit operator-open action;
+    // live runs always bind the package back to their immutable request id.
+    bool loadRunPackage(const QString& dirPath,
+                        const QString& expectedRunId = {},
+                        QString* error = nullptr);
 
     // Load a single result file as frame 0
     bool loadSingleFile(const QString& filePath);
 
-    // Locked: scanDirectory()/clear() rewrite frameIndex_ under mutex_, and
-    // these are read while a background scan over the results may be running.
-    bool isLoaded() const { QMutexLocker lock(&mutex_); return !frameIndex_.isEmpty(); }
+    // Locked: loadRunPackage()/clear() rewrite the indexes under mutex_, and
+    // these are read while background scans or multiple workspace windows may
+    // be resolving frames.
+    bool isLoaded() const { QMutexLocker lock(&mutex_); return !datasetIndex_.isEmpty(); }
     int frameCount() const { QMutexLocker lock(&mutex_); return frameIndex_.size(); }
     QList<int> timesteps() const { QMutexLocker lock(&mutex_); return frameIndex_.keys(); }
 
+    // Every manifest-indexed float64 raster is addressable by its immutable
+    // result-index dataset id (state_eta, state_eta_max, state_u, ...). The
+    // legacy timestep API above remains the water-surface animation view.
+    int datasetCount() const { QMutexLocker lock(&mutex_); return datasetIndex_.size(); }
+    QStringList datasetIds() const;
+    QString defaultDatasetId() const;
+
     // Get frame (loads from disk or cache)
     std::shared_ptr<FrameData> frame(int timestep);
+    std::shared_ptr<FrameData> frame(const QString& datasetId);
 
     // LRU cache config
-    int cacheCapacity() const { return cacheCapacity_; }
-    void setCacheCapacity(int n) { cacheCapacity_ = n; }
+    int cacheCapacity() const { QMutexLocker lock(&mutex_); return cacheCapacity_; }
+    void setCacheCapacity(int n);
 
-    QString directory() const { return dirPath_; }
+    QString directory() const { QMutexLocker lock(&mutex_); return dirPath_; }
+    QString runId() const { QMutexLocker lock(&mutex_); return runId_; }
 
     // If simulator writes results transposed (nx-major), set expected grid dims
     // so loadFrame can auto-transpose when needed
@@ -63,17 +78,37 @@ signals:
     void frameLoaded(int timestep);
 
 private:
+    struct FrameIndexEntry {
+        QString path;
+        int manifestRows = 0;
+        int manifestCols = 0;
+        qint64 sizeBytes = -1;
+        QString sha256;
+    };
+
+    struct DatasetIndexEntry {
+        int timestep = 0;
+        FrameIndexEntry frame;
+    };
+
     // Pure: the transpose dimensions are passed in, snapshotted under mutex_ by
     // the caller, because this runs with the lock released.
-    std::shared_ptr<FrameData> loadFrame(const QString& path, int timestep,
-                                         int expectedRows, int expectedCols);
+    std::shared_ptr<FrameData> loadFrame(const FrameIndexEntry& entry,
+                                         int timestep,
+                                         int expectedRows,
+                                         int expectedCols);
     void evictCache();
+    void evictDatasetCache();
 
     mutable QMutex mutex_;
     QString dirPath_;
-    QMap<int, QString> frameIndex_; // timestep -> filepath
+    QString runId_;
+    QMap<int, FrameIndexEntry> frameIndex_; // timestep -> manifest-backed file
     QMap<int, std::shared_ptr<FrameData>> cache_;
     QList<int> cacheOrder_; // LRU order (most recent at back)
+    QMap<QString, DatasetIndexEntry> datasetIndex_; // result-index id -> frame
+    QMap<QString, std::shared_ptr<FrameData>> datasetCache_;
+    QStringList datasetCacheOrder_;
     int cacheCapacity_ = 50;
     bool transposeResults_ = false;
     int expectedGridRows_ = 0;

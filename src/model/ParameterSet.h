@@ -28,6 +28,9 @@ public:
     // Load/save .par files
     bool loadFromFile(const QString& path);
     bool saveToFile(const QString& path) const;
+    // Materialize an immutable launch snapshot without mutating the editor's
+    // currently selected input policy.
+    bool saveRunFile(const QString& path, int bathymetryType) const;
 
     // Accessors
     double deltaT() const { return deltaT_; }
@@ -89,6 +92,9 @@ signals:
     void parameterChanged();
 
 private:
+    bool writeFile(const QString& path, int bathymetryGenerationType,
+                   int bathymetryType) const;
+
     double deltaT_ = 0.5;
     int timesteps_ = 1000;
     int numThreads_ = 8;
