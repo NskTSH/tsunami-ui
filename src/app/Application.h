@@ -1,7 +1,8 @@
 #pragma once
 
+#include "model/ApplicationStateRepository.h"
+
 #include <QApplication>
-#include <QSettings>
 
 class Application : public QApplication
 {
@@ -17,5 +18,5 @@ public:
     void setSimulatorPath(const QString& path);
 
 private:
-    QSettings settings_;
+    ApplicationStateRepository state_;
 };

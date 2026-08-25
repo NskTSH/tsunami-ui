@@ -1,27 +1,26 @@
 #include "Application.h"
 
 Application::Application(int& argc, char** argv)
-    : QApplication(argc, argv),
-      settings_("PostGS", "TsunamiSimUI")
+    : QApplication(argc, argv)
 {
 }
 
 QString Application::lastProjectPath() const
 {
-    return settings_.value("lastProjectPath").toString();
+    return state_.lastProjectPath();
 }
 
 void Application::setLastProjectPath(const QString& path)
 {
-    settings_.setValue("lastProjectPath", path);
+    state_.setLastProjectPath(path);
 }
 
 QString Application::simulatorPath() const
 {
-    return settings_.value("simulatorPath").toString();
+    return state_.simulatorPath();
 }
 
 void Application::setSimulatorPath(const QString& path)
 {
-    settings_.setValue("simulatorPath", path);
+    state_.setSimulatorPath(path);
 }
