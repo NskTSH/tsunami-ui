@@ -10,6 +10,8 @@
 #include "model/ParameterSet.h"
 #include "model/GridDataset.h"
 #include "model/ResultDataset.h"
+#include "model/DiagnosticBundle.h"
+#include "model/ApplicationStateRepository.h"
 #include "geo/TileProvider.h"
 #include "io/AsyncGridLoader.h"
 
@@ -20,19 +22,31 @@
 #include <QFileDialog>
 #include <QStatusBar>
 #include <QLabel>
-#include <QSettings>
 #include <QMessageBox>
 #include <QCloseEvent>
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QDir>
+#include <QStandardPaths>
+#include <QUrl>
 
 // Bump when the dock set / object names change so restoreState() rejects
 // incompatible saved layouts instead of restoring them wrongly.
 static constexpr int kLayoutVersion = 1;
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
+                       QWidget* parent)
     : QMainWindow(parent),
-      project_(new Project(this)),
+      project_(project ? std::move(project) : QSharedPointer<Project>::create()),
+      viewId_(viewId),
       tileProvider_(new TileProvider(this))
 {
+    if (viewId_.isEmpty() || !project_->view(viewId_)) {
+        viewId_ = project_->views().isEmpty()
+            ? project_->addView()
+            : project_->views().front().id;
+    }
+    project_->registerViewWindow();
     setWindowTitle(tr("Tsunami Simulator UI"));
     resize(1400, 900);
     setDockNestingEnabled(true);
@@ -44,8 +58,42 @@ MainWindow::MainWindow(QWidget* parent)
     setupViewMenu();   // View > Panels (toggle) + Reset Layout
     connectModules();
 
+    connect(project_.data(), &Project::aboutToSave,
+            this, &MainWindow::captureDocumentView,
+            Qt::DirectConnection);
+    connect(project_.data(), &Project::layersChanged,
+            this, &MainWindow::applyLayerPresentation);
+    connect(project_.data(), &Project::viewChanged, this,
+            [this](const QString& changedView) {
+                if (changedView == viewId_) applyLayerPresentation();
+            });
+    connect(project_.data(), &Project::projectChanged, this, [this]() {
+        const WorkspaceViewState* view = project_->view(viewId_);
+        setWindowTitle(QStringLiteral("%1 — %2%3")
+            .arg(project_->name(), view ? view->name : viewId_,
+                 project_->isDirty() ? QStringLiteral(" *") : QString()));
+    });
+    connect(project_.data(), &Project::sharedDataAboutToChange,
+            this, [this]() { gridViewer_->cancelBackgroundWork(); });
+    connect(project_.data(), &Project::sharedDataChanged, this, [this]() {
+        gridViewer_->setGridDataset(project_->gridDataset());
+        gridViewer_->setResultDataset(project_->resultDataset());
+        if (project_->gridDataset()->isLoaded()) {
+            gridViewer_->addBathymetryLayer(
+                QFileInfo(project_->bathymetryPath()).fileName());
+        }
+        if (project_->resultDataset()->isLoaded()) {
+            gridViewer_->addResultLayer(
+                QFileInfo(project_->resultDirectory()).fileName());
+            gridViewer_->showFirstResultFrame();
+            gridViewer_->onResultSourceChanged();
+        }
+        applyLayerPresentation();
+    });
+
     applyDefaultLayout();
-    restoreLayout();   // saved arrangement overrides defaults if present
+    applyDocumentView();
+    applyLayerPresentation();
 
     statusBar()->showMessage(tr("Ready"));
 }
@@ -58,6 +106,7 @@ MainWindow::~MainWindow()
     if (gridViewer_) {
         gridViewer_->cancelBackgroundWork();
     }
+    if (project_) project_->unregisterViewWindow();
 }
 
 void MainWindow::setupMenuBar()
@@ -66,68 +115,65 @@ void MainWindow::setupMenuBar()
 
     auto* newProjectAction = fileMenu->addAction(tr("&New Project"));
     connect(newProjectAction, &QAction::triggered, this, [this]() {
-        // The project owns the ResultDataset a region scan may still be reading.
-        gridViewer_->cancelBackgroundWork();
-        project_->deleteLater();
-        project_ = new Project(this);
-        connectModules();
-        statusBar()->showMessage(tr("New project created"));
+        auto project = QSharedPointer<Project>::create();
+        showProjectWindow(project, project->views().front().id);
     });
 
     auto* openProjectAction = fileMenu->addAction(tr("Open &Project..."));
     connect(openProjectAction, &QAction::triggered, this, [this]() {
+        ApplicationStateRepository state;
         QString path = QFileDialog::getOpenFileName(
-            this, tr("Open Project"), QString(),
+            this, tr("Open Project"), state.lastProjectPath(),
             tr("Tsunami Project (*.tsunamiproj);;All Files (*)"));
         if (!path.isEmpty()) {
-            // Load into a candidate first. Tearing the old project down before
-            // knowing the new one parses would leave the map widget pointing at
-            // a freed GridDataset/ResultDataset on the failure branch, because
-            // only the success branch re-points it via connectModules().
-            auto* candidate = new Project(this);
-            if (!candidate->loadProject(path)) {
-                delete candidate;
-                QMessageBox::warning(this, tr("Error"),
-                    tr("Failed to load project: %1").arg(path));
-                return;
-            }
-
-            gridViewer_->cancelBackgroundWork();
-            project_->deleteLater();
-            project_ = candidate;
-
-            if (!project_->parFilePath().isEmpty())
-                paramEditor_->loadFromFile(project_->parFilePath());
-            connectModules();
-            statusBar()->showMessage(tr("Project loaded: %1").arg(path));
+            openProjectPath(path);
         }
     });
 
-    auto* saveProjectAction = fileMenu->addAction(tr("&Save Project..."));
+    auto* recentProjects = fileMenu->addMenu(tr("Open &Recent"));
+    const QStringList recentPaths = ApplicationStateRepository().recentProjectPaths();
+    if (recentPaths.isEmpty()) recentProjects->setEnabled(false);
+    for (const QString& path : recentPaths) {
+        recentProjects->addAction(path, this, [this, path]() {
+            openProjectPath(path);
+        });
+    }
+
+    auto* saveProjectAction = fileMenu->addAction(tr("&Save Project"));
     connect(saveProjectAction, &QAction::triggered, this, [this]() {
-        QString path = QFileDialog::getSaveFileName(
-            this, tr("Save Project"), QString(),
-            tr("Tsunami Project (*.tsunamiproj);;All Files (*)"));
-        if (!path.isEmpty())
-            project_->saveProject(path);
+        saveCurrentProject(false);
+    });
+    auto* saveProjectAsAction = fileMenu->addAction(tr("Save Project &As..."));
+    connect(saveProjectAsAction, &QAction::triggered, this, [this]() {
+        saveCurrentProject(true);
+    });
+
+    auto* newWindowAction = fileMenu->addAction(tr("New &Window"));
+    connect(newWindowAction, &QAction::triggered, this, [this]() {
+        const QString addedView = project_->addView();
+        if (!addedView.isEmpty()) showProjectWindow(project_, addedView);
     });
 
     fileMenu->addSeparator();
 
     auto* openParAction = fileMenu->addAction(tr("Open .&par file..."));
     connect(openParAction, &QAction::triggered, this, [this]() {
-        QSettings s;
+        ApplicationStateRepository state;
         QString path = QFileDialog::getOpenFileName(
-            this, tr("Open Parameter File"), s.value("lastParDir").toString(),
+            this, tr("Open Parameter File"),
+            state.lastDirectory(PersistentDialogDirectory::Parameters),
             tr("Parameter Files (*.par);;All Files (*)"));
         if (!path.isEmpty() && paramEditor_) {
-            s.setValue("lastParDir", QFileInfo(path).absolutePath());
+            state.setLastDirectory(
+                PersistentDialogDirectory::Parameters,
+                QFileInfo(path).absolutePath());
             paramEditor_->loadFromFile(path);
             project_->setParFilePath(path);
             // Update layer tree and reconnect params to scene
             auto* params = paramEditor_->parameterSet();
             gridViewer_->setParameterSet(params, QFileInfo(path).fileName());
             simRunner_->setParameterSet(params);
+            simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
             if (project_->gridDataset()->isLoaded())
                 gridViewer_->scene()->rebuildRaster();
         }
@@ -138,20 +184,26 @@ void MainWindow::setupMenuBar()
         QString path = QFileDialog::getSaveFileName(
             this, tr("Save Parameter File"), QString(),
             tr("Parameter Files (*.par);;All Files (*)"));
-        if (!path.isEmpty() && paramEditor_)
+        if (!path.isEmpty() && paramEditor_) {
             paramEditor_->saveToFile(path);
+            project_->setParFilePath(path);
+            simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
+        }
     });
 
     fileMenu->addSeparator();
 
     auto* openBathAction = fileMenu->addAction(tr("Open &Bathymetry..."));
     connect(openBathAction, &QAction::triggered, this, [this]() {
-        QSettings s;
+        ApplicationStateRepository state;
         QString path = QFileDialog::getOpenFileName(
-            this, tr("Open Bathymetry"), s.value("lastBathDir").toString(),
+            this, tr("Open Bathymetry"),
+            state.lastDirectory(PersistentDialogDirectory::Bathymetry),
             tr("Grid Files (*.asc *.z);;ASC Files (*.asc);;Z Files (*.z);;All Files (*)"));
         if (!path.isEmpty()) {
-            s.setValue("lastBathDir", QFileInfo(path).absolutePath());
+            state.setLastDirectory(
+                PersistentDialogDirectory::Bathymetry,
+                QFileInfo(path).absolutePath());
             loadBathymetry(path);
         }
     });
@@ -160,6 +212,50 @@ void MainWindow::setupMenuBar()
 
     auto* exitAction = fileMenu->addAction(tr("E&xit"));
     connect(exitAction, &QAction::triggered, this, &QMainWindow::close);
+
+    auto* helpMenu = menuBar()->addMenu(tr("&Help"));
+    auto* openRunDataAction = helpMenu->addAction(tr("Open Run Data Directory"));
+    connect(openRunDataAction, &QAction::triggered, this, []() {
+        const QString path = ApplicationStoragePaths::standard().durableRoot;
+        if (!path.isEmpty()) {
+            QDir().mkpath(path);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        }
+    });
+    auto* diagnosticAction = helpMenu->addAction(tr("Export Diagnostic Bundle..."));
+    connect(diagnosticAction, &QAction::triggered, this, [this]() {
+        const QString defaultName = QStringLiteral("TsunamiSimUI-diagnostics-%1.json")
+            .arg(QDateTime::currentDateTimeUtc().toString(
+                QStringLiteral("yyyyMMdd-HHmmss")));
+        const QString defaultPath = QDir(
+            QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+            .filePath(defaultName);
+        const QString destination = QFileDialog::getSaveFileName(
+            this, tr("Export Diagnostic Bundle"), defaultPath,
+            tr("Diagnostic JSON (*.json)"));
+        if (destination.isEmpty()) return;
+        QString error;
+        const QString dataRoot = ApplicationStoragePaths::standard().durableRoot;
+        if (!DiagnosticBundle::write(
+                dataRoot, QFileInfo(destination).absoluteFilePath(),
+                QCoreApplication::applicationVersion(), &error)) {
+            QMessageBox::warning(
+                this, tr("Diagnostic Export Failed"), error);
+            return;
+        }
+        statusBar()->showMessage(
+            tr("Diagnostic bundle exported: %1").arg(destination), 10000);
+    });
+    auto* aboutAction = helpMenu->addAction(tr("About TsunamiSimUI"));
+    connect(aboutAction, &QAction::triggered, this, [this]() {
+        QMessageBox::about(
+            this, tr("About TsunamiSimUI"),
+            tr("TsunamiSimUI %1\nQt %2\n\n"
+               "The UI uses versioned RunRequest, terminal RunManifest and "
+               "ResultIndex contracts. Viewer-only startup does not require a solver.")
+                .arg(QCoreApplication::applicationVersion(),
+                     QString::fromLatin1(qVersion())));
+    });
 }
 
 QDockWidget* MainWindow::makeDock(const QString& title, const QString& objectName,
@@ -176,7 +272,7 @@ QDockWidget* MainWindow::makeDock(const QString& title, const QString& objectNam
 
 void MainWindow::setupDocks()
 {
-    paramEditor_ = new ParameterEditorWidget(this);
+    paramEditor_ = new ParameterEditorWidget(project_->parameterSet(), this);
     gridViewer_  = new GridViewerWidget(this);
     simRunner_   = new SimulationRunnerWidget(this);
 
@@ -254,16 +350,162 @@ void MainWindow::applyDefaultLayout()
 
 void MainWindow::saveLayout()
 {
-    QSettings s;
-    s.setValue("mainWindow/geometry", saveGeometry());
-    s.setValue("mainWindow/state", saveState(kLayoutVersion));
+    ApplicationStateRepository().setMainWindowLayout(
+        saveGeometry(), saveState(kLayoutVersion));
+}
+
+void MainWindow::captureDocumentView()
+{
+    if (!project_ || viewId_.isEmpty() || !gridViewer_) return;
+    const QPointF center = gridViewer_->viewCenter();
+    WorkspaceCameraState camera;
+    if (const WorkspaceViewState* current = project_->view(viewId_)) {
+        camera = current->camera;
+    }
+    camera.centerX = center.x();
+    camera.centerY = center.y();
+    camera.zoom = gridViewer_->viewZoom();
+    QString error;
+    if (!project_->setViewLayout(
+            viewId_, saveGeometry(), saveState(kLayoutVersion), camera, &error)) {
+        qWarning("Cannot persist document view: %s", qPrintable(error));
+    }
+}
+
+void MainWindow::applyDocumentView()
+{
+    const WorkspaceViewState* view = project_ ? project_->view(viewId_) : nullptr;
+    if (!view) return;
+    if (!view->geometry.isEmpty()) restoreGeometry(view->geometry);
+    else restoreLayout();
+    if (!view->windowState.isEmpty()) restoreState(view->windowState, kLayoutVersion);
+    if (gridViewer_) {
+        gridViewer_->restoreView(
+            QPointF(view->camera.centerX, view->camera.centerY), view->camera.zoom);
+    }
+    applyLayerPresentation();
+    setWindowTitle(QStringLiteral("%1 — %2%3")
+        .arg(project_->name(), view->name,
+             project_->isDirty() ? QStringLiteral(" *") : QString()));
+}
+
+void MainWindow::applyLayerPresentation()
+{
+    if (!project_ || !gridViewer_ || !gridViewer_->scene()) return;
+    const WorkspaceViewState* view = project_->view(viewId_);
+    if (!view) return;
+    QVector<WorkspaceRasterLayerPresentation> rasterLayers;
+    QStringList layerErrors;
+    bool hasBathymetryLayer = false;
+    for (int index = 0; index < view->layers.size(); ++index) {
+        const WorkspaceLayerState& state = view->layers.at(index);
+        const WorkspaceLayerData* layer = project_->document().layer(state.layerId);
+        if (!layer) continue;
+        const double z = 1.0 + 10.0 * static_cast<double>(index);
+        if (layer->kind == WorkspaceLayerKind::Bathymetry) {
+            hasBathymetryLayer = true;
+            gridViewer_->scene()->setBathymetryPresentation(
+                state.visible, state.opacity, z);
+        } else if (layer->kind == WorkspaceLayerKind::ResultField ||
+                   layer->kind == WorkspaceLayerKind::TimeFrame) {
+            // Hidden sources remain lazy. Once visible, package admission and
+            // frame storage are shared by Project across all of its windows.
+            if (!state.visible) continue;
+            QString sourceError;
+            ResultDataset* dataset = project_->resultDatasetForPath(
+                layer->sourcePath, &sourceError);
+            if (!dataset) {
+                layerErrors.push_back(QStringLiteral("%1: %2")
+                    .arg(layer->name, sourceError));
+                continue;
+            }
+            const std::shared_ptr<FrameData> frame = dataset->frame(layer->datasetId);
+            if (!frame) {
+                layerErrors.push_back(
+                    QStringLiteral("%1: dataset '%2' is not available (indexed: %3)")
+                        .arg(layer->name, layer->datasetId,
+                             dataset->datasetIds().join(QStringLiteral(", "))));
+                continue;
+            }
+            WorkspaceRasterLayerPresentation presentation;
+            presentation.id = layer->id;
+            presentation.frame = frame;
+            presentation.opacity = state.opacity;
+            presentation.palette = state.palette;
+            presentation.rangeMinimum = state.rangeMinimum;
+            presentation.rangeMaximum = state.rangeMaximum;
+            presentation.blendMode = state.blendMode;
+            presentation.zValue = z;
+            rasterLayers.push_back(std::move(presentation));
+        }
+    }
+    if (!hasBathymetryLayer) {
+        gridViewer_->scene()->setBathymetryPresentation(false, 1.0, 1.0);
+    }
+    QString rendererError;
+    if (!gridViewer_->scene()->setWorkspaceRasterLayers(
+            rasterLayers, &rendererError)) {
+        // Never leave a stale accepted stack visible after a new stack fails
+        // validation: an empty workspace renderer is the fail-closed state.
+        gridViewer_->scene()->setWorkspaceRasterLayers({});
+        layerErrors.push_back(rendererError);
+    }
+    if (!layerErrors.isEmpty()) {
+        const QString message = tr("Some workspace layers were not rendered: %1")
+            .arg(layerErrors.join(QStringLiteral("; ")));
+        qWarning("%s", qPrintable(message));
+        statusBar()->showMessage(message, 15000);
+    }
+}
+
+bool MainWindow::saveCurrentProject(const bool saveAs)
+{
+    captureDocumentView();
+    QString path = project_->projectFilePath();
+    if (saveAs || path.isEmpty()) {
+        path = QFileDialog::getSaveFileName(
+            this, tr("Save Project"), path,
+            tr("Tsunami Project (*.tsunamiproj);;All Files (*)"));
+        if (path.isEmpty()) return false;
+    }
+    QString error;
+    if (!project_->saveProject(path, &error)) {
+        QMessageBox::warning(
+            this, tr("Save Project Failed"),
+            tr("Could not save %1:\n%2").arg(path, error));
+        return false;
+    }
+    ApplicationStateRepository().recordRecentProjectPath(path);
+    return true;
+}
+
+bool MainWindow::openProjectPath(const QString& path)
+{
+    auto candidate = QSharedPointer<Project>::create();
+    QString error;
+    if (!candidate->loadProject(path, &error)) {
+        QMessageBox::warning(this, tr("Error"),
+            tr("Failed to load project: %1\n%2").arg(path, error));
+        return false;
+    }
+    ApplicationStateRepository().recordRecentProjectPath(path);
+    showProjectWindow(candidate, candidate->views().front().id);
+    return true;
+}
+
+void MainWindow::showProjectWindow(const QSharedPointer<Project>& project,
+                                   const QString& viewId)
+{
+    auto* window = new MainWindow(project, viewId);
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    window->show();
 }
 
 void MainWindow::restoreLayout()
 {
-    QSettings s;
-    const QByteArray geom = s.value("mainWindow/geometry").toByteArray();
-    const QByteArray state = s.value("mainWindow/state").toByteArray();
+    ApplicationStateRepository stateRepository;
+    const QByteArray geom = stateRepository.mainWindowGeometry();
+    const QByteArray state = stateRepository.mainWindowState();
     if (!geom.isEmpty())
         restoreGeometry(geom);
     if (!state.isEmpty())
@@ -272,8 +514,22 @@ void MainWindow::restoreLayout()
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    captureDocumentView();
+    if (project_ && project_->openViewWindowCount() == 1 && project_->isDirty()) {
+        const QMessageBox::StandardButton choice = QMessageBox::warning(
+            this, tr("Unsaved Project"),
+            tr("Save changes to %1 before closing the last window?")
+                .arg(project_->name()),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+            QMessageBox::Save);
+        if (choice == QMessageBox::Cancel ||
+            (choice == QMessageBox::Save && !saveCurrentProject(false))) {
+            event->ignore();
+            return;
+        }
+    }
     saveLayout();
-    QMainWindow::closeEvent(event);
+    event->accept();
 }
 
 void MainWindow::connectModules()
@@ -284,10 +540,12 @@ void MainWindow::connectModules()
     auto* params = paramEditor_->parameterSet();
     gridViewer_->setParameterSet(params); // no filename = no tree item yet
     simRunner_->setParameterSet(params);
+    simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
 
     gridViewer_->setGridDataset(project_->gridDataset()); // no filename = no tree item yet
     gridViewer_->setResultDataset(project_->resultDataset());
     gridViewer_->setTileProvider(tileProvider_);
+    gridViewer_->bindWorkspace(project_.data(), viewId_);
 
     connect(simRunner_, &SimulationRunnerWidget::simulationFinished,
             this, &MainWindow::onSimulationFinished);
@@ -300,8 +558,7 @@ void MainWindow::connectModules()
 
 void MainWindow::loadBathymetry(const QString& path)
 {
-    project_->setBathymetryPath(path);
-
+    project_->beginSharedDataChange();
     auto* grid = project_->gridDataset();
     bool isASC = path.endsWith(".asc", Qt::CaseInsensitive);
 
@@ -312,20 +569,22 @@ void MainWindow::loadBathymetry(const QString& path)
 
     statusBar()->showMessage(tr("Loading bathymetry: %1...").arg(path));
 
-    auto* currentProject = project_;
+    const QSharedPointer<Project> currentProject = project_;
     connect(loader, &AsyncGridLoader::loadFinished, this,
             [this, loader, path, currentProject](bool ok) {
         loader->deleteLater();
         if (project_ != currentProject) return;
 
         if (ok) {
-            gridViewer_->setGridDataset(project_->gridDataset(),
-                                        QFileInfo(path).fileName());
+            project_->setBathymetryPath(path);
+            simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
+            project_->finishSharedDataChange();
             statusBar()->showMessage(tr("Loaded: %1 (%2x%3)")
                 .arg(path)
                 .arg(project_->gridDataset()->rows())
                 .arg(project_->gridDataset()->cols()));
         } else {
+            project_->finishSharedDataChange();
             statusBar()->showMessage(tr("Failed to load: %1").arg(path));
             QMessageBox::warning(this, tr("Error"),
                                  tr("Failed to load bathymetry file: %1").arg(path));
@@ -335,7 +594,8 @@ void MainWindow::loadBathymetry(const QString& path)
     loader->start();
 }
 
-void MainWindow::onSimulationFinished(bool success, const QString& outputDir)
+void MainWindow::onSimulationFinished(bool success, const QString& outputDir,
+                                      const QString& runId)
 {
     if (success) {
         auto reply = QMessageBox::question(
@@ -343,18 +603,29 @@ void MainWindow::onSimulationFinished(bool success, const QString& outputDir)
             tr("Simulation completed successfully.\nLoad results from %1?").arg(outputDir));
 
         if (reply == QMessageBox::Yes) {
+            project_->beginSharedDataChange();
+            QString loadError;
+            if (!project_->resultDataset()->loadRunPackage(
+                    outputDir, runId, &loadError)) {
+                project_->finishSharedDataChange();
+                QMessageBox::warning(
+                    this, tr("Rejected result package"), loadError);
+                statusBar()->showMessage(
+                    tr("Result package rejected: %1").arg(loadError));
+                return;
+            }
             project_->setResultDirectory(outputDir);
-            // Before scanDirectory: it re-indexes the dataset a region scan may
-            // still be reading.
-            gridViewer_->cancelBackgroundWork();
-            project_->resultDataset()->scanDirectory(outputDir);
-            gridViewer_->setResultDataset(project_->resultDataset());
-            gridViewer_->addResultLayer(QFileInfo(outputDir).fileName());
-            // Without this the map and the histogram keep showing the previous
-            // run's frame while being scaled against this one.
-            gridViewer_->showFirstResultFrame();
-            // New frames: the histogram's old scale no longer describes them.
-            gridViewer_->onResultSourceChanged();
+            QString layerError;
+            if (project_->addResultPackageLayers(
+                    runId, outputDir, &layerError).isEmpty()) {
+                project_->finishSharedDataChange();
+                QMessageBox::warning(
+                    this, tr("Result Layer Error"), layerError);
+                statusBar()->showMessage(
+                    tr("Result fields could not be added: %1").arg(layerError));
+                return;
+            }
+            project_->finishSharedDataChange();
             timelineDock_->show();   // un-hide if the user had closed it
             timelineDock_->raise();
         }

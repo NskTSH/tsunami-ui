@@ -56,9 +56,9 @@ void ProfileTool::setGridDataset(GridDataset* grid)
     extractProfile();
 }
 
-void ProfileTool::setFrameData(const std::vector<double>& data, int rows, int cols)
+void ProfileTool::setFrameData(const std::vector<double>& values, int rows, int cols)
 {
-    frameData_ = data;
+    frameData_ = values;
     frameRows_ = rows;
     frameCols_ = cols;
     extractProfile();

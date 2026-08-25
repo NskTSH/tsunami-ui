@@ -15,7 +15,8 @@ class ParameterEditorWidget : public QWidget
     Q_OBJECT
 
 public:
-    explicit ParameterEditorWidget(QWidget* parent = nullptr);
+    explicit ParameterEditorWidget(ParameterSet* parameters = nullptr,
+                                   QWidget* parent = nullptr);
 
     void loadFromFile(const QString& path);
     void saveToFile(const QString& path);

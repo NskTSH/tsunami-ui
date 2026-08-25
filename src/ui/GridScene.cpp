@@ -6,6 +6,7 @@
 #include "geo/Reprojection.h"
 
 #include <QPainter>
+#include <QStyleOptionGraphicsItem>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsSimpleTextItem>
 #include <QGraphicsEllipseItem>
@@ -13,8 +14,111 @@
 #include <QGraphicsLineItem>
 #include <QPen>
 #include <QFont>
+#include <QSet>
 #include <QString>
+#include <algorithm>
 #include <cmath>
+
+namespace {
+
+using Stops = std::vector<GradientStop>;
+
+const Stops& PaletteStops(const QString& name)
+{
+    static const Stops ocean{
+        {0.0, QColor(0, 0, 80)}, {0.3, QColor(0, 0, 200)},
+        {0.5, QColor(0, 128, 255)}, {0.7, QColor(0, 200, 200)},
+        {1.0, QColor(0, 255, 128)}};
+    static const Stops terrain{
+        {0.0, QColor(0, 100, 0)}, {0.3, QColor(34, 139, 34)},
+        {0.5, QColor(160, 140, 80)}, {0.7, QColor(139, 90, 43)},
+        {1.0, QColor(255, 255, 255)}};
+    static const Stops diverging{
+        {0.0, QColor(0, 0, 200)}, {0.5, QColor(255, 255, 255)},
+        {1.0, QColor(200, 0, 0)}};
+    static const Stops hot{
+        {0.0, QColor(0, 0, 0)}, {0.33, QColor(200, 0, 0)},
+        {0.66, QColor(255, 200, 0)}, {1.0, QColor(255, 255, 255)}};
+    if (name == QStringLiteral("terrain")) return terrain;
+    if (name == QStringLiteral("diverging")) return diverging;
+    if (name == QStringLiteral("hot")) return hot;
+    return ocean;
+}
+
+bool IsSupportedPalette(const QString& name)
+{
+    return name == QStringLiteral("ocean") ||
+        name == QStringLiteral("terrain") ||
+        name == QStringLiteral("diverging") ||
+        name == QStringLiteral("hot");
+}
+
+QColor MapPaletteValue(const QString& palette, const double value,
+                       const double minimum, const double maximum)
+{
+    const Stops& stops = PaletteStops(palette);
+    double position = maximum > minimum
+        ? (value - minimum) / (maximum - minimum) : 0.5;
+    position = std::clamp(position, 0.0, 1.0);
+    if (position <= stops.front().position) return stops.front().color;
+    if (position >= stops.back().position) return stops.back().color;
+    for (std::size_t index = 0; index + 1 < stops.size(); ++index) {
+        const GradientStop& left = stops[index];
+        const GradientStop& right = stops[index + 1];
+        if (position < left.position || position > right.position) continue;
+        const double fraction =
+            (position - left.position) / (right.position - left.position);
+        return QColor(
+            static_cast<int>(left.color.red() +
+                fraction * (right.color.red() - left.color.red())),
+            static_cast<int>(left.color.green() +
+                fraction * (right.color.green() - left.color.green())),
+            static_cast<int>(left.color.blue() +
+                fraction * (right.color.blue() - left.color.blue())));
+    }
+    return stops.back().color;
+}
+
+QPainter::CompositionMode CompositionMode(const QString& value)
+{
+    if (value == QStringLiteral("multiply")) {
+        return QPainter::CompositionMode_Multiply;
+    }
+    if (value == QStringLiteral("screen")) {
+        return QPainter::CompositionMode_Screen;
+    }
+    return QPainter::CompositionMode_SourceOver;
+}
+
+class CompositionPixmapItem final : public QGraphicsPixmapItem
+{
+public:
+    CompositionPixmapItem(const QPixmap& pixmap,
+                          const QPainter::CompositionMode mode)
+        : QGraphicsPixmapItem(pixmap), mode_(mode)
+    {
+    }
+
+    void paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
+               QWidget* widget) override
+    {
+        const QPainter::CompositionMode previous = painter->compositionMode();
+        painter->setCompositionMode(mode_);
+        QGraphicsPixmapItem::paint(painter, option, widget);
+        painter->setCompositionMode(previous);
+    }
+
+private:
+    QPainter::CompositionMode mode_;
+};
+
+bool Fail(QString* error, const QString& message)
+{
+    if (error) *error = message;
+    return false;
+}
+
+} // namespace
 
 GridScene::GridScene(QObject* parent)
     : QGraphicsScene(parent)
@@ -77,13 +181,18 @@ void GridScene::rebuildRaster()
         addItem(item);
     }
 
-    if (!gradient_) return;
+    // Document rasters carry immutable palette names and ranges, so they do
+    // not depend on the legacy interactive GradientEditor.
+    if (!gradient_ && !workspaceRasterMode_) return;
 
     bool hasGrid = grid_ && grid_->isLoaded();
 
     // Determine scene rect from grid or overlay
     if (hasGrid) {
         setSceneRect(0, 0, grid_->cols(), grid_->rows());
+    } else if (workspaceRasterMode_ && !workspaceRasterLayers_.isEmpty()) {
+        const auto& frame = workspaceRasterLayers_.front().frame;
+        setSceneRect(0, 0, frame->cols, frame->rows);
     } else if (hasOverlay_ && overlayRows_ > 0 && overlayCols_ > 0) {
         setSceneRect(0, 0, overlayCols_, overlayRows_);
     } else {
@@ -98,8 +207,12 @@ void GridScene::rebuildRaster()
     if (hasGrid && showBathymetry_)
         renderBathymetryTiles();
 
-    // Layer 5: Overlay (eta animation frame)
-    if (hasOverlay_)
+    // Per-view workspace rasters retain their own z-order and composition
+    // modes. The legacy single animation overlay is used only outside the
+    // document renderer.
+    if (workspaceRasterMode_)
+        renderWorkspaceRasterLayers();
+    else if (hasOverlay_ && showOverlay_)
         renderOverlay();
 
     // Layer 10: Computation mask
@@ -163,7 +276,8 @@ void GridScene::renderBathymetryTiles()
 
             auto* item = addPixmap(QPixmap::fromImage(tile));
             item->setPos(tx, ty);
-            item->setZValue(1);
+            item->setOpacity(bathymetryOpacity_);
+            item->setZValue(bathymetryZ_);
         }
     }
 }
@@ -343,6 +457,77 @@ void GridScene::clearOverlay()
     overlayCols_ = 0;
 }
 
+bool GridScene::setWorkspaceRasterLayers(
+    const QVector<WorkspaceRasterLayerPresentation>& layers,
+    QString* error)
+{
+    QSet<QString> ids;
+    int rows = 0;
+    int cols = 0;
+    for (const WorkspaceRasterLayerPresentation& layer : layers) {
+        if (layer.id.trimmed().isEmpty() || ids.contains(layer.id)) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layer id is empty or duplicate"));
+        }
+        if (!layer.frame || layer.frame->rows <= 0 || layer.frame->cols <= 0 ||
+            layer.frame->values.size() !=
+                static_cast<std::size_t>(layer.frame->rows) *
+                static_cast<std::size_t>(layer.frame->cols)) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layer %1 has invalid frame storage").arg(layer.id));
+        }
+        if (rows == 0) {
+            rows = layer.frame->rows;
+            cols = layer.frame->cols;
+        } else if (rows != layer.frame->rows || cols != layer.frame->cols) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layers do not share one matrix shape"));
+        }
+        if (!std::isfinite(layer.opacity) || layer.opacity < 0.0 ||
+            layer.opacity > 1.0 || !std::isfinite(layer.zValue)) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layer %1 presentation is non-finite").arg(layer.id));
+        }
+        if (!IsSupportedPalette(layer.palette)) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layer %1 palette is unsupported").arg(layer.id));
+        }
+        if (layer.blendMode != QStringLiteral("normal") &&
+            layer.blendMode != QStringLiteral("multiply") &&
+            layer.blendMode != QStringLiteral("screen")) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layer %1 blend mode is unsupported").arg(layer.id));
+        }
+        if (layer.rangeMinimum.has_value() != layer.rangeMaximum.has_value() ||
+            (layer.rangeMinimum &&
+             (!std::isfinite(*layer.rangeMinimum) ||
+              !std::isfinite(*layer.rangeMaximum) ||
+              *layer.rangeMinimum >= *layer.rangeMaximum))) {
+            return Fail(error, QStringLiteral(
+                "workspace raster layer %1 palette range is invalid").arg(layer.id));
+        }
+        ids.insert(layer.id);
+    }
+
+    for (auto iterator = workspaceImageCache_.begin();
+         iterator != workspaceImageCache_.end();) {
+        if (!ids.contains(iterator.key())) iterator = workspaceImageCache_.erase(iterator);
+        else ++iterator;
+    }
+    workspaceRasterLayers_ = layers;
+    workspaceRasterMode_ = true;
+    rebuildRaster();
+    return true;
+}
+
+void GridScene::clearWorkspaceRasterLayers()
+{
+    workspaceRasterLayers_.clear();
+    workspaceImageCache_.clear();
+    workspaceRasterMode_ = false;
+    rebuildRaster();
+}
+
 double GridScene::overlayValueAt(int row, int col) const
 {
     if (!hasOverlay_ || row < 0 || row >= overlayRows_ || col < 0 || col >= overlayCols_)
@@ -372,7 +557,47 @@ void GridScene::renderOverlay()
 
     auto* item = addPixmap(QPixmap::fromImage(overlayImage_));
     item->setPos(0, 0);
-    item->setZValue(5);
+    item->setOpacity(overlayOpacity_);
+    item->setZValue(overlayZ_);
+}
+
+void GridScene::renderWorkspaceRasterLayers()
+{
+    for (const WorkspaceRasterLayerPresentation& layer : workspaceRasterLayers_) {
+        const double minimum = layer.rangeMinimum.value_or(layer.frame->minVal);
+        const double maximum = layer.rangeMaximum.value_or(layer.frame->maxVal);
+        CachedWorkspaceImage& cached = workspaceImageCache_[layer.id];
+        const auto cachedFrame = cached.frame.lock();
+        if (!cachedFrame || cachedFrame.get() != layer.frame.get() ||
+            cached.palette != layer.palette || cached.minimum != minimum ||
+            cached.maximum != maximum || cached.image.isNull()) {
+            cached.frame = layer.frame;
+            cached.palette = layer.palette;
+            cached.minimum = minimum;
+            cached.maximum = maximum;
+            cached.image = QImage(
+                layer.frame->cols, layer.frame->rows, QImage::Format_ARGB32);
+            cached.image.fill(Qt::transparent);
+            for (int row = 0; row < layer.frame->rows; ++row) {
+                auto* pixels = reinterpret_cast<QRgb*>(cached.image.scanLine(row));
+                for (int column = 0; column < layer.frame->cols; ++column) {
+                    const double value = layer.frame->values[
+                        static_cast<std::size_t>(row) *
+                        static_cast<std::size_t>(layer.frame->cols) +
+                        static_cast<std::size_t>(column)];
+                    if (std::abs(value) < 1e-6) continue;
+                    pixels[column] = MapPaletteValue(
+                        layer.palette, value, minimum, maximum).rgba();
+                }
+            }
+        }
+        auto* item = new CompositionPixmapItem(
+            QPixmap::fromImage(cached.image), CompositionMode(layer.blendMode));
+        addItem(item);
+        item->setPos(0, 0);
+        item->setOpacity(layer.opacity);
+        item->setZValue(layer.zValue);
+    }
 }
 
 double GridScene::valueAt(int row, int col) const
@@ -531,6 +756,24 @@ void GridScene::setShowSubgridLines(bool show) { showSubgrids_ = show; rebuildRa
 void GridScene::setShowSources(bool show) { showSources_ = show; rebuildRaster(); }
 void GridScene::setShowBathIsolines(bool show) { showBathIso_ = show; rebuildRaster(); }
 void GridScene::setShowOverlayIsolines(bool show) { showOverlayIso_ = show; rebuildRaster(); }
+
+void GridScene::setBathymetryPresentation(const bool visible, const double opacity,
+                                          const double zValue)
+{
+    showBathymetry_ = visible;
+    bathymetryOpacity_ = std::clamp(opacity, 0.0, 1.0);
+    bathymetryZ_ = zValue;
+    rebuildRaster();
+}
+
+void GridScene::setOverlayPresentation(const bool visible, const double opacity,
+                                       const double zValue)
+{
+    showOverlay_ = visible;
+    overlayOpacity_ = std::clamp(opacity, 0.0, 1.0);
+    overlayZ_ = zValue;
+    rebuildRaster();
+}
 
 void GridScene::setSelectedRegion(const QRectF &rect) {
     if (selectionRectItem_) {

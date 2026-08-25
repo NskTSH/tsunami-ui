@@ -10,6 +10,7 @@
 #include <QTabWidget>
 #include <QPushButton>
 #include <QFileDialog>
+#include <QMessageBox>
 
 ResultsPanel::ResultsPanel(QWidget* parent)
     : QWidget(parent)
@@ -26,7 +27,12 @@ void ResultsPanel::setupUI()
     connect(loadBtn, &QPushButton::clicked, this, [this]() {
         QString dir = QFileDialog::getExistingDirectory(this, tr("Select Result Directory"));
         if (!dir.isEmpty() && results_) {
-            results_->scanDirectory(dir);
+            QString error;
+            if (!results_->loadRunPackage(dir, {}, &error)) {
+                QMessageBox::warning(
+                    this, tr("Rejected result package"), error);
+                return;
+            }
             animPlayer_->setResultDataset(results_);
         }
     });

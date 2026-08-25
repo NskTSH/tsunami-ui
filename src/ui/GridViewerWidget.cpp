@@ -5,8 +5,10 @@
 #include "ProfileTool.h"
 #include "CoastHistogramTool.h"
 #include "model/GridDataset.h"
+#include "model/ApplicationStateRepository.h"
 #include "model/ResultDataset.h"
 #include "model/ParameterSet.h"
+#include "model/Project.h"
 #include "geo/TileProvider.h"
 
 #include <QGraphicsView>
@@ -26,14 +28,18 @@
 #include <QHeaderView>
 #include <QPainter>
 #include <QFileDialog>
+#include <QMessageBox>
 #include <QColorDialog>
 #include <QMenu>
-#include <QSettings>
+#include <QInputDialog>
 #include <QMouseEvent>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QWheelEvent>
 #include <QApplication>
 #include <QList>
+
+#include <algorithm>
+#include <cmath>
 
 // Custom view with mouse tracking, wheel zoom, and rubber band finish callback
 class TrackingGraphicsView : public QGraphicsView
@@ -312,18 +318,42 @@ void GridViewerWidget::setupToolbar()
     // Load results — directory
     auto* loadResultsDirBtn = new QPushButton(tr("Load Dir..."));
     connect(loadResultsDirBtn, &QPushButton::clicked, this, [this, syncGridDims]() {
-        QSettings s;
-        QString last = s.value("lastResultDir").toString();
+        ApplicationStateRepository state;
+        const QString last = state.lastDirectory(
+            PersistentDialogDirectory::ResultDirectory);
         QString dir = QFileDialog::getExistingDirectory(this, tr("Select Result Directory"), last);
         if (!dir.isEmpty() && results_) {
-            s.setValue("lastResultDir", dir);
+            state.setLastDirectory(
+                PersistentDialogDirectory::ResultDirectory, dir);
+            if (workspaceProject_) workspaceProject_->beginSharedDataChange();
             // A scan may still be reading the dataset that is about to be
             // re-indexed underneath it.
             cancelBackgroundWork();
             invalidateResultEpoch();
             syncGridDims();
             coordLabel_->setText(tr("Scanning %1...").arg(dir));
-            results_->scanDirectory(dir);
+            QString loadError;
+            if (!results_->loadRunPackage(dir, {}, &loadError)) {
+                if (workspaceProject_) workspaceProject_->finishSharedDataChange();
+                coordLabel_->setText(tr("Rejected result package: %1").arg(loadError));
+                QMessageBox::warning(
+                    this, tr("Rejected result package"), loadError);
+                return;
+            }
+            if (workspaceProject_) {
+                workspaceProject_->setResultDirectory(dir);
+                QString layerError;
+                const QStringList added = workspaceProject_->addResultPackageLayers(
+                    results_->runId(), dir, &layerError);
+                workspaceProject_->finishSharedDataChange();
+                if (added.isEmpty()) {
+                    coordLabel_->setText(
+                        tr("Result fields could not be added: %1").arg(layerError));
+                    QMessageBox::warning(
+                        this, tr("Result Layer Error"), layerError);
+                    return;
+                }
+            }
             animPlayer_->setResultDataset(results_);
             addResultLayer(QFileInfo(dir).fileName() + tr(" (%1 frames)").arg(results_->frameCount()));
             coordLabel_->setText(tr("Loaded: %1 frames from %2")
@@ -345,13 +375,16 @@ void GridViewerWidget::setupToolbar()
     // Load results — single file
     auto* loadResultFileBtn = new QPushButton(tr("Load File..."));
     connect(loadResultFileBtn, &QPushButton::clicked, this, [this, syncGridDims]() {
-        QSettings s;
-        QString last = s.value("lastResultFile").toString();
+        ApplicationStateRepository state;
+        const QString last = state.lastDirectory(
+            PersistentDialogDirectory::ResultFile);
         QString path = QFileDialog::getOpenFileName(
             this, tr("Open Result File"), last,
             tr("Text Files (*.txt);;All Files (*)"));
         if (!path.isEmpty() && results_) {
-            s.setValue("lastResultFile", QFileInfo(path).absolutePath());
+            state.setLastDirectory(
+                PersistentDialogDirectory::ResultFile,
+                QFileInfo(path).absolutePath());
             // A scan or an earlier load may still be reading the dataset that is
             // about to be re-indexed underneath it.
             cancelBackgroundWork();
@@ -434,6 +467,9 @@ void GridViewerWidget::setupLayerTree()
     layerTree_->setMinimumWidth(140);
     layerTree_->setIndentation(16);
 
+    layerTree_->setDragDropMode(QAbstractItemView::InternalMove);
+    layerTree_->setDefaultDropAction(Qt::MoveAction);
+
     // Category items (always present, non-checkable headers)
     auto makeCategory = [this](const QString& name) {
         auto* item = new QTreeWidgetItem(layerTree_);
@@ -445,7 +481,9 @@ void GridViewerWidget::setupLayerTree()
         return item;
     };
 
-    catBathymetry_  = makeCategory(tr("Bathymetry"));
+    catDocument_    = makeCategory(tr("Document Layers"));
+    catDocument_->setFlags(catDocument_->flags() | Qt::ItemIsDropEnabled);
+    catBathymetry_  = makeCategory(tr("Bathymetry Controls"));
     catResults_     = makeCategory(tr("Results"));
     catParameters_  = makeCategory(tr("Parameters"));
 
@@ -458,6 +496,8 @@ void GridViewerWidget::setupLayerTree()
     layerTree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(layerTree_, &QTreeWidget::customContextMenuRequested,
             this, &GridViewerWidget::onLayerTreeContextMenu);
+    connect(layerTree_->model(), &QAbstractItemModel::rowsMoved,
+            this, [this]() { persistWorkspaceLayerOrder(); });
 
     layerTree_->expandAll();
 }
@@ -475,7 +515,7 @@ QIcon GridViewerWidget::colorIcon(const QColor& c) const
 
 void GridViewerWidget::addBathymetryLayer(const QString& filename)
 {
-    removeBathymetryLayer();
+    removeBathymetryLayerItem();
 
     bathItem_ = new QTreeWidgetItem(catBathymetry_);
     bathItem_->setText(0, filename);
@@ -500,11 +540,8 @@ void GridViewerWidget::addBathymetryLayer(const QString& filename)
 
 void GridViewerWidget::removeBathymetryLayer()
 {
-    if (!bathItem_) return;
-    bathIsoAutoItem_ = nullptr;
-    bathIsoItem_ = nullptr;
-    delete bathItem_;
-    bathItem_ = nullptr;
+    if (!bathItem_ && (!grid_ || !grid_->isLoaded())) return;
+    removeBathymetryLayerItem();
 
     clearSelection();
 
@@ -517,9 +554,21 @@ void GridViewerWidget::removeBathymetryLayer()
     emit gridClearRequested();
 }
 
+void GridViewerWidget::removeBathymetryLayerItem()
+{
+    if (!bathItem_) return;
+    bathIsoAutoItem_ = nullptr;
+    bathIsoItem_ = nullptr;
+    delete bathItem_;
+    bathItem_ = nullptr;
+}
+
 void GridViewerWidget::addResultLayer(const QString& filename)
 {
-    removeResultLayer();
+    // Replace only the presentation node. The caller has already admitted the
+    // new ResultDataset; removeResultLayer() would clear that newly published
+    // model while tearing down the previous tree item.
+    removeResultLayerItem();
 
     resultItem_ = new QTreeWidgetItem(catResults_);
     resultItem_->setText(0, filename);
@@ -545,13 +594,134 @@ void GridViewerWidget::addResultLayer(const QString& filename)
 void GridViewerWidget::removeResultLayer()
 {
     if (!resultItem_) return;
+    removeResultLayerItem();
+
+    clearResults();
+    emit resultsClearRequested();
+}
+
+void GridViewerWidget::bindWorkspace(Project* project, const QString& viewId)
+{
+    if (workspaceProject_) disconnect(workspaceProject_, nullptr, this, nullptr);
+    workspaceProject_ = project;
+    workspaceViewId_ = viewId;
+    if (workspaceProject_) {
+        connect(workspaceProject_, &Project::layersChanged,
+                this, &GridViewerWidget::syncWorkspaceLayerTree);
+        connect(workspaceProject_, &Project::viewChanged, this,
+                [this](const QString& changedView) {
+                    if (changedView == workspaceViewId_) syncWorkspaceLayerTree();
+                });
+    }
+    syncWorkspaceLayerTree();
+}
+
+void GridViewerWidget::syncWorkspaceLayerTree()
+{
+    if (workspaceSyncing_ || !catDocument_) return;
+    workspaceSyncing_ = true;
+    qDeleteAll(catDocument_->takeChildren());
+    if (!workspaceProject_) {
+        workspaceSyncing_ = false;
+        return;
+    }
+    const WorkspaceViewState* view = workspaceProject_->view(workspaceViewId_);
+    if (!view) {
+        workspaceSyncing_ = false;
+        return;
+    }
+
+    QHash<QString, QTreeWidgetItem*> items;
+    for (const WorkspaceLayerState& state : view->layers) {
+        const WorkspaceLayerData* layer = workspaceProject_->document().layer(state.layerId);
+        if (!layer) continue;
+        auto* item = new QTreeWidgetItem(catDocument_);
+        item->setText(0, layer->name);
+        item->setData(0, Qt::UserRole, layer->id);
+        item->setData(0, Qt::UserRole + 1, WorkspaceLayerKindToString(layer->kind));
+        item->setCheckState(0, state.visible ? Qt::Checked : Qt::Unchecked);
+        Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable |
+            Qt::ItemIsUserCheckable | Qt::ItemIsDragEnabled;
+        if (layer->kind == WorkspaceLayerKind::Group) flags |= Qt::ItemIsDropEnabled;
+        item->setFlags(flags);
+        item->setToolTip(
+            0, tr("opacity=%1 palette=%2 blend=%3\n%4")
+                   .arg(state.opacity, 0, 'g', 3)
+                   .arg(state.palette, state.blendMode, layer->sourcePath));
+        items.insert(layer->id, item);
+    }
+    for (const WorkspaceLayerData& layer : workspaceProject_->layers()) {
+        if (layer.parentId.isEmpty()) continue;
+        QTreeWidgetItem* item = items.value(layer.id);
+        QTreeWidgetItem* parent = items.value(layer.parentId);
+        if (!item || !parent || item->parent() == parent) continue;
+        if (QTreeWidgetItem* oldParent = item->parent()) oldParent->removeChild(item);
+        parent->addChild(item);
+    }
+    catDocument_->setExpanded(true);
+    for (QTreeWidgetItem* item : items) {
+        if (item->data(0, Qt::UserRole + 1).toString() == QStringLiteral("group"))
+            item->setExpanded(true);
+    }
+    workspaceSyncing_ = false;
+}
+
+void GridViewerWidget::persistWorkspaceLayerOrder()
+{
+    if (workspaceSyncing_ || !workspaceProject_ || !catDocument_) return;
+    QStringList order;
+    std::function<void(QTreeWidgetItem*)> collect;
+    collect = [&collect, &order](QTreeWidgetItem* parent) {
+            for (int index = 0; index < parent->childCount(); ++index) {
+                QTreeWidgetItem* child = parent->child(index);
+                const QString id = child->data(0, Qt::UserRole).toString();
+                if (!id.isEmpty()) order.push_back(id);
+                collect(child);
+            }
+        };
+    collect(catDocument_);
+    workspaceSyncing_ = true;
+    QString error;
+    for (int index = 0; index < order.size(); ++index) {
+        const WorkspaceViewState* view = workspaceProject_->view(workspaceViewId_);
+        if (!view || index >= view->layers.size()) break;
+        if (view->layers.at(index).layerId == order.at(index)) continue;
+        if (!workspaceProject_->moveLayerInView(
+                workspaceViewId_, order.at(index), index, &error)) {
+            qWarning("Cannot persist layer order: %s", qPrintable(error));
+            break;
+        }
+    }
+    workspaceSyncing_ = false;
+    syncWorkspaceLayerTree();
+}
+
+QPointF GridViewerWidget::viewCenter() const
+{
+    if (!view_ || !view_->viewport()) return {};
+    return view_->mapToScene(view_->viewport()->rect().center());
+}
+
+double GridViewerWidget::viewZoom() const
+{
+    return view_ ? view_->transform().m11() : 1.0;
+}
+
+void GridViewerWidget::restoreView(const QPointF& center, const double zoom)
+{
+    if (!view_ || !std::isfinite(zoom) || zoom <= 0.0) return;
+    view_->resetTransform();
+    view_->scale(zoom, zoom);
+    view_->centerOn(center);
+}
+
+void GridViewerWidget::removeResultLayerItem()
+{
+    if (!resultItem_) return;
     resultIsoAutoItem_ = nullptr;
     resultIsoItem_ = nullptr;
     delete resultItem_;
     resultItem_ = nullptr;
-
-    clearResults();
-    emit resultsClearRequested();
 }
 
 void GridViewerWidget::addParameterLayer(const QString& filename)
@@ -602,6 +772,24 @@ void GridViewerWidget::onLayerItemChanged(QTreeWidgetItem* item, int)
 {
     bool on = (item->checkState(0) == Qt::Checked);
 
+    const QString workspaceLayerId = item->data(0, Qt::UserRole).toString();
+    if (!workspaceSyncing_ && workspaceProject_ && !workspaceLayerId.isEmpty()) {
+        const WorkspaceViewState* view = workspaceProject_->view(workspaceViewId_);
+        if (view) {
+            const auto found = std::find_if(
+                view->layers.cbegin(), view->layers.cend(),
+                [&workspaceLayerId](const WorkspaceLayerState& state) {
+                    return state.layerId == workspaceLayerId;
+                });
+            if (found != view->layers.cend()) {
+                WorkspaceLayerState state = *found;
+                state.visible = on;
+                workspaceProject_->setLayerState(workspaceViewId_, state);
+                return;
+            }
+        }
+    }
+
     if (item == bathItem_)           scene_->setShowBathymetry(on);
     else if (item == resultItem_)    { /* overlay visibility controlled by presence */ }
     else if (item == bathIsoItem_)   scene_->setShowBathIsolines(on);
@@ -644,6 +832,86 @@ void GridViewerWidget::onLayerTreeContextMenu(QPoint pos)
     if (!item) return;
 
     QMenu menu;
+
+    const QString workspaceLayerId = item->data(0, Qt::UserRole).toString();
+    if (workspaceProject_ && !workspaceLayerId.isEmpty()) {
+        const WorkspaceViewState* view = workspaceProject_->view(workspaceViewId_);
+        if (view) {
+            const auto found = std::find_if(
+                view->layers.cbegin(), view->layers.cend(),
+                [&workspaceLayerId](const WorkspaceLayerState& state) {
+                    return state.layerId == workspaceLayerId;
+                });
+            if (found != view->layers.cend()) {
+                WorkspaceLayerState original = *found;
+                menu.addAction(tr("Set Opacity..."), this,
+                    [this, original]() mutable {
+                        bool accepted = false;
+                        const double opacity = QInputDialog::getDouble(
+                            this, tr("Layer Opacity"), tr("Opacity (0..1):"),
+                            original.opacity, 0.0, 1.0, 2, &accepted);
+                        if (!accepted) return;
+                        original.opacity = opacity;
+                        workspaceProject_->setLayerState(workspaceViewId_, original);
+                    });
+                QMenu* palette = menu.addMenu(tr("Palette"));
+                for (const QString& value : {
+                         QStringLiteral("ocean"), QStringLiteral("terrain"),
+                         QStringLiteral("diverging"), QStringLiteral("hot")}) {
+                    palette->addAction(value, this, [this, original, value]() mutable {
+                        original.palette = value;
+                        workspaceProject_->setLayerState(workspaceViewId_, original);
+                    });
+                }
+                menu.addAction(tr("Set Palette Range..."), this,
+                    [this, original]() mutable {
+                        bool minimumAccepted = false;
+                        const double currentMinimum =
+                            original.rangeMinimum.value_or(0.0);
+                        const double minimum = QInputDialog::getDouble(
+                            this, tr("Palette Range"), tr("Minimum:"),
+                            currentMinimum, -1.0e300, 1.0e300, 8,
+                            &minimumAccepted);
+                        if (!minimumAccepted) return;
+                        bool maximumAccepted = false;
+                        const double currentMaximum =
+                            original.rangeMaximum.value_or(minimum + 1.0);
+                        const double maximum = QInputDialog::getDouble(
+                            this, tr("Palette Range"), tr("Maximum:"),
+                            currentMaximum, -1.0e300, 1.0e300, 8,
+                            &maximumAccepted);
+                        if (!maximumAccepted) return;
+                        if (!(minimum < maximum)) {
+                            QMessageBox::warning(
+                                this, tr("Invalid Palette Range"),
+                                tr("Maximum must be greater than minimum."));
+                            return;
+                        }
+                        original.rangeMinimum = minimum;
+                        original.rangeMaximum = maximum;
+                        workspaceProject_->setLayerState(
+                            workspaceViewId_, original);
+                    });
+                menu.addAction(tr("Use Automatic Palette Range"), this,
+                    [this, original]() mutable {
+                        original.rangeMinimum.reset();
+                        original.rangeMaximum.reset();
+                        workspaceProject_->setLayerState(
+                            workspaceViewId_, original);
+                    });
+                QMenu* blend = menu.addMenu(tr("Blend Mode"));
+                for (const QString& value : {
+                         QStringLiteral("normal"), QStringLiteral("multiply"),
+                         QStringLiteral("screen")}) {
+                    blend->addAction(value, this, [this, original, value]() mutable {
+                        original.blendMode = value;
+                        workspaceProject_->setLayerState(workspaceViewId_, original);
+                    });
+                }
+                menu.addSeparator();
+            }
+        }
+    }
 
     if (item == bathItem_ || item == catBathymetry_) {
         if (bathItem_) {
@@ -733,10 +1001,10 @@ void GridViewerWidget::setTileProvider(TileProvider* provider)
     scene_->setTileProvider(provider);
 }
 
-void GridViewerWidget::setOverlayData(const std::vector<double>& data, int rows, int cols,
+void GridViewerWidget::setOverlayData(const std::vector<double>& values, int rows, int cols,
                                        double minVal, double maxVal)
 {
-    scene_->setOverlayData(data, rows, cols, minVal, maxVal);
+    scene_->setOverlayData(values, rows, cols, minVal, maxVal);
     scene_->rebuildRaster();
 }
 

@@ -2,6 +2,8 @@
 
 #include <QWidget>
 #include <QFuture>
+#include <QPointF>
+#include <QPointer>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -24,6 +26,7 @@ class TileProvider;
 class AnimationPlayer;
 class ProfileTool;
 class CoastHistogramTool;
+class Project;
 
 class GridViewerWidget : public QWidget
 {
@@ -61,8 +64,13 @@ public:
     // Layer tree is hosted by MainWindow in a dock; expose it for re-parenting.
     QTreeWidget* layerTreeWidget() const { return layerTree_; }
 
+    QPointF viewCenter() const;
+    double viewZoom() const;
+    void restoreView(const QPointF& center, double zoom);
+    void bindWorkspace(Project* project, const QString& viewId);
+
     // Show overlay frame (from animation)
-    void setOverlayData(const std::vector<double>& data, int rows, int cols,
+    void setOverlayData(const std::vector<double>& values, int rows, int cols,
                         double minVal, double maxVal);
     void clearOverlay();
     void clearResults();
@@ -89,10 +97,14 @@ private:
     void onLayerTreeContextMenu(QPoint pos);
     void onLayerItemChanged(QTreeWidgetItem* item, int column);
     void onLayerItemDoubleClicked(QTreeWidgetItem* item, int column);
+    void syncWorkspaceLayerTree();
+    void persistWorkspaceLayerOrder();
 
     void clearSelection();
     void startRegionScan(int rowMin, int rowMax, int colMin, int colMax);
     void invalidateResultEpoch();
+    void removeBathymetryLayerItem();
+    void removeResultLayerItem();
 
     QIcon colorIcon(const QColor& c) const;
 
@@ -108,6 +120,7 @@ private:
     QTreeWidgetItem* catBathymetry_ = nullptr;
     QTreeWidgetItem* catResults_ = nullptr;
     QTreeWidgetItem* catParameters_ = nullptr;
+    QTreeWidgetItem* catDocument_ = nullptr;
 
     // Dynamic items (created on load, removed on clear)
     QTreeWidgetItem* bathItem_ = nullptr;      // e.g. "JapanSea.asc"
@@ -155,4 +168,8 @@ private:
     // epoch instead, so a frame from a result set we have since moved off is
     // dropped rather than painted over the current one.
     quint64 resultEpoch_ = 0;
+
+    QPointer<Project> workspaceProject_;
+    QString workspaceViewId_;
+    bool workspaceSyncing_ = false;
 };

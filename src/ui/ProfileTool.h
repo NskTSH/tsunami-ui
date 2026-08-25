@@ -20,7 +20,7 @@ public:
     void setGridDataset(GridDataset* grid);
 
     // Set current frame data for dynamic profile
-    void setFrameData(const std::vector<double>& data, int rows, int cols);
+    void setFrameData(const std::vector<double>& values, int rows, int cols);
 
     // Select row or column
     void selectRow(int row);

@@ -4,13 +4,32 @@
 #include <QGraphicsPixmapItem>
 #include <QImage>
 #include <QPixmap>
+#include <QHash>
 #include <QMap>
+#include <QString>
+#include <QVector>
+#include <memory>
+#include <optional>
 #include <vector>
+
+#include "model/ResultDataset.h"
 
 class GridDataset;
 class GradientEditor;
 class TileProvider;
 class ParameterSet;
+
+struct WorkspaceRasterLayerPresentation
+{
+    QString id;
+    std::shared_ptr<const FrameData> frame;
+    double opacity = 1.0;
+    QString palette = QStringLiteral("ocean");
+    std::optional<double> rangeMinimum;
+    std::optional<double> rangeMaximum;
+    QString blendMode = QStringLiteral("normal");
+    double zValue = 5.0;
+};
 
 // QGraphicsScene with tiled raster rendering of bathymetry
 class GridScene : public QGraphicsScene
@@ -44,6 +63,8 @@ public:
     void setShowSources(bool show);
     void setShowBathIsolines(bool show);
     void setShowOverlayIsolines(bool show);
+    void setBathymetryPresentation(bool visible, double opacity, double zValue);
+    void setOverlayPresentation(bool visible, double opacity, double zValue);
 
     // Isoline levels — separate sets for bathymetry and overlay
     void setBathIsolineLevels(const std::vector<double>& levels);
@@ -62,6 +83,15 @@ public:
                         double minVal, double maxVal);
     void clearOverlay();
 
+    // Transactionally replace the visible result/time-frame stack for one
+    // workspace view. Frame storage is shared by Project; only palette images
+    // are cached per window because presentation is deliberately view-local.
+    bool setWorkspaceRasterLayers(
+        const QVector<WorkspaceRasterLayerPresentation>& layers,
+        QString* error = nullptr);
+    void clearWorkspaceRasterLayers();
+    int workspaceRasterLayerCount() const { return workspaceRasterLayers_.size(); }
+
     // Get value at grid position (bathymetry)
     double valueAt(int row, int col) const;
     // Get overlay value at grid position (wave height etc.)
@@ -79,6 +109,7 @@ private:
     void renderSubgridLines();
     void renderSourceEllipses();
     void renderOverlay();
+    void renderWorkspaceRasterLayers();
     void renderIsolines(const std::vector<double>& levels, const QColor& color,
                         bool useOverlay, double zValue);
 
@@ -109,12 +140,28 @@ private:
     int overlayCols_ = 0;
     double overlayMin_ = 0, overlayMax_ = 0;
 
+    struct CachedWorkspaceImage {
+        std::weak_ptr<const FrameData> frame;
+        QString palette;
+        double minimum = 0.0;
+        double maximum = 0.0;
+        QImage image;
+    };
+    bool workspaceRasterMode_ = false;
+    QVector<WorkspaceRasterLayerPresentation> workspaceRasterLayers_;
+    QHash<QString, CachedWorkspaceImage> workspaceImageCache_;
+
     bool showBathymetry_ = true;
     bool showMask_ = false;
     bool showSubgrids_ = false;
     bool showSources_ = true;
     bool showBathIso_ = false;
     bool showOverlayIso_ = false;
+    bool showOverlay_ = true;
+    double bathymetryOpacity_ = 1.0;
+    double overlayOpacity_ = 1.0;
+    double bathymetryZ_ = 1.0;
+    double overlayZ_ = 5.0;
     std::vector<double> bathIsoLevels_;
     std::vector<double> overlayIsoLevels_;
     QColor bathIsoColor_ = QColor(40, 40, 40);

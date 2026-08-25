@@ -14,15 +14,17 @@
 #include <QHeaderView>
 #include <QMessageBox>
 
-ParameterEditorWidget::ParameterEditorWidget(QWidget* parent)
+ParameterEditorWidget::ParameterEditorWidget(ParameterSet* parameters, QWidget* parent)
     : QWidget(parent),
-      params_(new ParameterSet(this))
+      params_(parameters ? parameters : new ParameterSet(this))
 {
     setupUI();
     syncUIFromModel();
 
     connect(params_, &ParameterSet::parameterChanged,
             this, &ParameterEditorWidget::updateCFLIndicator);
+    connect(params_, &ParameterSet::parameterChanged,
+            this, &ParameterEditorWidget::syncUIFromModel);
 }
 
 void ParameterEditorWidget::setupUI()
