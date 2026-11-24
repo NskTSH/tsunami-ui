@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QObject>
+#include <QJsonObject>
 #include <vector>
 #include <string>
 
@@ -26,11 +27,15 @@ public:
     explicit ParameterSet(QObject* parent = nullptr);
 
     // Load/save .par files
-    bool loadFromFile(const QString& path);
-    bool saveToFile(const QString& path) const;
+    bool loadFromFile(const QString& path, QString* error = nullptr);
+    bool saveToFile(const QString& path, QString* error = nullptr) const;
     // Materialize an immutable launch snapshot without mutating the editor's
     // currently selected input policy.
-    bool saveRunFile(const QString& path, int bathymetryType) const;
+    bool saveRunFile(const QString& path, int bathymetryType, QString* error = nullptr) const;
+
+    QJsonObject toSnapshot() const;
+    bool applySnapshot(const QJsonObject& snapshot, QString* error = nullptr);
+    static bool validateSource(const SourceParams& source, QString* error = nullptr);
 
     // Accessors
     double deltaT() const { return deltaT_; }
@@ -93,7 +98,7 @@ signals:
 
 private:
     bool writeFile(const QString& path, int bathymetryGenerationType,
-                   int bathymetryType) const;
+                   int bathymetryType, QString* error) const;
 
     double deltaT_ = 0.5;
     int timesteps_ = 1000;

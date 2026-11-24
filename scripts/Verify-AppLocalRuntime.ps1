@@ -220,6 +220,7 @@ $required = [Collections.Generic.List[string]]::new()
 if ($Profile -in @('UiBuildTree', 'PortableBin')) {
     foreach ($relative in @(
         'TsunamiSimUI.exe',
+        'NskTshSolverHost.exe',
         'Qt6Core.dll',
         'Qt6Gui.dll',
         'Qt6Network.dll',
@@ -243,11 +244,24 @@ if ($Profile -in @('UiBuildTree', 'PortableBin')) {
     }
 }
 if ($Profile -eq 'PortableBin') {
-    foreach ($relative in @(
-        'tsunami-ui-package-inspect.exe',
-        'tools/tsunami-config.exe',
-        'tools/tsunami-run.exe',
-        'simulator/MacCormackProduction.exe')) {
+    $legacyTools = @('tools/tsunami-config.exe', 'tools/tsunami-run.exe',
+        'simulator/MacCormackProduction.exe')
+    $required.Add('tsunami-ui-package-inspect.exe')
+    if (Test-Path -LiteralPath (Join-Path $root 'simulator/tsunami-cpu.exe') -PathType Leaf) {
+        foreach ($relative in $legacyTools) {
+            if (Test-Path -LiteralPath (Join-Path $root $relative)) {
+                Fail-Audit 'mixed consolidated and legacy toolchain layout'
+            }
+        }
+        $toolFiles = @('simulator/tsunami-cpu.exe')
+    } elseif (@($legacyTools | Where-Object {
+        Test-Path -LiteralPath (Join-Path $root $_)
+    }).Count -gt 0) {
+        $toolFiles = $legacyTools
+    } else {
+        $toolFiles = @()
+    }
+    foreach ($relative in $toolFiles) {
         $required.Add($relative)
     }
 }
@@ -279,6 +293,19 @@ $peFiles = @($peSearchRoots | ForEach-Object {
 } | Sort-Object FullName -Unique)
 if ($peFiles.Count -eq 0 -or $peFiles.Count -gt 4096) {
     Fail-Audit 'PE file count is outside [1, 4096]'
+}
+if ($Profile -eq 'PortableBin') {
+    $allowedExecutables = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::OrdinalIgnoreCase)
+    foreach ($relative in @('TsunamiSimUI.exe', 'NskTshSolverHost.exe',
+            'tsunami-ui-package-inspect.exe') + $toolFiles) {
+        [void]$allowedExecutables.Add([IO.Path]::GetFullPath((Join-Path $root $relative)))
+    }
+    foreach ($file in $peFiles | Where-Object { $_.Extension -ieq '.exe' }) {
+        if (-not $allowedExecutables.Contains($file.FullName)) {
+            Fail-Audit "unexpected portable executable: '$($file.FullName)'"
+        }
+    }
 }
 
 $records = [Collections.Generic.List[object]]::new()

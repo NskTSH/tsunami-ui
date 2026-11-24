@@ -1,6 +1,7 @@
 #include "RunCatalog.h"
 
 #include "TerminalRunManifest.h"
+#include "SolverRunQueueStorage_p.h"
 
 #include <QDir>
 #include <QFile>
@@ -8,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 #include <cmath>
@@ -91,8 +93,11 @@ RunCatalogEntry ReadRequest(const QFileInfo& directory, const QString& runsRoot)
         entry.error = QStringLiteral("run request schema version is invalid");
         return entry;
     }
-    const VersionedDocumentAdmission requestAdmission = ClassifySchemaVersion(
-        static_cast<qint64>(*schemaVersion), RunRequest::SchemaVersion);
+    const VersionedDocumentAdmission requestAdmission =
+        *schemaVersion >= static_cast<quint64>(RunRequest::OldestSupportedSchemaVersion) &&
+        *schemaVersion <= static_cast<quint64>(RunRequest::SchemaVersion)
+        ? VersionedDocumentAdmission::Valid
+        : ClassifySchemaVersion(static_cast<qint64>(*schemaVersion), RunRequest::SchemaVersion);
     if (IsUnsupportedVersion(requestAdmission)) {
         entry.state = RunCatalogState::UnsupportedVersion;
         entry.error = QStringLiteral(
@@ -237,6 +242,15 @@ RunCatalogEntry ReadRequest(const QFileInfo& directory, const QString& runsRoot)
     request.maximumStagingBytes = *maximumStaging;
     request.maximumMemoryBytes = *maximumMemory;
     request.hardTimeoutSeconds = *hardTimeout;
+    // Decode the complete immutable request after catalog-root admission. This
+    // preserves schema-7 input mode, restart lineage and observations while
+    // migrating schema 6 to its original legacy/default policy.
+    QString requestError;
+    if (!RunRequest::fromJson(root, &request, &requestError)) {
+        entry.state = RunCatalogState::Corrupt;
+        entry.error = requestError;
+        return entry;
+    }
     entry.request = request;
 
     VersionedDocumentAdmission telemetryAdmission =
@@ -261,6 +275,15 @@ RunCatalogEntry ReadRequest(const QFileInfo& directory, const QString& runsRoot)
                 : RunCatalogState::Corrupt;
             entry.error = manifest.error();
             return entry;
+        }
+        for (const auto& artifact : manifest.artifacts()) {
+            if (artifact.id == QStringLiteral("host_run_binding") || artifact.relativePath == QStringLiteral("host_run_binding.json")) {
+                entry.state = RunCatalogState::Corrupt;
+                entry.ownershipConflict = true;
+                entry.request.reset();
+                entry.error = QStringLiteral("CLI request cannot adopt an application-owned DLL result package.");
+                return entry;
+            }
         }
         entry.terminalStatus = manifest.status();
         entry.terminalCode = manifest.code();
@@ -374,8 +397,9 @@ RunCatalogEntry ReadRequest(const QFileInfo& directory, const QString& runsRoot)
 
 } // namespace
 
-QList<RunCatalogEntry> RunCatalog::scan(const QString& applicationDataDirectory)
+QList<RunCatalogEntry> RunCatalog::scan(const QString& applicationDataDirectory,QString* error,const LoadControl& control)
 {
+    if(error)error->clear();
     QList<RunCatalogEntry> entries;
     const QString requestsRoot =
         QDir(applicationDataDirectory).filePath(QStringLiteral("requests"));
@@ -384,15 +408,140 @@ QList<RunCatalogEntry> RunCatalog::scan(const QString& applicationDataDirectory)
     const QDir requests(requestsRoot);
     for (const QFileInfo& directory : requests.entryInfoList(
              QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time)) {
+        if(control.isCancelled())return {};
         if (directory.isSymLink())
             continue;
+        const QDir requestDirectory(directory.absoluteFilePath());
+        if (!QFileInfo::exists(requestDirectory.filePath(QStringLiteral("run-request.json")))) {
+            const QFileInfo markerInfo(requestDirectory.filePath(QStringLiteral("ui-preflight.pending")));
+            const QByteArray marker = QByteArrayLiteral("NSKTSH-UI-PREFLIGHT-V1\n");
+            if (markerInfo.isFile() && !markerInfo.isSymLink() && markerInfo.size() == marker.size()) {
+                QFile markerFile(markerInfo.absoluteFilePath());
+                if (markerFile.open(QIODevice::ReadOnly) && markerFile.read(marker.size() + 1) == marker)
+                    continue; // Unadmitted input evidence is not a queued request.
+            }
+        }
         entries.append(ReadRequest(directory, runsRoot));
+    }
+    const QDir solverJobs(QDir(applicationDataDirectory).filePath(QStringLiteral("solver-jobs")));
+    for (const auto& directory : solverJobs.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time)) {
+        if(control.isCancelled())return {};
+        if (directory.isSymLink() || directory.isJunction()) continue;
+        RunCatalogEntry entry;
+        entry.sourceKind = RunCatalogSourceKind::SolverLibrary;
+        entry.solverJob = SolverRunStore::readSummary(directory.absoluteFilePath());
+        const auto& record = *entry.solverJob;
+        entry.runId = record.runId;
+        entry.requestDirectory = record.jobDirectory;
+        entry.packageDirectory = record.packageDirectory;
+        entry.updatedAtUtc = record.updatedAtUtc;
+        entry.terminalStatus = record.status;
+        entry.terminalCode = record.code;
+        entry.error = record.error;
+        if (!record.valid) entry.state = record.unsupportedVersion ? RunCatalogState::UnsupportedVersion : RunCatalogState::Corrupt;
+        else if (record.status == QStringLiteral("completed")) entry.state = RunCatalogState::Completed;
+        else if (record.status == QStringLiteral("failed") || record.status == QStringLiteral("timeout")) entry.state = RunCatalogState::Failed;
+        else if (record.status == QStringLiteral("cancelled")) entry.state = RunCatalogState::Cancelled;
+        else if (record.status == QStringLiteral("interrupted")) entry.state = RunCatalogState::Interrupted;
+        else if (record.status == QStringLiteral("cancelling")) entry.state = RunCatalogState::Cancelling;
+        else if (record.status == QStringLiteral("running")) entry.state = RunCatalogState::Active;
+        else entry.state = RunCatalogState::Preparing;
+        entries.append(std::move(entry));
+    }
+    for (const auto& queue : SolverRunQueueIndex::scan(applicationDataDirectory)) {
+        if(control.isCancelled())return {};
+        const auto existing = std::find_if(entries.begin(), entries.end(), [&queue](const auto& entry) {
+            return entry.sourceKind == RunCatalogSourceKind::SolverLibrary && entry.runId == queue.runId;
+        });
+        if (existing != entries.end()) {
+            existing->solverQueue = queue;
+            if (queue.valid && !queue.ready.isEmpty() && existing->solverJob && existing->solverJob->valid &&
+                ((!existing->solverJob->state.value("prepared_manifest_sha256").toString().isEmpty() &&
+                  existing->solverJob->state.value("prepared_manifest_sha256") != queue.ready.value("prepared_manifest_sha256")) ||
+                 (existing->solverJob->status == QStringLiteral("completed") && !SolverRunQueueIndex::completedExecutionBound(queue)))) {
+                existing->ownershipConflict = true;
+                existing->error = QStringLiteral("Queued numerical origin differs from the normal job with this identity.");
+                existing->state = RunCatalogState::Corrupt;
+            }
+            continue; // Preserve the actual normal journal's state and outcome.
+        }
+        RunCatalogEntry entry;
+        entry.sourceKind = RunCatalogSourceKind::SolverLibrary;
+        entry.solverQueue = queue;
+        entry.runId = queue.runId; entry.requestDirectory = queue.directory;
+        entry.packageDirectory = QDir(runsRoot).filePath(queue.runId);
+        entry.updatedAtUtc = queue.createdAtUtc; entry.terminalStatus = queue.state; entry.error = queue.error;
+        if (!queue.valid) entry.state = queue.unsupportedVersion ? RunCatalogState::UnsupportedVersion : RunCatalogState::Corrupt;
+        else if (queue.state == "queued") entry.state = RunCatalogState::Queued;
+        else if (queue.state == "cancelled") entry.state = RunCatalogState::Cancelled;
+        else if (queue.state == "failed") entry.state = RunCatalogState::Failed;
+        else if (queue.state == "interrupted") entry.state = RunCatalogState::Interrupted;
+        else if (queue.state == "completed") entry.state = RunCatalogState::Completed;
+        else entry.state = RunCatalogState::Preparing;
+        entries.append(std::move(entry));
+    }
+    const auto dispatchers=SolverDispatcherIndex::scan(applicationDataDirectory);
+    if(control.isCancelled())return {};
+    if(!dispatchers.complete&&error)*error=dispatchers.error;
+    for(const auto& attempt:dispatchers.records){
+        const auto existing=std::find_if(entries.begin(),entries.end(),[&](const auto& entry){return entry.sourceKind==RunCatalogSourceKind::SolverLibrary&&entry.runId==attempt.runId;});
+        if(existing!=entries.end()){
+            existing->dispatcherAttempt=attempt;
+            bool conflict=!attempt.valid;
+            if(existing->solverQueue&&existing->solverQueue->valid){
+                const auto& queue=*existing->solverQueue;const auto origin=attempt.intent.value("queue_origin").toObject();
+                if(!attempt.dispatcher||!queue.dispatcher||!NskTshSolverQueueStorage::SameOwner(*attempt.dispatcher,*queue.dispatcher)||
+                    origin.value("request_sha256")!=QJsonValue(queue.requestSha256)||origin.value("ready_sha256")!=QJsonValue(queue.readySha256))conflict=true;
+            }
+            if(existing->solverJob&&existing->solverJob->valid&&existing->solverJob->owner){
+                const auto& job=*existing->solverJob;
+                const bool host=attempt.host&&NskTshSolverQueueStorage::SameOwner(*attempt.host,*job.owner);
+                bool fallback=attempt.dispatcher&&NskTshSolverQueueStorage::SameOwner(*attempt.dispatcher,*job.owner)&&!job.outcome.isEmpty()&&
+                    ((job.status=="failed"&&job.code=="host_start_failed")||(job.status=="cancelled"&&job.code=="cancelled")||(job.status=="timeout"&&job.code=="hard_timeout"))&&
+                    job.outcome.value("native_status")==QJsonValue(-1)&&job.state.value("prepared_manifest_sha256").toString().isEmpty()&&job.state.value("binding_sha256").toString().isEmpty()&&job.state.value("inputs_sha256").toString().isEmpty()&&
+                    !QFileInfo::exists(QDir(job.jobDirectory).filePath("prepared-input"))&&!QFileInfo::exists(QDir(job.jobDirectory).filePath("execution-binding.json"))&&!QFileInfo::exists(QDir(job.jobDirectory).filePath("inputs.tsunamiproj"))&&!QFileInfo::exists(job.packageDirectory);
+                if(fallback&&attempt.intent.value("queue_origin").toObject().isEmpty())fallback=NskTshSolverQueueStorage::Sha(QJsonDocument(job.request.value("workspace").toObject()).toJson(QJsonDocument::Compact))==attempt.intent.value("workspace_intent_sha256").toString();
+                if(!host&&!fallback)conflict=true;
+            }
+            if(conflict){
+                existing->ownershipConflict=true;existing->state=RunCatalogState::Corrupt;
+                const QString outcome=existing->solverJob?existing->solverJob->status:existing->terminalStatus;
+                existing->error=QStringLiteral("Run-start ownership requires attention. Recorded calculation outcome: %1. %2").arg(outcome,attempt.error.isEmpty()?QStringLiteral("Dispatcher and numerical/queued origin differ."):attempt.error);
+            }
+            continue; // The ordinary numerical/result journal keeps its outcome.
+        }
+        RunCatalogEntry entry;entry.sourceKind=RunCatalogSourceKind::SolverLibrary;entry.dispatcherAttempt=attempt;
+        entry.runId=attempt.runId;entry.requestDirectory=attempt.directory;entry.packageDirectory=QDir(runsRoot).filePath(attempt.runId);
+        entry.updatedAtUtc=attempt.createdAtUtc;entry.terminalStatus=attempt.state;entry.error=attempt.error;
+        if(!attempt.valid)entry.state=attempt.unsupportedVersion?RunCatalogState::UnsupportedVersion:RunCatalogState::Corrupt;
+        else if(attempt.state==QStringLiteral("starting")||attempt.state==QStringLiteral("host_bound"))entry.state=RunCatalogState::Preparing;
+        else entry.state=RunCatalogState::Interrupted;
+        entries.append(std::move(entry));
+    }
+    // Both engines share runs/<id>. Distinct row keys alone cannot grant two
+    // owners access to the same result directory or permit cross-dispatch.
+    QSet<QString> cliIds, libraryIds;
+    for (const auto& entry : entries)
+        (entry.sourceKind == RunCatalogSourceKind::CommandLine ? cliIds : libraryIds).insert(entry.runId);
+    for (auto& entry : entries) {
+        const bool conflict = cliIds.contains(entry.runId) && libraryIds.contains(entry.runId);
+        if (!conflict) continue;
+        entry.ownershipConflict = true;
+        entry.state = RunCatalogState::Corrupt;
+        entry.error = QStringLiteral("CLI and DLL jobs claim the same run identity and result directory.");
+        entry.request.reset();
+        if (entry.solverJob) { entry.solverJob->valid = false; entry.solverJob->error = entry.error; }
     }
     std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) {
         return left.updatedAtUtc > right.updatedAtUtc;
     });
 
     return entries;
+}
+
+QString RunCatalogEntry::selectionKey() const
+{
+    return (sourceKind == RunCatalogSourceKind::SolverLibrary ? QStringLiteral("dll:") : QStringLiteral("cli:")) + runId;
 }
 
 QString RunCatalog::stateText(const RunCatalogState state)

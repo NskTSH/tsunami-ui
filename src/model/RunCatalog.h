@@ -7,6 +7,12 @@
 #include "RunnerProcessControl.h"
 #include "RunRequest.h"
 #include "RunTelemetry.h"
+#include "SolverRunStore.h"
+#include "SolverRunQueueIndex.h"
+#include "SolverDispatcherIndex.h"
+#include "LoadControl.h"
+
+enum class RunCatalogSourceKind { CommandLine, SolverLibrary };
 
 enum class RunCatalogState {
     Queued,
@@ -23,6 +29,8 @@ enum class RunCatalogState {
 
 struct RunCatalogEntry
 {
+    RunCatalogSourceKind sourceKind = RunCatalogSourceKind::CommandLine;
+    bool ownershipConflict = false;
     QString runId;
     QString requestDirectory;
     QString packageDirectory;
@@ -35,12 +43,17 @@ struct RunCatalogEntry
     std::optional<RunnerProcessIdentity> dispatcherProcess;
     std::optional<RunRequest> request;
     std::optional<RunTelemetry> telemetry;
+    std::optional<SolverRunRecord> solverJob;
+    std::optional<SolverQueuedRunRecord> solverQueue;
+    std::optional<SolverDispatcherRecord> dispatcherAttempt;
     RunCatalogState state = RunCatalogState::Queued;
+    QString selectionKey() const;
 };
 
 class RunCatalog
 {
 public:
-    static QList<RunCatalogEntry> scan(const QString& applicationDataDirectory);
+    static QList<RunCatalogEntry> scan(const QString& applicationDataDirectory,
+        QString* error = nullptr, const LoadControl& control = {});
     static QString stateText(RunCatalogState state);
 };

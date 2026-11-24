@@ -96,6 +96,7 @@ try {
         (Join-Path $portableBin 'TsunamiSimUI.exe'))
     $systemOnlyPe = Join-Path $resolvedRuntime 'D3Dcompiler_47.dll'
     foreach ($relative in @(
+        'NskTshSolverHost.exe',
         'tsunami-ui-package-inspect.exe',
         'tools\tsunami-config.exe',
         'tools\tsunami-run.exe',
@@ -109,6 +110,48 @@ try {
     Assert-Exit 'portable sibling plugin layout' (
         Invoke-Auditor $portableBin 'PortableBin') 0 `
         'APP_LOCAL_RUNTIME_AUDIT_SUMMARY status=PASS'
+
+    $hostPath = Join-Path $portableBin 'NskTshSolverHost.exe'
+    [IO.File]::Delete($hostPath)
+    Assert-Exit 'portable UI requires its app-owned solver host' (
+        Invoke-Auditor $portableBin 'PortableBin') 1 `
+        "required app-local runtime file is missing: 'NskTshSolverHost.exe'"
+    [IO.File]::Copy($systemOnlyPe, $hostPath)
+    $unknownHelper = Join-Path $portableBin 'NskTshSolverHostFallback.exe'
+    [IO.File]::Copy($systemOnlyPe, $unknownHelper)
+    Assert-Exit 'portable UI rejects an undeclared helper executable' (
+        Invoke-Auditor $portableBin 'PortableBin') 1 'unexpected portable executable'
+    [IO.File]::Delete($unknownHelper)
+
+    # The build-tree profile also requires the host, but allows test executables.
+    $buildProfile = Join-Path $testRoot 'build-profile-missing-host'
+    [void](New-Item -ItemType Directory -Path $buildProfile)
+    [IO.File]::Copy((Join-Path $resolvedRuntime 'TsunamiSimUI.exe'),
+        (Join-Path $buildProfile 'TsunamiSimUI.exe'))
+    Assert-Exit 'build-tree requires its app-owned solver host' (
+        Invoke-Auditor $buildProfile 'UiBuildTree') 1 `
+        "required app-local runtime file is missing: 'NskTshSolverHost.exe'"
+
+    [IO.File]::Copy($systemOnlyPe, (Join-Path $portableBin 'simulator/tsunami-cpu.exe'))
+    Assert-Exit 'mixed toolchain rejected' (
+        Invoke-Auditor $portableBin 'PortableBin') 1 'mixed consolidated and legacy'
+    foreach ($relative in @('tools/tsunami-config.exe', 'tools/tsunami-run.exe',
+            'simulator/MacCormackProduction.exe')) {
+        [IO.File]::Delete((Join-Path $portableBin $relative))
+    }
+    Assert-Exit 'consolidated toolchain closure' (
+        Invoke-Auditor $portableBin 'PortableBin') 0 `
+        'APP_LOCAL_RUNTIME_AUDIT_SUMMARY status=PASS'
+
+    [IO.File]::Delete((Join-Path $portableBin 'simulator/tsunami-cpu.exe'))
+    Assert-Exit 'standalone UI closure without solver' (
+        Invoke-Auditor $portableBin 'PortableBin') 0 `
+        'APP_LOCAL_RUNTIME_AUDIT_SUMMARY status=PASS'
+    [IO.File]::Copy($systemOnlyPe, (Join-Path $portableBin 'tools/tsunami-run.exe'))
+    Assert-Exit 'partial legacy toolchain remains rejected' (
+        Invoke-Auditor $portableBin 'PortableBin') 1 `
+        'required app-local runtime file is missing'
+    [IO.File]::Delete((Join-Path $portableBin 'tools/tsunami-run.exe'))
 
     [IO.File]::Delete($portableQWindows)
     Assert-Exit 'portable missing sibling platform plugin' (

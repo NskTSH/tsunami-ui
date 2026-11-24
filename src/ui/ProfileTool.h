@@ -1,11 +1,14 @@
 #pragma once
 
+#include "AnalysisExport.h"
+
 #include <QWidget>
 #include <vector>
 
 class QComboBox;
 class QSpinBox;
 class QLabel;
+class QToolButton;
 class GridDataset;
 class ResultDataset;
 
@@ -21,6 +24,15 @@ public:
 
     // Set current frame data for dynamic profile
     void setFrameData(const std::vector<double>& values, int rows, int cols);
+    void clearFrameData();
+    void setResultContext(const QString& label, const QString& units);
+    void setAnalysisContext(const AnalysisContext& context);
+    AnalysisContext analysisContext() const;
+    bool exportCsv(const QString& path, QString* error = nullptr) const;
+    bool exportGraph(const QString& path, QString* error = nullptr) const;
+    QVector<AnalysisCurve> exportCurves() const;
+    const std::vector<double>& profileValues() const { return profile_; }
+    QString resultContext() const { return resultContext_; }
 
     // Select row or column
     void selectRow(int row);
@@ -31,6 +43,7 @@ protected:
 
 private:
     void extractProfile();
+    void chooseExport(const QString& format);
 
     enum Mode { Row, Column };
 
@@ -38,6 +51,9 @@ private:
     std::vector<double> frameData_;
     int frameRows_ = 0;
     int frameCols_ = 0;
+    QString resultContext_;
+    QString resultUnits_;
+    AnalysisContext analysisContext_;
 
     Mode mode_ = Row;
     int selectedIndex_ = 0;
@@ -49,4 +65,5 @@ private:
     QSpinBox* indexSpin_ = nullptr;
     QComboBox* varCombo_ = nullptr;
     QLabel* infoLabel_ = nullptr;
+    QToolButton* exportButton_ = nullptr;
 };

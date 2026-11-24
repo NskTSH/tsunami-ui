@@ -2,6 +2,7 @@
 #include "GradientEditor.h"
 #include "model/GridDataset.h"
 #include "model/ParameterSet.h"
+#include "model/PreparedResultGeometry.h"
 #include "geo/TileProvider.h"
 #include "geo/Reprojection.h"
 
@@ -12,6 +13,8 @@
 #include <QGraphicsEllipseItem>
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsLineItem>
+#include <QGraphicsPathItem>
+#include <QPainterPath>
 #include <QPen>
 #include <QFont>
 #include <QSet>
@@ -200,7 +203,7 @@ void GridScene::rebuildRaster()
     }
 
     // Layer 0: Request map tiles (non-blocking — tiles arrive via onTileReady)
-    if (hasGrid && grid_->isGeoreferenced() && tileProvider_)
+    if (hasGrid && geographicMapTilesAllowed() && tileProvider_)
         requestMapTiles();
 
     // Layer 1: Bathymetry — only water cells (toggleable)
@@ -219,9 +222,14 @@ void GridScene::rebuildRaster()
     if (hasGrid && showMask_)
         renderComputationMask();
 
-    // Layer 20: Subgrid decomposition lines
-    if (hasGrid && showSubgrids_ && params_)
-        renderSubgridLines();
+    // The existing grid toggle displays run-bound native geometry when it is
+    // present. Legacy decomposition bands apply only to packages without it.
+    if (showSubgrids_) {
+        const bool hasPreparedGeometry = std::any_of(workspaceRasterLayers_.cbegin(),
+            workspaceRasterLayers_.cend(), [](const auto& layer) { return bool(layer.geometry); });
+        if (workspaceRasterMode_ && hasPreparedGeometry) renderPreparedGeometry();
+        else if (hasGrid && params_) renderSubgridLines();
+    }
 
     // Layer 25: Bathymetry isolines
     if (showBathIso_ && hasGrid)
@@ -251,8 +259,6 @@ void GridScene::renderBathymetryTiles()
     int cols = grid_->cols();
     double minV = grid_->minValue();
     double maxV = grid_->maxValue();
-    double nodata = grid_->nodataValue();
-    bool isGeo = grid_->isGeoreferenced();
 
     for (int ty = 0; ty < rows; ty += TILE_SIZE) {
         for (int tx = 0; tx < cols; tx += TILE_SIZE) {
@@ -266,7 +272,7 @@ void GridScene::renderBathymetryTiles()
                 auto* line = reinterpret_cast<QRgb*>(tile.scanLine(r));
                 for (int c = 0; c < tw; ++c) {
                     double v = grid_->value(ty + r, tx + c);
-                    if (isGeo && v == nodata) continue;
+                    if (!grid_->isValidCell(ty + r, tx + c)) continue;
                     if (v <= 0.0) continue;
 
                     QColor color = gradient_->mapValue(v, minV, maxV);
@@ -282,15 +288,34 @@ void GridScene::renderBathymetryTiles()
     }
 }
 
+bool GridScene::geographicMapTilesAllowed() const
+{
+    if (!grid_ || !grid_->isGeoreferenced() || !params_ ||
+        params_->coordSystem() != CoordSystem::Spherical) return false;
+    for (const auto& layer : workspaceRasterLayers_) {
+        // Prepared geometry uses Cartesian easting/northing. Explicit result
+        // CRS metadata must agree even if the current parameter editor does not.
+        if (layer.geometry) return false;
+        if (!layer.horizontalCrs.isEmpty() &&
+            layer.horizontalCrs.compare(QStringLiteral("EPSG:4326"), Qt::CaseInsensitive) != 0 &&
+            layer.horizontalCrs.compare(QStringLiteral("OGC:CRS84"), Qt::CaseInsensitive) != 0)
+            return false;
+    }
+    return grid_->xllCorner() >= -180.0 &&
+        grid_->xllCorner() + grid_->cols() * grid_->cellSize() <= 180.0 &&
+        grid_->yllCorner() >= -90.0 &&
+        grid_->yllCorner() + grid_->rows() * grid_->cellSize() <= 90.0;
+}
+
 void GridScene::requestMapTiles()
 {
-    if (!tileProvider_ || !grid_ || !grid_->isGeoreferenced())
+    if (!tileProvider_ || !geographicMapTilesAllowed())
         return;
 
-    double lonMin = grid_->worldX(0);
-    double lonMax = grid_->worldX(grid_->cols() - 1);
-    double latMin = grid_->worldY(grid_->rows() - 1);
-    double latMax = grid_->worldY(0);
+    double lonMin = grid_->xllCorner();
+    double lonMax = lonMin + grid_->cols() * grid_->cellSize();
+    double latMin = grid_->yllCorner();
+    double latMax = latMin + grid_->rows() * grid_->cellSize();
 
     double degreesPerPixel = grid_->cellSize();
     int zoom = static_cast<int>(std::log2(360.0 / (degreesPerPixel * 256.0)));
@@ -314,13 +339,13 @@ void GridScene::requestMapTiles()
 
 void GridScene::placeMapTile(int zoom, int tx, int ty, const QPixmap& pixmap)
 {
-    if (!grid_ || !grid_->isGeoreferenced()) return;
+    if (!geographicMapTilesAllowed()) return;
 
     TileKey key{zoom, tx, ty};
     if (mapTileItems_.contains(key)) return;
 
-    double lonMin = grid_->worldX(0);
-    double latMax = grid_->worldY(0);
+    double lonMin = grid_->xllCorner();
+    double latMax = grid_->yllCorner() + grid_->rows() * grid_->cellSize();
     double cs = grid_->cellSize();
 
     auto [tLon, tLat] = Reprojection::tileToLonLat(tx, ty, zoom);
@@ -435,6 +460,41 @@ void GridScene::renderSourceEllipses()
     }
 }
 
+void GridScene::renderPreparedGeometry()
+{
+    QSet<const PreparedResultGeometry*> rendered;
+    QPen pen(subgridColor_, 0);
+    pen.setCosmetic(true);
+    for (const auto& layer : workspaceRasterLayers_) {
+        if (!layer.geometry || rendered.contains(layer.geometry.get())) continue;
+        rendered.insert(layer.geometry.get());
+        double geometryZ = layer.zValue + 0.5;
+        for (const auto& candidate : workspaceRasterLayers_) {
+            if (candidate.geometry == layer.geometry) geometryZ = std::max(geometryZ, candidate.zValue + 0.5);
+        }
+        const auto& edges = layer.geometry->edges();
+        // Bounded batches avoid millions of individually indexed scene items.
+        constexpr qsizetype batchSize = 2048;
+        for (qsizetype start = 0; start < edges.size(); start += batchSize) {
+            QPainterPath path;
+            const qsizetype end = std::min(start + batchSize, edges.size());
+            for (qsizetype index = start; index < end; ++index) {
+                path.moveTo(edges.at(index).p1());
+                path.lineTo(edges.at(index).p2());
+            }
+            auto* item = addPath(path, pen);
+            item->setZValue(geometryZ);
+            item->setOpacity(layer.opacity);
+            item->setData(0, QStringLiteral("prepared-result-geometry"));
+            item->setToolTip(layer.geometry->triangleCount() > 0
+                ? tr("Computed DG mesh: %1 triangles. Field shown as %2.")
+                    .arg(layer.geometry->triangleCount()).arg(layer.geometry->projectionMethod())
+                : tr("Computed hierarchy: %1 level outlines. Field shown as %2.")
+                    .arg(layer.geometry->hierarchyLevelCount()).arg(layer.geometry->projectionMethod()));
+        }
+    }
+}
+
 void GridScene::setOverlayData(const std::vector<double>& data, int rows, int cols,
                                double minVal, double maxVal)
 {
@@ -464,6 +524,7 @@ bool GridScene::setWorkspaceRasterLayers(
     QSet<QString> ids;
     int rows = 0;
     int cols = 0;
+    std::shared_ptr<const PreparedResultGeometry> registration;
     for (const WorkspaceRasterLayerPresentation& layer : layers) {
         if (layer.id.trimmed().isEmpty() || ids.contains(layer.id)) {
             return Fail(error, QStringLiteral(
@@ -482,6 +543,28 @@ bool GridScene::setWorkspaceRasterLayers(
         } else if (rows != layer.frame->rows || cols != layer.frame->cols) {
             return Fail(error, QStringLiteral(
                 "workspace raster layers do not share one matrix shape"));
+        }
+        for (const auto& mask : layer.supportMasks) {
+            if (mask && (mask->rows != layer.frame->rows || mask->cols != layer.frame->cols ||
+                         mask->values.size() != layer.frame->values.size()))
+                return Fail(error, QStringLiteral("Workspace support mask is not registered to its field."));
+        }
+        if (layer.geometry) {
+            if (layer.geometry->rows() != layer.frame->rows || layer.geometry->columns() != layer.frame->cols ||
+                (registration && !registration->sameRegistration(*layer.geometry))) {
+                return Fail(error, QStringLiteral("Prepared result geometry and visible raster registrations disagree."));
+            }
+            if (grid_ && grid_->isLoaded() && grid_->isGeoreferenced()) {
+                const double tolerance = layer.geometry->cellSize() * 1e-7;
+                if (grid_->rows() != layer.geometry->rows() || grid_->cols() != layer.geometry->columns() ||
+                    std::abs(grid_->xllCorner() - layer.geometry->xllCorner()) > tolerance ||
+                    std::abs(grid_->yllCorner() - layer.geometry->yllCorner()) > tolerance ||
+                    std::abs(grid_->cellSize() - layer.geometry->cellSize()) > tolerance ||
+                    std::abs(grid_->cellSize() - layer.geometry->spacingY()) > tolerance) {
+                    return Fail(error, QStringLiteral("Prepared result geometry is not registered to the open bathymetry."));
+                }
+            }
+            registration = layer.geometry;
         }
         if (!std::isfinite(layer.opacity) || layer.opacity < 0.0 ||
             layer.opacity > 1.0 || !std::isfinite(layer.zValue)) {
@@ -548,7 +631,7 @@ void GridScene::renderOverlay()
         auto* line = reinterpret_cast<QRgb*>(overlayImage_.scanLine(r));
         for (int c = 0; c < overlayCols_; ++c) {
             double v = overlayData_[r * overlayCols_ + c];
-            if (std::abs(v) < 1e-6) continue;
+            if (!std::isfinite(v)) continue;
             QColor color = gradient_->mapValue(v, overlayMin_, overlayMax_);
             color.setAlpha(alpha);
             line[c] = color.rgba();
@@ -564,28 +647,42 @@ void GridScene::renderOverlay()
 void GridScene::renderWorkspaceRasterLayers()
 {
     for (const WorkspaceRasterLayerPresentation& layer : workspaceRasterLayers_) {
+        if (std::any_of(layer.supportMasks.cbegin(), layer.supportMasks.cend(),
+                        [](const auto& mask) { return !mask; })) continue;
         const double minimum = layer.rangeMinimum.value_or(layer.frame->minVal);
         const double maximum = layer.rangeMaximum.value_or(layer.frame->maxVal);
         CachedWorkspaceImage& cached = workspaceImageCache_[layer.id];
         const auto cachedFrame = cached.frame.lock();
+        bool masksChanged = cached.supportMasks.size() != layer.supportMasks.size();
+        if (!masksChanged) {
+            for (qsizetype i = 0; i < layer.supportMasks.size(); ++i)
+                masksChanged = masksChanged || cached.supportMasks.at(i).lock() != layer.supportMasks.at(i);
+        }
         if (!cachedFrame || cachedFrame.get() != layer.frame.get() ||
             cached.palette != layer.palette || cached.minimum != minimum ||
-            cached.maximum != maximum || cached.image.isNull()) {
+            cached.maximum != maximum || cached.zeroIsTransparent != layer.zeroIsTransparent ||
+            masksChanged || cached.image.isNull()) {
             cached.frame = layer.frame;
             cached.palette = layer.palette;
             cached.minimum = minimum;
             cached.maximum = maximum;
+            cached.zeroIsTransparent = layer.zeroIsTransparent;
+            cached.supportMasks.clear();
+            for (const auto& mask : layer.supportMasks) cached.supportMasks.push_back(mask);
             cached.image = QImage(
                 layer.frame->cols, layer.frame->rows, QImage::Format_ARGB32);
             cached.image.fill(Qt::transparent);
             for (int row = 0; row < layer.frame->rows; ++row) {
                 auto* pixels = reinterpret_cast<QRgb*>(cached.image.scanLine(row));
                 for (int column = 0; column < layer.frame->cols; ++column) {
-                    const double value = layer.frame->values[
+                    const std::size_t sample =
                         static_cast<std::size_t>(row) *
                         static_cast<std::size_t>(layer.frame->cols) +
-                        static_cast<std::size_t>(column)];
-                    if (std::abs(value) < 1e-6) continue;
+                        static_cast<std::size_t>(column);
+                    if (std::any_of(layer.supportMasks.cbegin(), layer.supportMasks.cend(),
+                            [sample](const auto& mask) { return mask->values[sample] != 1.0; })) continue;
+                    const double value = layer.frame->values[sample];
+                    if (!std::isfinite(value) || (layer.zeroIsTransparent && value == 0.0)) continue;
                     pixels[column] = MapPaletteValue(
                         layer.palette, value, minimum, maximum).rgba();
                 }

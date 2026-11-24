@@ -1,5 +1,6 @@
 #include "ParameterEditorWidget.h"
 #include "model/ParameterSet.h"
+#include "model/GridDataset.h"
 
 #include <QDoubleSpinBox>
 #include <QSpinBox>
@@ -12,7 +13,10 @@
 #include <QGroupBox>
 #include <QFormLayout>
 #include <QHeaderView>
-#include <QMessageBox>
+#include <QSignalBlocker>
+
+#include <algorithm>
+#include <cmath>
 
 ParameterEditorWidget::ParameterEditorWidget(ParameterSet* parameters, QWidget* parent)
     : QWidget(parent),
@@ -51,9 +55,9 @@ void ParameterEditorWidget::setupUI()
     auto* gridGroup = new QGroupBox(tr("Grid"));
     auto* gridForm = new QFormLayout(gridGroup);
     gridForm->addRow(tr("delta_x type:"), deltaXTypeCombo_);
-    gridForm->addRow(tr("delta_x step (m):"), deltaXStepSpin_);
+    gridForm->addRow(tr("delta_x step:"), deltaXStepSpin_);
     gridForm->addRow(tr("delta_y type:"), deltaYTypeCombo_);
-    gridForm->addRow(tr("delta_y step (m):"), deltaYStepSpin_);
+    gridForm->addRow(tr("delta_y step:"), deltaYStepSpin_);
     gridForm->addRow(tr("Coordinate system:"), coordSystemCombo_);
     leftColumn->addWidget(gridGroup);
 
@@ -65,10 +69,16 @@ void ParameterEditorWidget::setupUI()
     leftColumn->addWidget(bathGroup);
 
     // CFL indicator row
-    auto* cflGroup = new QGroupBox(tr("CFL Check"));
+    auto* cflGroup = new QGroupBox(tr("CFL Estimate (advisory)"));
     auto* cflLayout = new QFormLayout(cflGroup);
     cflLayout->addRow(tr("Max depth for CFL (m):"), maxDepthSpin_);
     cflLayout->addRow(tr("CFL number:"), cflLabel_);
+    cflLayout->addRow(depthSourceLabel_);
+    auto* cflNotice = new QLabel(tr(
+        "This still-water estimate does not approve a calculation. "
+        "The solver checks the effective grid, flow and numerical scheme."));
+    cflNotice->setWordWrap(true);
+    cflLayout->addRow(cflNotice);
     leftColumn->addWidget(cflGroup);
 
     leftColumn->addStretch();
@@ -79,6 +89,7 @@ void ParameterEditorWidget::setupUI()
     auto* srcGroup = new QGroupBox(tr("Sources"));
     auto* srcLayout = new QVBoxLayout(srcGroup);
     srcLayout->addWidget(sourceTable_);
+    srcLayout->addWidget(sourceValidationLabel_);
     auto* btnRow = new QHBoxLayout;
     btnRow->addWidget(addSourceBtn_);
     btnRow->addWidget(removeSourceBtn_);
@@ -137,6 +148,7 @@ void ParameterEditorWidget::setupSimulationGroup()
 void ParameterEditorWidget::setupGridGroup()
 {
     deltaXTypeCombo_ = new QComboBox;
+    deltaXTypeCombo_->setObjectName(QStringLiteral("deltaXTypeCombo"));
     deltaXTypeCombo_->addItem(tr("0 - Uniform"), 0);
     deltaXTypeCombo_->addItem(tr("1 - Variable"), 1);
     connect(deltaXTypeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -145,13 +157,14 @@ void ParameterEditorWidget::setupGridGroup()
             });
 
     deltaXStepSpin_ = new QDoubleSpinBox;
-    deltaXStepSpin_->setRange(0.01, 1e7);
-    deltaXStepSpin_->setDecimals(4);
+    deltaXStepSpin_->setDecimals(12);
+    deltaXStepSpin_->setRange(0.0, 1e7);
     deltaXStepSpin_->setSuffix(" m");
     connect(deltaXStepSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double v) { params_->setDeltaXStep(v); });
 
     deltaYTypeCombo_ = new QComboBox;
+    deltaYTypeCombo_->setObjectName(QStringLiteral("deltaYTypeCombo"));
     deltaYTypeCombo_->addItem(tr("0 - Uniform"), 0);
     deltaYTypeCombo_->addItem(tr("1 - Variable"), 1);
     connect(deltaYTypeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -160,8 +173,8 @@ void ParameterEditorWidget::setupGridGroup()
             });
 
     deltaYStepSpin_ = new QDoubleSpinBox;
-    deltaYStepSpin_->setRange(0.01, 1e7);
-    deltaYStepSpin_->setDecimals(4);
+    deltaYStepSpin_->setDecimals(12);
+    deltaYStepSpin_->setRange(0.0, 1e7);
     deltaYStepSpin_->setSuffix(" m");
     connect(deltaYStepSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double v) { params_->setDeltaYStep(v); });
@@ -207,12 +220,22 @@ void ParameterEditorWidget::setupBathymetryGroup()
 void ParameterEditorWidget::setupSourcesGroup()
 {
     sourceTable_ = new QTableWidget(0, 7);
+    sourceTable_->setObjectName(QStringLiteral("sourceTable"));
     sourceTable_->setHorizontalHeaderLabels(
         {tr("Name"), tr("Type"), tr("Center X"), tr("Center Y"),
-         tr("Radius 1"), tr("Radius 2"), tr("Angle")});
+         tr("Radius 1"), tr("Radius 2"), tr("Angle (deg)")});
+    sourceTable_->setToolTip(tr(
+        "Type 0: ellipsoid. Centers and radii use the source coordinates of "
+        "the imported scenario; angle is in degrees. Radii must be positive."));
     sourceTable_->horizontalHeader()->setStretchLastSection(true);
     sourceTable_->setSelectionBehavior(QTableWidget::SelectRows);
     sourceTable_->setSelectionMode(QTableWidget::SingleSelection);
+
+    sourceValidationLabel_ = new QLabel;
+    sourceValidationLabel_->setObjectName(QStringLiteral("sourceValidationMessage"));
+    sourceValidationLabel_->setWordWrap(true);
+    sourceValidationLabel_->setStyleSheet(QStringLiteral("color: #b00020;"));
+    sourceValidationLabel_->hide();
 
     // Sync inline edits back to model
     connect(sourceTable_, &QTableWidget::cellChanged,
@@ -228,6 +251,7 @@ void ParameterEditorWidget::setupSourcesGroup()
 void ParameterEditorWidget::setupCFLIndicator()
 {
     maxDepthSpin_ = new QDoubleSpinBox;
+    maxDepthSpin_->setObjectName(QStringLiteral("cflDepthSpin"));
     maxDepthSpin_->setRange(1.0, 20000.0);
     maxDepthSpin_->setDecimals(1);
     maxDepthSpin_->setValue(4000.0);
@@ -236,7 +260,24 @@ void ParameterEditorWidget::setupCFLIndicator()
             this, [this](double) { updateCFLIndicator(); });
 
     cflLabel_ = new QLabel;
+    cflLabel_->setObjectName(QStringLiteral("cflEstimateLabel"));
+    cflLabel_->setWordWrap(true);
     cflLabel_->setMinimumWidth(200);
+    depthSourceLabel_ = new QLabel;
+    depthSourceLabel_->setWordWrap(true);
+    updateCFLIndicator();
+}
+
+void ParameterEditorWidget::setGridDataset(GridDataset* grid)
+{
+    if (grid_ != grid) {
+        if (grid_) disconnect(grid_, nullptr, this, nullptr);
+        grid_ = grid;
+        if (grid_) {
+            connect(grid_, &GridDataset::dataLoaded,
+                    this, &ParameterEditorWidget::updateCFLIndicator);
+        }
+    }
     updateCFLIndicator();
 }
 
@@ -263,22 +304,34 @@ void ParameterEditorWidget::syncUIFromModel()
     numThreadsSpin_->setValue(params_->numThreads());
     numSubgridsSpin_->setValue(params_->numSubgrids());
 
-    int beIdx = boundaryExchangeCombo_->findData(params_->boundaryExchangeType());
-    boundaryExchangeCombo_->setCurrentIndex(beIdx >= 0 ? beIdx : 0);
+    // Preserve imported parameter variants not listed by this editor.
+    const auto selectValue = [this](QComboBox* combo, int value) {
+        int index = combo->findData(value);
+        if (index < 0) {
+            combo->addItem(tr("%1 - Imported value").arg(value), value);
+            index = combo->count() - 1;
+        }
+        combo->setCurrentIndex(index);
+    };
+    selectValue(boundaryExchangeCombo_, params_->boundaryExchangeType());
+    selectValue(hatBoundaryExchangeCombo_, params_->hatBoundaryExchangeType());
 
-    int hbeIdx = hatBoundaryExchangeCombo_->findData(params_->hatBoundaryExchangeType());
-    hatBoundaryExchangeCombo_->setCurrentIndex(hbeIdx >= 0 ? hbeIdx : 0);
-
-    int dxIdx = deltaXTypeCombo_->findData(params_->deltaXType());
-    deltaXTypeCombo_->setCurrentIndex(dxIdx >= 0 ? dxIdx : 0);
+    selectValue(deltaXTypeCombo_, params_->deltaXType());
     deltaXStepSpin_->setValue(params_->deltaXStep());
 
-    int dyIdx = deltaYTypeCombo_->findData(params_->deltaYType());
-    deltaYTypeCombo_->setCurrentIndex(dyIdx >= 0 ? dyIdx : 0);
+    selectValue(deltaYTypeCombo_, params_->deltaYType());
     deltaYStepSpin_->setValue(params_->deltaYStep());
 
     int csIdx = coordSystemCombo_->findData(static_cast<int>(params_->coordSystem()));
     coordSystemCombo_->setCurrentIndex(csIdx >= 0 ? csIdx : 0);
+    const bool spherical = params_->coordSystem() == CoordSystem::Spherical;
+    for (auto* spin : {deltaXStepSpin_, deltaYStepSpin_}) {
+        spin->setSuffix(spherical ? tr(" (legacy)") : tr(" m"));
+        spin->setToolTip(spherical
+            ? tr("The spherical solver derives metric spacing from ASC "
+                 "georeferencing. These legacy values are retained for export.")
+            : tr("Cartesian grid spacing in metres."));
+    }
 
     int bgIdx = bathGenTypeCombo_->findData(params_->inputBathymetryGenerationType());
     bathGenTypeCombo_->setCurrentIndex(bgIdx >= 0 ? bgIdx : 0);
@@ -294,18 +347,51 @@ void ParameterEditorWidget::syncUIFromModel()
 
 void ParameterEditorWidget::updateCFLIndicator()
 {
-    double maxDepth = maxDepthSpin_->value();
-    double cfl = params_->computeCFL(maxDepth);
-    bool valid = cfl < 1.0;
-
-    QString text = QString::number(cfl, 'f', 4);
-    if (valid) {
-        cflLabel_->setText(text + tr("  [OK]"));
-        cflLabel_->setStyleSheet("color: green; font-weight: bold;");
-    } else {
-        cflLabel_->setText(text + tr("  [CFL VIOLATED]"));
-        cflLabel_->setStyleSheet("color: red; font-weight: bold;");
+    const bool loaded = grid_ && grid_->isLoaded();
+    const double maxDepth = loaded ? grid_->maxValue() : maxDepthSpin_->value();
+    maxDepthSpin_->setReadOnly(loaded);
+    maxDepthSpin_->setButtonSymbols(loaded ? QAbstractSpinBox::NoButtons
+                                         : QAbstractSpinBox::UpDownArrows);
+    depthSourceLabel_->setText(loaded
+        ? tr("Depth from loaded bathymetry (positive water depth, metres).")
+        : tr("No bathymetry loaded: depth is a manual assumption."));
+    if (loaded && std::isfinite(maxDepth) && maxDepth > 0.0) {
+        const QSignalBlocker blocker(maxDepthSpin_);
+        maxDepthSpin_->setMinimum(0.0);
+        maxDepthSpin_->setMaximum(std::max(20000.0, maxDepth));
+        maxDepthSpin_->setValue(maxDepth);
+    } else if (loaded) {
+        const QSignalBlocker blocker(maxDepthSpin_);
+        maxDepthSpin_->setMinimum(0.0);
+        maxDepthSpin_->setValue(0.0);
     }
+
+    QString unavailable;
+    if (params_->coordSystem() == CoordSystem::Spherical) {
+        unavailable = tr("Spherical metric spacing requires solver validation.");
+    } else if (params_->deltaXType() != 0 || params_->deltaYType() != 0) {
+        unavailable = tr("Variable grid spacing requires solver validation.");
+    } else if (!std::isfinite(maxDepth) || maxDepth <= 0.0) {
+        unavailable = tr("No finite positive water depth is available.");
+    } else if (params_->deltaXStep() <= 0.0 || params_->deltaYStep() <= 0.0) {
+        unavailable = tr("Positive Cartesian grid spacing is required.");
+    }
+    if (!unavailable.isEmpty()) {
+        cflLabel_->setText(tr("Unavailable: %1").arg(unavailable));
+        cflLabel_->setStyleSheet(QString());
+        return;
+    }
+
+    const double cfl = params_->computeCFL(maxDepth);
+    if (!std::isfinite(cfl)) {
+        cflLabel_->setText(tr("Unavailable: non-finite estimate."));
+        cflLabel_->setStyleSheet(QString());
+        return;
+    }
+    cflLabel_->setText(QString::number(cfl, 'f', 4) +
+        (cfl < 1.0 ? tr("  (estimate)") : tr("  (estimate at or above 1)")));
+    cflLabel_->setStyleSheet(cfl < 1.0 ? QString()
+        : QStringLiteral("color: #a05000; font-weight: bold;"));
 }
 
 void ParameterEditorWidget::updateSourceTable()
@@ -318,35 +404,57 @@ void ParameterEditorWidget::updateSourceTable()
         const auto& s = sources[i];
         sourceTable_->setItem(i, 0, new QTableWidgetItem(s.name));
         sourceTable_->setItem(i, 1, new QTableWidgetItem(QString::number(s.type)));
-        sourceTable_->setItem(i, 2, new QTableWidgetItem(QString::number(s.centerX)));
-        sourceTable_->setItem(i, 3, new QTableWidgetItem(QString::number(s.centerY)));
-        sourceTable_->setItem(i, 4, new QTableWidgetItem(QString::number(s.radius1)));
-        sourceTable_->setItem(i, 5, new QTableWidgetItem(QString::number(s.radius2)));
-        sourceTable_->setItem(i, 6, new QTableWidgetItem(QString::number(s.angle)));
+        sourceTable_->setItem(i, 2, new QTableWidgetItem(QString::number(s.centerX, 'g', 17)));
+        sourceTable_->setItem(i, 3, new QTableWidgetItem(QString::number(s.centerY, 'g', 17)));
+        sourceTable_->setItem(i, 4, new QTableWidgetItem(QString::number(s.radius1, 'g', 17)));
+        sourceTable_->setItem(i, 5, new QTableWidgetItem(QString::number(s.radius2, 'g', 17)));
+        sourceTable_->setItem(i, 6, new QTableWidgetItem(QString::number(s.angle, 'g', 17)));
     }
 }
 
 void ParameterEditorWidget::onSourceCellChanged(int row, int column)
 {
-    if (row < 0 || row >= static_cast<int>(params_->sources().size()))
+    if (row < 0 || row >= static_cast<int>(params_->sources().size()) ||
+        column < 0 || column >= sourceTable_->columnCount() ||
+        !sourceTable_->item(row, column))
         return;
 
     auto sources = params_->sources();
     auto& s = sources[row];
-    QString text = sourceTable_->item(row, column)->text();
+    const QString text = sourceTable_->item(row, column)->text().trimmed();
+    bool converted = true;
 
     switch (column) {
         case 0: s.name = text; break;
-        case 1: s.type = text.toInt(); break;
-        case 2: s.centerX = text.toDouble(); break;
-        case 3: s.centerY = text.toDouble(); break;
-        case 4: s.radius1 = text.toDouble(); break;
-        case 5: s.radius2 = text.toDouble(); break;
-        case 6: s.angle = text.toDouble(); break;
+        case 1: s.type = text.toInt(&converted); break;
+        case 2: s.centerX = text.toDouble(&converted); break;
+        case 3: s.centerY = text.toDouble(&converted); break;
+        case 4: s.radius1 = text.toDouble(&converted); break;
+        case 5: s.radius2 = text.toDouble(&converted); break;
+        case 6: s.angle = text.toDouble(&converted); break;
     }
 
-    // Update model without triggering full table rebuild
-    const QSignalBlocker blocker(sourceTable_);
+    QString error;
+    if (!converted) {
+        error = tr("Enter a complete number; use a dot as the decimal separator.");
+    } else if (!ParameterSet::validateSource(s, &error) && error.isEmpty()) {
+        error = tr("The source parameters are invalid.");
+    }
+    if (!error.isEmpty()) {
+        updateSourceTable();
+        sourceTable_->setCurrentCell(row, column);
+        {
+            const QSignalBlocker blocker(sourceTable_);
+            sourceTable_->item(row, column)->setToolTip(error);
+        }
+        sourceValidationLabel_->setText(tr("Source %1, %2: %3 Previous value restored.")
+            .arg(row + 1).arg(sourceTable_->horizontalHeaderItem(column)->text(), error));
+        sourceValidationLabel_->show();
+        return;
+    }
+
+    sourceValidationLabel_->clear();
+    sourceValidationLabel_->hide();
     params_->setSources(sources);
 }
 
@@ -355,6 +463,8 @@ void ParameterEditorWidget::addSource()
     SourceParams s;
     s.name = tr("Source_%1").arg(params_->sources().size() + 1);
     s.type = 0;
+    s.radius1 = 1.0;
+    s.radius2 = 1.0;
     params_->addSource(s);
     updateSourceTable();
 }
@@ -368,20 +478,16 @@ void ParameterEditorWidget::removeSelectedSource()
     }
 }
 
-void ParameterEditorWidget::loadFromFile(const QString& path)
+bool ParameterEditorWidget::loadFromFile(const QString& path, QString* error)
 {
-    if (params_->loadFromFile(path)) {
-        syncUIFromModel();
-    } else {
-        QMessageBox::warning(this, tr("Error"),
-                             tr("Failed to load parameter file: %1").arg(path));
-    }
+    if (!params_->loadFromFile(path, error)) return false;
+    sourceValidationLabel_->clear();
+    sourceValidationLabel_->hide();
+    syncUIFromModel();
+    return true;
 }
 
-void ParameterEditorWidget::saveToFile(const QString& path)
+bool ParameterEditorWidget::saveToFile(const QString& path, QString* error)
 {
-    if (!params_->saveToFile(path)) {
-        QMessageBox::warning(this, tr("Error"),
-                             tr("Failed to save parameter file: %1").arg(path));
-    }
+    return params_->saveToFile(path, error);
 }

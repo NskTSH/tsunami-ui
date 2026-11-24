@@ -23,6 +23,13 @@ struct WorkspaceRasterLayerPresentation
 {
     QString id;
     std::shared_ptr<const FrameData> frame;
+    std::shared_ptr<const PreparedResultGeometry> geometry;
+    QString horizontalCrs;
+    // Only masks give zero the meaning "not selected". Physical zero is data.
+    bool zeroIsTransparent = false;
+    // All masks must be 1. A null entry is an in-flight dependency: retain
+    // available frames but do not draw until the complete support is loaded.
+    QVector<std::shared_ptr<const FrameData>> supportMasks;
     double opacity = 1.0;
     QString palette = QStringLiteral("ocean");
     std::optional<double> rangeMinimum;
@@ -105,8 +112,10 @@ private:
     void renderBathymetryTiles();
     void requestMapTiles();
     void placeMapTile(int zoom, int tx, int ty, const QPixmap& pixmap);
+    bool geographicMapTilesAllowed() const;
     void renderComputationMask();
     void renderSubgridLines();
+    void renderPreparedGeometry();
     void renderSourceEllipses();
     void renderOverlay();
     void renderWorkspaceRasterLayers();
@@ -145,6 +154,8 @@ private:
         QString palette;
         double minimum = 0.0;
         double maximum = 0.0;
+        bool zeroIsTransparent = false;
+        QVector<std::weak_ptr<const FrameData>> supportMasks;
         QImage image;
     };
     bool workspaceRasterMode_ = false;

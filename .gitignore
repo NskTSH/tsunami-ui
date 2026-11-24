@@ -25,6 +25,12 @@ CMakeUserPresets.json
 # name, so an .msi at the root would otherwise slip in.
 /NskTSH-TsunamiSimUI-*
 
+# Internal agent handoffs and local CI checkpoints: they carry machine-local
+# paths and session state, so they stay in the working tree, not in the
+# public repository.
+/docs/HANDOFF_*.md
+/docs/CI_INSTALLER_CHECK_*.md
+
 # Misc
 .claude/
 /.codex-tmp/

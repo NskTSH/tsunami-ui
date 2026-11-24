@@ -4,6 +4,9 @@
 #include "AnimationPlayer.h"
 #include "ProfileTool.h"
 #include "CoastHistogramTool.h"
+#include "WorkspaceMapTools.h"
+#include "BuildingMapTools.h"
+#include "DomainMapTools.h"
 #include "model/GridDataset.h"
 #include "model/ApplicationStateRepository.h"
 #include "model/ResultDataset.h"
@@ -37,6 +40,8 @@
 #include <QWheelEvent>
 #include <QApplication>
 #include <QList>
+#include <QScrollBar>
+#include <QSignalBlocker>
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +59,7 @@ public:
     std::function<void(QPointF)> onMouseMove;
     std::function<void()> onRubberBandFinished;
     std::function<void(QPointF)> onMouseClick;
+    std::function<void()> onCameraChanged;
 
 protected:
     void mousePressEvent(QMouseEvent* event) override {
@@ -117,6 +123,7 @@ protected:
     void wheelEvent(QWheelEvent* event) override {
         const double factor = (event->angleDelta().y() > 0) ? 1.25 : 0.8;
         scale(factor, factor);
+        if (onCameraChanged) onCameraChanged();
         event->accept();
     }
 };
@@ -129,8 +136,8 @@ GridViewerWidget::GridViewerWidget(QWidget* parent)
 
 GridViewerWidget::~GridViewerWidget()
 {
-    // The scan reads the ResultDataset from a pool thread. Nothing here owns
-    // that dataset, so the scan has to be unwound before this widget goes.
+    // Unwind the worker before either the shared source or the private preview
+    // can be destroyed.
     cancelBackgroundWork();
 }
 
@@ -147,9 +154,14 @@ void GridViewerWidget::setupUI()
     // Create gradient and scene BEFORE toolbar (toolbar connects to them)
     gradient_ = new GradientEditor(this);
     scene_ = new GridScene(this);
+    scene_->setShowSources(false);
 
     setupToolbar();
     mainLayout->addWidget(toolbar_);
+    resultContextLabel_ = new QLabel(tr("No result selected"), this);
+    resultContextLabel_->setObjectName(QStringLiteral("activeResultContext"));
+    resultContextLabel_->setWordWrap(true);
+    mainLayout->addWidget(resultContextLabel_);
 
     // Map + gradient legend side by side (the central working area)
     auto* mapRow = new QHBoxLayout;
@@ -161,6 +173,48 @@ void GridViewerWidget::setupUI()
     view_->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     view_->setDragMode(QGraphicsView::ScrollHandDrag);
     view_->setMouseTracking(true);
+    mapTools_ = new WorkspaceMapTools(view_, scene_, this);
+    mainLayout->addWidget(mapTools_->toolsWidget());
+    buildingMapTools_ = new BuildingMapTools(view_, scene_, this);
+    mainLayout->addWidget(buildingMapTools_->toolsWidget());
+    domainMapTools_ = new DomainMapTools(view_, scene_, this);
+    mainLayout->addWidget(domainMapTools_->toolsWidget());
+    buildingMapStatus_ = new QLabel(tr("Building map: load registered terrain and declare its source CRS/datum."), this);
+    buildingMapStatus_->setObjectName(QStringLiteral("buildingMapContext"));
+    buildingMapStatus_->setWordWrap(true);
+    mainLayout->addWidget(buildingMapStatus_);
+    const auto settleDomain = [this](bool* allowed) {
+        if (!allowed || !*allowed) return;
+        if (domainMapTools_->hasPendingInteraction()) emit prepareDomainInteractionChange(allowed);
+        if (domainMapTools_->hasPendingInteraction()) *allowed = false;
+        if (*allowed) domainMapTools_->cancelInteraction();
+    };
+    connect(buildingMapTools_, &BuildingMapTools::interactionStarted, this, [this, settleDomain](bool* allowed) {
+        settleDomain(allowed);
+        if (*allowed) mapTools_->cancelInteraction();
+    });
+    connect(domainMapTools_, &DomainMapTools::interactionStarted, this, [this](bool* allowed) {
+        if (!allowed || !*allowed) return;
+        if (buildingMapTools_->hasPendingInteraction()) emit prepareBuildingInteractionChange(allowed);
+        if (buildingMapTools_->hasPendingInteraction()) *allowed = false;
+        if (*allowed) { buildingMapTools_->cancelInteraction(); mapTools_->cancelInteraction(); }
+    });
+    connect(mapTools_, &WorkspaceMapTools::interactionStarted, this, [this, settleDomain](bool* allowed) {
+        settleDomain(allowed);
+        if (!*allowed) return;
+        if (buildingMapTools_->hasPendingInteraction()) emit prepareBuildingInteractionChange(allowed);
+        if (buildingMapTools_->hasPendingInteraction()) {
+            *allowed = false;
+            setBuildingMapStatus(tr("Finish or cancel the pending building geometry before changing map tools."));
+        }
+        if (*allowed) buildingMapTools_->cancelInteraction();
+    });
+    auto notifyCamera = [this]() {
+        if (!restoringCamera_) emit cameraChanged(viewCenter(), viewZoom());
+    };
+    trackView->onCameraChanged = notifyCamera;
+    connect(view_->horizontalScrollBar(), &QScrollBar::valueChanged, this, notifyCamera);
+    connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, notifyCamera);
     trackView->onMouseMove = [this](QPointF pos) { updateStatusLabel(pos); };
 
     // Track rubber band selection coordinates. Qt reports null endpoints when it
@@ -249,8 +303,27 @@ void GridViewerWidget::setupUI()
     setupLayerTree();
 
     animPlayer_ = new AnimationPlayer(this);
-    connect(animPlayer_, &AnimationPlayer::frameChanged,
-            this, &GridViewerWidget::onFrameChanged);
+    connect(animPlayer_, &AnimationPlayer::selectionInvalidated, this, [this] {
+        // Decodes/cache entries may be shared by another window. Cancel this
+        // view's publication token without cancelling somebody else's reader.
+        playbackRequestedDataset_.clear();
+        playbackRequestedLayerId_.clear(); playbackRequestedDatasetId_.clear();
+        playbackRequestedGeneration_ = 0;
+    });
+    connect(animPlayer_, &AnimationPlayer::datasetSelectionRequested, this,
+            [this](const QString& id, quint64 generation) {
+                if (!activeResultLayerId_.isEmpty()) {
+                    playbackRequestedDataset_ = activeResults_;
+                    playbackRequestedLayerId_ = activeResultLayerId_;
+                    playbackRequestedDatasetId_ = id;
+                    playbackRequestedGeneration_ = generation;
+                    QString error;
+                    if (!selectWorkspaceResultInternal(activeResultLayerId_, id, &error, true)) {
+                        animPlayer_->pause();
+                        coordLabel_->setText(error);
+                    }
+                } else onFrameChanged(animPlayer_->currentTimestep(), generation);
+            });
 
     profileTool_ = new ProfileTool(this);
     coastTool_ = new CoastHistogramTool(this);
@@ -275,6 +348,7 @@ void GridViewerWidget::setupUI()
 
     // Connect gradient changes to scene rebuild
     connect(gradient_, &GradientEditor::gradientChanged, this, [this]() {
+        if (applyingResultPresentation_) return;
         scene_->setGradient(gradient_);
         scene_->rebuildRaster();
     });
@@ -290,8 +364,22 @@ void GridViewerWidget::setupToolbar()
     toolbar_->addWidget(new QLabel(tr(" Palette: ")));
     presetCombo_ = new QComboBox;
     presetCombo_->addItems({"ocean", "terrain", "diverging", "hot"});
-    connect(presetCombo_, &QComboBox::currentTextChanged,
-            gradient_, &GradientEditor::loadPreset);
+    connect(presetCombo_, &QComboBox::currentTextChanged, this,
+            [this](const QString& palette) {
+                if (applyingResultPresentation_) return;
+                if (workspaceProject_ && !activeResultLayerId_.isEmpty()) {
+                    const auto* view = workspaceProject_->view(workspaceViewId_);
+                    if (!view) return;
+                    for (const auto& state : view->layers) {
+                        if (state.layerId != activeResultLayerId_) continue;
+                        WorkspaceLayerState changed = state;
+                        changed.palette = palette;
+                        workspaceProject_->setLayerState(workspaceViewId_, changed);
+                        return;
+                    }
+                }
+                gradient_->loadPreset(palette);
+            });
     toolbar_->addWidget(presetCombo_);
 
     toolbar_->addSeparator();
@@ -325,11 +413,14 @@ void GridViewerWidget::setupToolbar()
         if (!dir.isEmpty() && results_) {
             state.setLastDirectory(
                 PersistentDialogDirectory::ResultDirectory, dir);
+            if (workspaceProject_) {
+                emit resultPackageOpenRequested(dir, {});
+                return;
+            }
             if (workspaceProject_) workspaceProject_->beginSharedDataChange();
             // A scan may still be reading the dataset that is about to be
             // re-indexed underneath it.
             cancelBackgroundWork();
-            invalidateResultEpoch();
             syncGridDims();
             coordLabel_->setText(tr("Scanning %1...").arg(dir));
             QString loadError;
@@ -353,7 +444,19 @@ void GridViewerWidget::setupToolbar()
                         this, tr("Result Layer Error"), layerError);
                     return;
                 }
+                QString selected = added.front();
+                for (const QString& layerId : added) {
+                    const auto* layer = workspaceProject_->document().layer(layerId);
+                    if (layer && layer->datasetId == QStringLiteral("state_eta_max")) {
+                        selected = layerId;
+                        break;
+                    }
+                }
+                if (!selectWorkspaceResult(selected, {}, &layerError))
+                    coordLabel_->setText(layerError);
             }
+            if (workspaceProject_) return;
+            if (standaloneResults_) clearWorkspaceResult();
             animPlayer_->setResultDataset(results_);
             addResultLayer(QFileInfo(dir).fileName() + tr(" (%1 frames)").arg(results_->frameCount()));
             coordLabel_->setText(tr("Loaded: %1 frames from %2")
@@ -372,76 +475,37 @@ void GridViewerWidget::setupToolbar()
     });
     toolbar_->addWidget(loadResultsDirBtn);
 
-    // Load results — single file
+    // Standalone files are unsaved previews owned by this window.
     auto* loadResultFileBtn = new QPushButton(tr("Load File..."));
-    connect(loadResultFileBtn, &QPushButton::clicked, this, [this, syncGridDims]() {
+    connect(loadResultFileBtn, &QPushButton::clicked, this, [this]() {
         ApplicationStateRepository state;
         const QString last = state.lastDirectory(
             PersistentDialogDirectory::ResultFile);
-        QString path = QFileDialog::getOpenFileName(
+        const QString path = QFileDialog::getOpenFileName(
             this, tr("Open Result File"), last,
             tr("Text Files (*.txt);;All Files (*)"));
-        if (!path.isEmpty() && results_) {
-            state.setLastDirectory(
-                PersistentDialogDirectory::ResultFile,
-                QFileInfo(path).absolutePath());
-            // A scan or an earlier load may still be reading the dataset that is
-            // about to be re-indexed underneath it.
-            cancelBackgroundWork();
-            invalidateResultEpoch();
-            syncGridDims();
-            results_->loadSingleFile(path);
-            animPlayer_->setResultDataset(results_);
-            addResultLayer(QFileInfo(path).fileName());
-            coordLabel_->setText(tr("Loading %1...").arg(QFileInfo(path).fileName()));
-            // Load frame asynchronously
-            auto* r = results_;
-            auto* sc = scene_;
-            auto* ct = coastTool_;
-            auto* pt = profileTool_;
-            auto* lbl = coordLabel_;
-            auto* grad = gradient_;
-            QString fname = QFileInfo(path).fileName();
-            // Tracked, not fire-and-forget: this reads the dataset off the GUI
-            // thread, and nothing else keeps it alive for the parse.
-            const QList<int> loadedSteps = r->timesteps();
-            const int firstStep = loadedSteps.isEmpty() ? 0 : loadedSteps.first();
-            frameLoad_ = QtConcurrent::run([r, firstStep]() {
-                return r->frame(firstStep);
-            });
-            const quint64 epoch = resultEpoch_;
-            frameLoad_.then(this, [this, epoch, sc, ct, pt, lbl, grad, fname](std::shared_ptr<FrameData> frame) {
-                // The result set moved on while this was parsing, so this frame
-                // no longer describes what is loaded.
-                if (epoch != resultEpoch_) {
-                    return;
-                }
-
-                if (frame) {
-                    grad->setRange(frame->minVal, frame->maxVal);
-                    grad->update();
-                    sc->setOverlayData(frame->values, frame->rows, frame->cols,
-                                       frame->minVal, frame->maxVal);
-                    sc->rebuildRaster();
-                    ct->setEtaMaxData(frame->values, frame->rows, frame->cols);
-                    pt->setFrameData(frame->values, frame->rows, frame->cols);
-                    lbl->setText(tr("Loaded: %1 (%2x%3)")
-                        .arg(fname).arg(frame->rows).arg(frame->cols));
-
-                    if (ct->hasRegion()) {
-                        ct->updateEtaMaxData();
-                    }
-
-                    // These are different frames, so any scale measured over the
-                    // previous result set no longer describes them.
-                    onResultSourceChanged();
-                } else {
-                    lbl->setText(tr("Failed to load: %1").arg(fname));
-                }
-            });
+        if (path.isEmpty()) return;
+        QString error;
+        if (!openStandaloneResult(path, &error)) {
+            QMessageBox::warning(this, tr("Rejected result file"), error);
+            return;
         }
+        state.setLastDirectory(PersistentDialogDirectory::ResultFile,
+                               QFileInfo(path).absolutePath());
     });
     toolbar_->addWidget(loadResultFileBtn);
+
+    computationalMeshAction_ = toolbar_->addAction(tr("Mesh / grid"));
+    computationalMeshAction_->setObjectName(QStringLiteral("computationalMeshToggle"));
+    computationalMeshAction_->setCheckable(true);
+    computationalMeshAction_->setToolTip(tr("Show the computed triangular mesh or nested grid outlines"));
+    connect(computationalMeshAction_, &QAction::toggled, this, [this](bool visible) {
+        scene_->setShowSubgridLines(visible);
+        if (subgridItem_) {
+            const QSignalBlocker blocker(layerTree_);
+            subgridItem_->setCheckState(0, visible ? Qt::Checked : Qt::Unchecked);
+        }
+    });
 
     toolbar_->addSeparator();
 
@@ -492,6 +556,16 @@ void GridViewerWidget::setupLayerTree()
             this, &GridViewerWidget::onLayerItemChanged);
     connect(layerTree_, &QTreeWidget::itemDoubleClicked,
             this, &GridViewerWidget::onLayerItemDoubleClicked);
+    connect(layerTree_, &QTreeWidget::itemClicked, this,
+            [this](QTreeWidgetItem* item, int) {
+                if (workspaceSyncing_ || !workspaceProject_) return;
+                const QString id = item->data(0, Qt::UserRole).toString();
+                const auto* layer = workspaceProject_->document().layer(id);
+                if (!layer || (layer->kind != WorkspaceLayerKind::ResultField &&
+                               layer->kind != WorkspaceLayerKind::TimeFrame)) return;
+                QString error;
+                if (!selectWorkspaceResult(id, {}, &error)) coordLabel_->setText(error);
+            });
 
     layerTree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(layerTree_, &QTreeWidget::customContextMenuRequested,
@@ -594,6 +668,12 @@ void GridViewerWidget::addResultLayer(const QString& filename)
 void GridViewerWidget::removeResultLayer()
 {
     if (!resultItem_) return;
+    if (standaloneResults_) {
+        clearWorkspaceResult();
+        emit workspacePresentationRequested();
+        scene_->rebuildRaster();
+        return;
+    }
     removeResultLayerItem();
 
     clearResults();
@@ -606,14 +686,268 @@ void GridViewerWidget::bindWorkspace(Project* project, const QString& viewId)
     workspaceProject_ = project;
     workspaceViewId_ = viewId;
     if (workspaceProject_) {
+        connect(workspaceProject_, &Project::sharedDataAboutToChange,
+                this, &GridViewerWidget::clearWorkspaceResult);
         connect(workspaceProject_, &Project::layersChanged,
-                this, &GridViewerWidget::syncWorkspaceLayerTree);
+                this, &GridViewerWidget::syncWorkspaceLayerTree, Qt::QueuedConnection);
         connect(workspaceProject_, &Project::viewChanged, this,
                 [this](const QString& changedView) {
                     if (changedView == workspaceViewId_) syncWorkspaceLayerTree();
-                });
+                }, Qt::QueuedConnection);
     }
     syncWorkspaceLayerTree();
+}
+
+bool GridViewerWidget::selectWorkspaceResult(const QString& layerId,
+                                              const QString& datasetId,
+                                              QString* error)
+{
+    return selectWorkspaceResultInternal(layerId, datasetId, error, false);
+}
+
+bool GridViewerWidget::selectWorkspaceResultInternal(const QString& layerId,
+    const QString& datasetId, QString* error, bool playback)
+{
+    if (!workspaceProject_) return false;
+    const auto* layer = workspaceProject_->document().layer(layerId);
+    if (!layer || (layer->kind != WorkspaceLayerKind::ResultField &&
+                   layer->kind != WorkspaceLayerKind::TimeFrame)) {
+        if (error) *error = tr("Select a result layer.");
+        return false;
+    }
+    const QString anchorId = layer->datasetId;
+    ResultDataset* dataset = workspaceProject_->cachedResultDatasetForPath(layer->sourcePath);
+    const QString selectedId = datasetId.isEmpty() ? anchorId : datasetId;
+    if (dataset && !dataset->seriesDatasetIds(anchorId).contains(selectedId)) {
+        if (error) *error = tr("The selected frame is not available in this field's indexed series.");
+        return false;
+    }
+    if (!playback) animPlayer_->setSelectionIntent(dataset, selectedId);
+    if (!dataset) {
+        if (selectedId != anchorId) {
+            if (error) *error = tr("The result package must finish loading before selecting its frames.");
+            return false;
+        }
+        workspaceProject_->clearResultPackageError(layer->sourcePath);
+        if (!workspaceProject_->requestResultPackage(layer->sourcePath, {}, false, error)) return false;
+    }
+    const auto* view = workspaceProject_->view(workspaceViewId_);
+    if (!view) return false;
+    // Selecting an analysis field also makes that layer available on the map.
+    // Other layers retain their independent order, opacity and blend settings.
+    for (const auto& state : view->layers) {
+        if (state.layerId == layerId && !state.visible) {
+            WorkspaceLayerState visible = state;
+            visible.visible = true;
+            workspaceProject_->setLayerState(workspaceViewId_, visible);
+            break;
+        }
+    }
+    const bool selected = workspaceProject_->setResultSelection(
+        workspaceViewId_, WorkspaceResultSelection{layerId, selectedId}, error);
+    // An unchanged document selection emits no viewChanged signal. Returning
+    // from a local preview still requires rebuilding that window's map stack.
+    if (selected && standaloneResults_) {
+        clearWorkspaceResult();
+        emit workspacePresentationRequested();
+    }
+    return selected;
+}
+
+bool GridViewerWidget::openStandaloneResult(const QString& path, QString* error)
+{
+    auto candidate = std::make_unique<ResultDataset>();
+    if (grid_ && grid_->isLoaded())
+        candidate->setExpectedGridDims(grid_->rows(), grid_->cols());
+    if (!candidate->loadSingleFile(path)) {
+        if (error) *error = tr("Cannot open result file '%1': expected a readable, rectangular matrix of finite numbers.").arg(path);
+        return false;
+    }
+    const QString datasetId = candidate->defaultDatasetId();
+    const auto frame = candidate->frame(datasetId);
+    if (!frame) {
+        if (error) *error = tr("The standalone result frame is unavailable: %1").arg(path);
+        return false;
+    }
+
+    // Admit and decode before detaching the previous display. No Project data
+    // is re-indexed and another window can continue reading its package.
+    clearSelection();
+    clearWorkspaceResult();
+    standaloneResults_ = std::move(candidate);
+    activeResults_ = standaloneResults_.get();
+    activeDatasetId_ = datasetId;
+    activeFrame_ = frame;
+    activeResultUnits_ = tr("unknown");
+    activeResultDescription_ = tr("Standalone preview: %1 | units unknown | physical time unavailable")
+        .arg(QFileInfo(path).fileName());
+    resultContextLabel_->setText(activeResultDescription_);
+    resultContextLabel_->setToolTip(tr("This preview is not saved in the project. Select a document result layer to return to its map."));
+    animPlayer_->setSelectedDataset(standaloneResults_.get(), datasetId);
+    gradient_->setEnabled(true);
+    gradient_->setRange(frame->minVal, frame->maxVal);
+    profileTool_->setFrameData(frame->values, frame->rows, frame->cols);
+    profileTool_->setResultContext(activeResultDescription_, activeResultUnits_);
+    coastTool_->setResultContext(activeResultDescription_, activeResultUnits_, false);
+    AnalysisContext previewContext;
+    previewContext.datasetId = datasetId;
+    previewContext.field = tr("Standalone preview");
+    previewContext.units = tr("unknown");
+    profileTool_->setAnalysisContext(previewContext);
+    coastTool_->setAnalysisContext(previewContext);
+    scene_->clearWorkspaceRasterLayers();
+    scene_->setOverlayPresentation(true, 1.0, 2.0);
+    scene_->setOverlayData(frame->values, frame->rows, frame->cols,
+                           frame->minVal, frame->maxVal);
+    scene_->rebuildRaster();
+    addResultLayer(tr("Standalone preview: %1").arg(QFileInfo(path).fileName()));
+    coordLabel_->setText(tr("Loaded standalone preview (%1x%2)")
+                            .arg(frame->rows).arg(frame->cols));
+    emit terrainContextChanged();
+    if (error) error->clear();
+    return true;
+}
+
+quint64 GridViewerWidget::prepareWorkspaceResultPresentation(const QString& layerId,
+    ResultDataset* dataset, const QString& id)
+{
+    if (standaloneResults_) clearWorkspaceResult();
+    if (playbackRequestedGeneration_ && playbackRequestedGeneration_ == animPlayer_->selectionGeneration() &&
+        playbackRequestedLayerId_ == layerId && playbackRequestedDataset_ == dataset && playbackRequestedDatasetId_ == id)
+        return playbackRequestedGeneration_;
+    if (playbackRequestedGeneration_ || activeResultLayerId_ != layerId || activeResults_ != dataset ||
+        animPlayer_->currentDatasetId() != id)
+        animPlayer_->setSelectionIntent(dataset, id);
+    else animPlayer_->setSelectedDataset(dataset, id);
+    return animPlayer_->selectionGeneration();
+}
+
+bool GridViewerWidget::acceptWorkspaceResultPresentation(const QString& layerId,
+    ResultDataset* dataset, const QString& id, quint64 generation)
+{
+    if (playbackRequestedGeneration_ && (playbackRequestedLayerId_ != layerId ||
+        playbackRequestedDataset_ != dataset || playbackRequestedDatasetId_ != id || playbackRequestedGeneration_ != generation)) return false;
+    return animPlayer_->acceptPresentedDataset(dataset, id, generation);
+}
+
+bool GridViewerWidget::presentWorkspaceResult(
+    const QString& layerId, ResultDataset* dataset, const QString& datasetId,
+    const std::shared_ptr<FrameData>& frame, const WorkspaceLayerState& state, quint64 generation)
+{
+    if (!generation) generation = prepareWorkspaceResultPresentation(layerId, dataset, datasetId);
+    if (!acceptWorkspaceResultPresentation(layerId, dataset, datasetId, generation)) return false;
+    const auto metadata = dataset ? dataset->datasetMetadata(datasetId) : std::nullopt;
+    if (!frame || !metadata) {
+        clearWorkspaceResult();
+        return false;
+    }
+    const bool seriesChanged = activeResults_ != dataset ||
+        !dataset->seriesDatasetIds(activeDatasetId_).contains(datasetId);
+    if (seriesChanged) {
+        cancelBackgroundWork();
+        coastTool_->resetScaleAuthority();
+    }
+    activeResults_ = dataset;
+    activeResultLayerId_ = layerId;
+    activeDatasetId_ = datasetId;
+    activeFrame_ = frame;
+    activeResultUnits_ = metadata->units;
+    const bool segmentMaximum = metadata->datasetType == QStringLiteral("segment_maximum_water_surface_elevation");
+    const bool maximum = metadata->datasetType == QStringLiteral("maximum_water_surface_elevation") || segmentMaximum;
+    activeCoastSupported_ = maximum ||
+        metadata->datasetType == QStringLiteral("water_surface_elevation");
+    const QString time = std::isfinite(metadata->timeSeconds)
+        ? tr("%1%2 s").arg(segmentMaximum ? tr("segment maximum accumulated through ")
+            : metadata->isAccumulated() ? tr("accumulated through ")
+            : metadata->isStatic() ? tr("evidence through ") : tr("t = "))
+              .arg(metadata->timeSeconds, 0, 'g', 12)
+        : tr("physical time unavailable");
+    activeResultDescription_ = tr("%1 | %2 [%3] | %4")
+        .arg(dataset->runId(), metadata->datasetType, metadata->units, time);
+    if (metadata->requiresInundationMask())
+        activeResultDescription_ += tr(" | Values apply only where land and inundation-extent masks are 1; zero outside is not an observed value");
+    if (metadata->datasetType == QStringLiteral("first_inundation_arrival_time"))
+        activeResultDescription_ += tr(" | Arrival is the first observed wet time (upper bound)");
+    if (metadata->datasetType == QStringLiteral("inundation_duration"))
+        activeResultDescription_ += tr(" | Duration uses right-endpoint wet intervals");
+    if (metadata->datasetType == QStringLiteral("scientific_unreliable_region_mask"))
+        activeResultDescription_ += tr(" | 1 marks output without scientific qualification");
+    resultContextLabel_->setText(tr("Selected: %1").arg(activeResultDescription_));
+    resultContextLabel_->setToolTip(tr("Legend, cursor probe and analysis use this selected layer. Other visible layers may be composited on the map."));
+    applyingResultPresentation_ = true;
+    presetCombo_->setCurrentText(state.palette);
+    gradient_->loadPreset(state.palette);
+    gradient_->setRange(state.rangeMinimum.value_or(frame->minVal),
+                        state.rangeMaximum.value_or(frame->maxVal));
+    // Workspace palettes/ranges are edited through their persisted layer controls.
+    gradient_->setEnabled(false);
+    applyingResultPresentation_ = false;
+    scene_->setOverlayData(frame->values, frame->rows, frame->cols,
+                           frame->minVal, frame->maxVal);
+    profileTool_->setFrameData(frame->values, frame->rows, frame->cols);
+    profileTool_->setResultContext(activeResultDescription_, metadata->units);
+    coastTool_->setResultContext(activeResultDescription_, metadata->units, activeCoastSupported_);
+    const auto analysisContext = AnalysisContext::fromDataset(dataset->runId(), *metadata);
+    profileTool_->setAnalysisContext(analysisContext);
+    coastTool_->setAnalysisContext(analysisContext);
+    if (activeCoastSupported_) {
+        coastTool_->setEtaMaxData(frame->values, frame->rows, frame->cols);
+        if (coastTool_->hasRegion()) coastTool_->updateEtaMaxData();
+    }
+    if ((seriesChanged || regionScanPending_) && hasSelection_ && activeCoastSupported_)
+        startRegionScan(selRowMin_, selRowMax_, selColMin_, selColMax_);
+    regionScanPending_ = false;
+    coordLabel_->clear();
+    emit terrainContextChanged();
+    return true;
+}
+
+void GridViewerWidget::presentWorkspaceResultLoading(const QString& layerId,
+    ResultDataset* dataset, const QString& datasetId, quint64 generation)
+{
+    if (!generation) generation = prepareWorkspaceResultPresentation(layerId, dataset, datasetId);
+    if (!acceptWorkspaceResultPresentation(layerId, dataset, datasetId, generation)) return;
+    cancelBackgroundWork();
+    regionScanPending_ = hasSelection_;
+    activeResults_ = dataset;
+    activeResultLayerId_ = layerId;
+    activeDatasetId_ = datasetId;
+    activeFrame_.reset();
+    activeCoastSupported_ = false;
+    activeResultDescription_ = tr("Loading %1 / %2").arg(dataset->runId(), datasetId);
+    resultContextLabel_->setText(activeResultDescription_);
+    profileTool_->clearFrameData();
+    coastTool_->clearEtaMaxData();
+    scene_->clearOverlay();
+    coordLabel_->setText(tr("Reading the selected frame; cancellation is available in the status bar."));
+    emit terrainContextChanged();
+}
+
+void GridViewerWidget::clearWorkspaceResult()
+{
+    regionScanPending_ = false;
+    cancelBackgroundWork();
+    activeResults_.clear();
+    activeResultLayerId_.clear();
+    activeDatasetId_.clear();
+    activeFrame_.reset();
+    activeResultDescription_.clear();
+    activeResultUnits_.clear();
+    activeCoastSupported_ = false;
+    animPlayer_->setSelectedDataset(nullptr, {});
+    if (standaloneResults_) {
+        standaloneResults_.reset();
+        removeResultLayerItem();
+    }
+    profileTool_->clearFrameData();
+    profileTool_->setResultContext({}, {});
+    coastTool_->setResultContext(tr("No result selected"), {}, false);
+    scene_->clearOverlay();
+    gradient_->setEnabled(true);
+    if (grid_ && grid_->isLoaded()) gradient_->setRange(grid_->minValue(), grid_->maxValue());
+    resultContextLabel_->setText(tr("No visible result selected"));
+    coordLabel_->clear();
+    emit terrainContextChanged();
 }
 
 void GridViewerWidget::syncWorkspaceLayerTree()
@@ -663,6 +997,8 @@ void GridViewerWidget::syncWorkspaceLayerTree()
         if (item->data(0, Qt::UserRole + 1).toString() == QStringLiteral("group"))
             item->setExpanded(true);
     }
+    if (items.contains(view->resultSelection.layerId))
+        layerTree_->setCurrentItem(items.value(view->resultSelection.layerId));
     workspaceSyncing_ = false;
 }
 
@@ -710,9 +1046,11 @@ double GridViewerWidget::viewZoom() const
 void GridViewerWidget::restoreView(const QPointF& center, const double zoom)
 {
     if (!view_ || !std::isfinite(zoom) || zoom <= 0.0) return;
+    restoringCamera_ = true;
     view_->resetTransform();
     view_->scale(zoom, zoom);
     view_->centerOn(center);
+    restoringCamera_ = false;
 }
 
 void GridViewerWidget::removeResultLayerItem()
@@ -745,8 +1083,8 @@ void GridViewerWidget::addParameterLayer(const QString& filename)
     maskItem_->setFlags(maskItem_->flags() | Qt::ItemIsUserCheckable);
 
     subgridItem_ = new QTreeWidgetItem(paramItem_);
-    subgridItem_->setText(0, tr("Subgrid Lines"));
-    subgridItem_->setCheckState(0, Qt::Unchecked);
+    subgridItem_->setText(0, tr("Computational mesh / grid lines"));
+    subgridItem_->setCheckState(0, computationalMeshAction_->isChecked() ? Qt::Checked : Qt::Unchecked);
     subgridItem_->setIcon(0, colorIcon(Qt::yellow));
     subgridItem_->setFlags(subgridItem_->flags() | Qt::ItemIsUserCheckable);
     subgridItem_->setToolTip(0, tr("Double-click to change color"));
@@ -794,9 +1132,9 @@ void GridViewerWidget::onLayerItemChanged(QTreeWidgetItem* item, int)
     else if (item == resultItem_)    { /* overlay visibility controlled by presence */ }
     else if (item == bathIsoItem_)   scene_->setShowBathIsolines(on);
     else if (item == resultIsoItem_) scene_->setShowOverlayIsolines(on);
-    else if (item == sourcesItem_)   scene_->setShowSources(on);
+    else if (item == sourcesItem_)   mapTools_->setSourcesVisible(on);
     else if (item == maskItem_)      scene_->setShowComputationMask(on);
-    else if (item == subgridItem_)   scene_->setShowSubgridLines(on);
+    else if (item == subgridItem_)   computationalMeshAction_->setChecked(on);
 }
 
 void GridViewerWidget::onLayerItemDoubleClicked(QTreeWidgetItem* item, int)
@@ -941,6 +1279,7 @@ void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename
 {
     clearSelection();
     grid_ = grid;
+    mapTools_->setGridDataset(grid);
     scene_->setGridDataset(grid);
     profileTool_->setGridDataset(grid);
     coastTool_->setGridDataset(grid);
@@ -952,11 +1291,11 @@ void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename
 
         // If results were loaded before bathymetry, update transpose dims
         // and reload the current frame with correct orientation
-        if (results_ && results_->isLoaded()) {
-            // New dimensions re-interpret every frame's orientation. A frame load
-            // queued before this point decoded under the old ones, so its
-            // continuation must not be allowed to paint over what follows.
-            invalidateResultEpoch();
+        if (standaloneResults_) {
+            standaloneResults_->setExpectedGridDims(grid->rows(), grid->cols());
+            onFrameChanged(animPlayer_->currentTimestep());
+        } else if (results_ && results_->isLoaded()) {
+            // New dimensions re-interpret every frame's orientation.
             results_->setExpectedGridDims(grid->rows(), grid->cols());
             int curFrame = animPlayer_->currentTimestep();
             auto frame = results_->frame(curFrame);
@@ -974,13 +1313,31 @@ void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename
         scene_->rebuildRaster();
         view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
     }
+    emit terrainContextChanged();
+}
+
+bool GridViewerWidget::terrainEditingPresentation() const
+{
+    return terrainPresentationAllowed_ && grid_ && grid_->isLoaded() && !activeResults_ && !activeFrame_ &&
+        !scene_->hasOverlayData() && scene_->workspaceRasterLayerCount() == 0 &&
+        scene_->sceneRect() == QRectF(0, 0, grid_->cols(), grid_->rows());
+}
+
+void GridViewerWidget::setTerrainEditingPresentation(const bool allowed)
+{
+    terrainPresentationAllowed_ = allowed;
+    emit terrainContextChanged();
+}
+
+void GridViewerWidget::setBuildingMapStatus(const QString& text)
+{
+    buildingMapStatus_->setText(text);
 }
 
 void GridViewerWidget::setResultDataset(ResultDataset* results)
 {
     // Any scan in flight is still reading the outgoing dataset.
-    cancelBackgroundWork();
-    invalidateResultEpoch();
+    clearWorkspaceResult();
 
     results_ = results;
     animPlayer_->setResultDataset(results);
@@ -988,6 +1345,7 @@ void GridViewerWidget::setResultDataset(ResultDataset* results)
 
 void GridViewerWidget::setParameterSet(ParameterSet* params, const QString& filename)
 {
+    mapTools_->setParameterSet(params);
     scene_->setParameterSet(params);
     if (params) {
         coastTool_->setMinDepth(params->minimumDepthToCalculate());
@@ -1005,19 +1363,28 @@ void GridViewerWidget::setOverlayData(const std::vector<double>& values, int row
                                        double minVal, double maxVal)
 {
     scene_->setOverlayData(values, rows, cols, minVal, maxVal);
+    emit terrainContextChanged();
     scene_->rebuildRaster();
 }
 
 void GridViewerWidget::clearOverlay()
 {
     scene_->clearOverlay();
+    emit terrainContextChanged();
     scene_->rebuildRaster();
 }
 
 void GridViewerWidget::clearResults()
 {
+    if (standaloneResults_) {
+        clearSelection();
+        clearWorkspaceResult();
+        emit workspacePresentationRequested();
+        scene_->rebuildRaster();
+        return;
+    }
     clearSelection();
-    invalidateResultEpoch();
+    clearWorkspaceResult();
     if (results_)
         results_->clear();
     // The tool keeps its own copy of the frame; without this a later selection
@@ -1029,12 +1396,17 @@ void GridViewerWidget::clearResults()
     coordLabel_->setText(tr("Results cleared"));
 }
 
-void GridViewerWidget::onFrameChanged(int timestep)
+void GridViewerWidget::onFrameChanged(int timestep, quint64 generation)
 {
-    if (!results_) return;
+    if (!activeResultLayerId_.isEmpty()) return;
+    ResultDataset* source = standaloneResults_ ? standaloneResults_.get() : results_;
+    if (!source) return;
 
-    auto frame = results_->frame(timestep);
+    const QString id = animPlayer_->currentDatasetId();
+    auto frame = generation ? source->frame(id) : source->frame(timestep);
     if (!frame) return;
+    if (generation && !animPlayer_->acceptPresentedDataset(source, id, generation)) return;
+    if (standaloneResults_) activeFrame_ = frame;
 
     // Update gradient range to match overlay data
     gradient_->setRange(frame->minVal, frame->maxVal);
@@ -1044,11 +1416,13 @@ void GridViewerWidget::onFrameChanged(int timestep)
     scene_->setOverlayData(frame->values, frame->rows, frame->cols,
                            frame->minVal, frame->maxVal);
     scene_->rebuildRaster();
+    emit terrainContextChanged();
 
     // Update profile tool
     profileTool_->setFrameData(frame->values, frame->rows, frame->cols);
 
     // Update coast histogram tool with current frame as eta data
+    if (standaloneResults_) return;
     coastTool_->setEtaMaxData(frame->values, frame->rows, frame->cols);
 
     if (coastTool_ && coastTool_->hasRegion()) {
@@ -1073,10 +1447,17 @@ void GridViewerWidget::updateStatusLabel(QPointF scenePos)
     if (grid_ && grid_->isLoaded())
         text += tr("  D: %1 m").arg(depth, 0, 'f', 2);
 
-    // Overlay value (wave height)
-    if (scene_->hasOverlayData()) {
+    // Probe the exact selected dataset, including its units, not a stale eta frame.
+    double probeValue = depth;
+    if (activeFrame_ && row >= 0 && col >= 0 &&
+        row < activeFrame_->rows && col < activeFrame_->cols) {
+        probeValue = activeFrame_->value(row, col);
+        text += tr("  %1: %2 %3").arg(activeDatasetId_)
+            .arg(probeValue, 0, 'g', 12).arg(activeResultUnits_);
+    } else if (scene_->hasOverlayData() && !activeFrame_) {
         double wave = scene_->overlayValueAt(row, col);
         text += tr("  Eta: %1 m").arg(wave, 0, 'f', 4);
+        probeValue = wave;
     }
 
     // World coords if georeferenced
@@ -1086,7 +1467,7 @@ void GridViewerWidget::updateStatusLabel(QPointF scenePos)
         text += tr("  |  %1, %2").arg(lon, 0, 'f', 4).arg(lat, 0, 'f', 4);
     }
 
-    emit cellHovered(row, col, depth);
+    emit cellHovered(row, col, probeValue);
     coordLabel_->setText(text);
 }
 
@@ -1110,40 +1491,44 @@ void GridViewerWidget::startRegionScan(int rowMin, int rowMax, int colMin, int c
 {
     cancelBackgroundWork();
 
-    if (!results_ || results_->frameCount() == 0 || !coastTool_) {
+    ResultDataset* scanDataset = activeResults_ ? activeResults_.data() : results_;
+    if (!scanDataset || !scanDataset->isLoaded() || !coastTool_ ||
+        (activeResults_ && !activeCoastSupported_)) {
         return;
     }
 
-    const QList<int> timesteps = results_->timesteps();
+    const QStringList datasetIds = scanDataset->seriesDatasetIds(
+        activeDatasetId_.isEmpty() ? scanDataset->defaultDatasetId() : activeDatasetId_);
     const int selectionId = coastTool_->currentSelectionId();
 
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     regionScanCancelled_ = cancelled;
 
-    // Deliberately a bare pointer, not a QPointer: a QPointer carries no
-    // cross-thread lifetime guarantee, so testing it here would only narrow the
-    // race, not close it. The dataset is instead held alive by
-    // cancelBackgroundWork(), which every path that can drop it calls first.
-    ResultDataset* results = results_;
+    QVector<ResultDataset::FrameReadRequest> requests;
+    requests.reserve(datasetIds.size());
+    for (const auto& id : datasetIds) {
+        if (const auto request = scanDataset->frameReadRequest(id)) requests.push_back(*request);
+    }
 
     regionScan_ = QtConcurrent::run(
-        [results, timesteps, cancelled, rowMin, rowMax, colMin, colMax]() {
+        [requests = std::move(requests), cancelled, rowMin, rowMax, colMin, colMax]() {
             double globalMax = 0;
+            LoadControl control;
+            control.cancelled = [cancelled]() { return cancelled->load(); };
 
-            for (int t : timesteps) {
-                // Polled per frame so a cancel unwinds within one frame load
-                // rather than waiting out the whole directory.
+            for (const auto& request : requests) {
                 if (cancelled->load()) {
                     return 0.0;
                 }
 
-                auto frame = results->frame(t);
+                auto frame = ResultDataset::readFrame(request, control);
                 if (!frame) continue;
                 // An all-zero frame cannot hold the largest |eta|.
                 if (frame->maxVal == 0 && frame->minVal == 0) continue;
 
                 for (int r = rowMin; r <= rowMax; ++r) {
                     for (int c = colMin; c <= colMax; ++c) {
+                        if ((c & 4095) == 0 && cancelled->load()) return 0.0;
                         if (r >= frame->rows || c >= frame->cols) {
                             continue;
                         }
@@ -1175,35 +1560,20 @@ void GridViewerWidget::cancelBackgroundWork()
         regionScanCancelled_->store(true);
     }
 
-    // Both of these hold a bare ResultDataset* and read it off the GUI thread,
-    // so both must be joined, not merely abandoned. The region scan polls the
-    // flag once per frame; the single-file load is one frame, so the wait is
-    // bounded by a single parse in either case.
+    // Immutable read requests own no QObject. Cancellation is checked inside
+    // bounded read/decode chunks before joining this view's worker.
     if (regionScan_.isRunning()) {
         regionScan_.waitForFinished();
     }
 
-    if (frameLoad_.isRunning()) {
-        frameLoad_.waitForFinished();
-    }
-
     regionScanCancelled_.reset();
     regionScan_ = QFuture<double>();
-    frameLoad_ = QFuture<std::shared_ptr<FrameData>>();
-}
-
-// Joining a frame load waits for its parse but cannot un-queue the GUI
-// continuation Qt has already scheduled. Moving the epoch is what makes that
-// continuation drop its frame. Called only where the result set itself changes
-// -- not from cancelBackgroundWork(), which also runs when merely re-arming a
-// scan, where a frame load in flight is still describing the current source.
-void GridViewerWidget::invalidateResultEpoch()
-{
-    ++resultEpoch_;
 }
 
 bool GridViewerWidget::showFirstResultFrame()
 {
+    if (standaloneResults_) return activeFrame_ != nullptr;
+    if (!activeResultLayerId_.isEmpty()) return activeFrame_ != nullptr;
     if (!results_) {
         return false;
     }

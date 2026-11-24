@@ -211,7 +211,7 @@ QString CreateMultiRasterPackage(QTemporaryDir& root, const QString& name)
         {QStringLiteral("gauge_timeseries"),
          QStringLiteral("point_gauge_timeseries"),
          QStringLiteral("time_seconds_and_water_surface_elevation_m"),
-         QByteArray("0,1\n1,2\n"),
+         QByteArray("completed_step,time_seconds,gauge_a_eta_m\n0,0,1\n20,10,2\n"),
          QStringLiteral("observations_by_column_v1"),
          QStringLiteral("csv_float64"),
          QStringLiteral("point-gauge-timeseries-v1")},
@@ -225,10 +225,11 @@ QString CreateMultiRasterPackage(QTemporaryDir& root, const QString& name)
     QJsonArray artifacts;
     for (qsizetype position = 0; position < datasets.size(); ++position) {
         const DatasetFixture& dataset = datasets.at(position);
+        const bool gauge = dataset.type == QStringLiteral("point_gauge_timeseries");
         const QString relative = QStringLiteral("results/%1.txt").arg(dataset.id);
         if (!WriteBytes(QDir(package).filePath(relative), dataset.matrix)) return {};
         artifacts.append(Artifact(
-            dataset.id, relative, dataset.matrix, QJsonArray{2, 2},
+            dataset.id, relative, dataset.matrix, QJsonArray{2, gauge ? 3 : 2},
             dataset.artifactDtype));
         const QString prefix = QStringLiteral("dataset.%1.").arg(position);
         indexLines.append({
@@ -238,7 +239,7 @@ QString CreateMultiRasterPackage(QTemporaryDir& root, const QString& name)
             prefix + QStringLiteral("timestep=20"),
             prefix + QStringLiteral("time_seconds=10"),
             prefix + QStringLiteral("rows=2"),
-            prefix + QStringLiteral("columns=2"),
+            prefix + QStringLiteral("columns=") + QString::number(gauge ? 3 : 2),
             prefix + QStringLiteral("orientation=") + dataset.orientation,
             prefix + QStringLiteral("dtype=") + dataset.dtype,
             prefix + QStringLiteral("units=") + dataset.units,
@@ -313,7 +314,68 @@ private slots:
     void applicationStateAliasesSupportUpgradeAndRollback();
     void newerDocumentVersionsAreUnsupportedNotCorrupt();
     void workspaceDocumentIsStrictVersionedAndMultiView();
+    void resultSelectionIsPerViewAndValidated();
+    void catalogMigratesRequestsAndPreservesRestartAndGauges();
+    void catalogExcludesOnlyExplicitUnadmittedPreflight();
 };
+
+void RunContractTests::catalogExcludesOnlyExplicitUnadmittedPreflight()
+{
+    QTemporaryDir root;
+    const auto path = root.filePath(QStringLiteral("requests/preflight"));
+    QVERIFY(QDir().mkpath(path));
+    QCOMPARE(RunCatalog::scan(root.path()).size(), 1);
+    QCOMPARE(RunCatalog::scan(root.path()).front().state, RunCatalogState::Corrupt);
+    const auto marker = QDir(path).filePath(QStringLiteral("ui-preflight.pending"));
+    QVERIFY(WriteBytes(marker, "NSKTSH-UI-PREFLIGHT-V1\n"));
+    QVERIFY(RunCatalog::scan(root.path()).isEmpty());
+    QVERIFY(WriteBytes(marker, "NSKTSH-UI-PREFLIGHT-V2\n"));
+    QCOMPARE(RunCatalog::scan(root.path()).size(), 1);
+    QVERIFY(WriteBytes(marker, "NSKTSH-UI-PREFLIGHT-V1\n"));
+    QVERIFY(WriteBytes(QDir(path).filePath(QStringLiteral("run-request.json")), "broken\n"));
+    QCOMPARE(RunCatalog::scan(root.path()).size(), 1);
+    QCOMPARE(RunCatalog::scan(root.path()).front().state, RunCatalogState::Corrupt);
+}
+
+void RunContractTests::catalogMigratesRequestsAndPreservesRestartAndGauges()
+{
+    QTemporaryDir root;
+    QString error;
+    auto request = CreatePersistedRequest(root, QStringLiteral("schema-request"), &error);
+    QVERIFY2(request.has_value(), qPrintable(error));
+    request->inputMode = RunInputMode::CanonicalConfig;
+    request->canonicalConfigPath = QDir(request->requestDirectory).filePath(QStringLiteral("source-config.json"));
+    request->restartFromPackage = root.filePath(QStringLiteral("old-parent"));
+    request->gauges = {{QStringLiteral("gauge-a"), 1.25, 2.5}};
+    request->gaugeSampleIntervalSteps = 7;
+    QVERIFY(request->persist(&error));
+    auto catalog = RunCatalog::scan(root.path());
+    QCOMPARE(catalog.size(), 1);
+    QVERIFY2(catalog.front().request.has_value(), qPrintable(catalog.front().error));
+    QCOMPARE(catalog.front().request->toJson(), request->toJson());
+
+    auto legacy = request->toJson();
+    legacy.insert(QStringLiteral("schema_version"), 6);
+    for (const auto& key : {"input_mode", "canonical_config", "restart_from_package", "gauges"})
+        legacy.remove(QLatin1String(key));
+    auto policy = legacy.value(QStringLiteral("policy")).toObject();
+    policy.remove(QStringLiteral("gauge_sample_interval_steps"));
+    legacy.insert(QStringLiteral("policy"), policy);
+    QVERIFY(WriteBytes(request->requestDocumentPath(), QJsonDocument(legacy).toJson()));
+    catalog = RunCatalog::scan(root.path());
+    QCOMPARE(catalog.size(), 1);
+    QVERIFY2(catalog.front().request.has_value(), qPrintable(catalog.front().error));
+    QCOMPARE(catalog.front().request->inputMode, RunInputMode::LegacyParameters);
+    QVERIFY(catalog.front().request->restartFromPackage.isEmpty());
+    QVERIFY(catalog.front().request->gauges.isEmpty());
+    QCOMPARE(catalog.front().request->gaugeSampleIntervalSteps, quint64{1});
+
+    legacy.insert(QStringLiteral("unexpected"), 1);
+    QVERIFY(WriteBytes(request->requestDocumentPath(), QJsonDocument(legacy).toJson()));
+    catalog = RunCatalog::scan(root.path());
+    QCOMPARE(catalog.front().state, RunCatalogState::Corrupt);
+    QVERIFY(!catalog.front().request.has_value());
+}
 
 void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
 {
@@ -388,7 +450,7 @@ void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
         &decoded, nullptr, &error));
 
     QJsonObject future = QJsonDocument::fromJson(encoded).object();
-    future.insert(QStringLiteral("schema_version"), 2);
+    future.insert(QStringLiteral("schema_version"), WorkspaceDocument::CurrentSchemaVersion + 1);
     QVERIFY(!WorkspaceDocument::decode(
         QJsonDocument(future).toJson(QJsonDocument::Compact),
         &decoded, nullptr, &error));
@@ -403,7 +465,132 @@ void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
     QCOMPARE(decoded.execution().parameterFile, QStringLiteral("legacy.par"));
     QCOMPARE(decoded.layers().size(), 3);
     QCOMPARE(decoded.views().front().layers.size(), 3);
-    QVERIFY(decoded.encode(&error).contains("\"schema_version\":1"));
+    QVERIFY(!decoded.hasParameterSnapshot());
+    QVERIFY(decoded.encode(&error).isEmpty()); // .par must be resolved by Project first.
+
+    QJsonObject versionOne = QJsonDocument::fromJson(encoded).object();
+    versionOne.insert(QStringLiteral("schema_version"), 1);
+    versionOne.remove(QStringLiteral("scenario_draft"));
+    versionOne.remove(QStringLiteral("model_draft"));
+    versionOne.remove(QStringLiteral("parameter_snapshot"));
+    versionOne.remove(QStringLiteral("run_profile"));
+    versionOne.remove(QStringLiteral("gauges"));
+    versionOne.remove(QStringLiteral("annotations_grid"));
+    QJsonArray oldLayers = versionOne.value(QStringLiteral("layers")).toArray();
+    for (qsizetype index = 0; index < oldLayers.size(); ++index) {
+        QJsonObject oldLayer = oldLayers.at(index).toObject();
+        oldLayer.remove(QStringLiteral("raster_source"));
+        oldLayers[index] = oldLayer;
+    }
+    versionOne.insert(QStringLiteral("layers"), oldLayers);
+    QJsonArray oldViews = versionOne.value(QStringLiteral("views")).toArray();
+    for (qsizetype index = 0; index < oldViews.size(); ++index) {
+        QJsonObject oldView = oldViews.at(index).toObject();
+        oldView.remove(QStringLiteral("result_selection"));
+        oldView.remove(QStringLiteral("profile_polyline_grid"));
+        oldViews[index] = oldView;
+    }
+    versionOne.insert(QStringLiteral("views"), oldViews);
+    QVERIFY2(WorkspaceDocument::decode(QJsonDocument(versionOne).toJson(), &decoded, &migrated, &error), qPrintable(error));
+    QVERIFY(migrated);
+    QVERIFY(!decoded.hasParameterSnapshot());
+    QCOMPARE(decoded.views().size(), 2);
+    QVERIFY(decoded.setParameterSnapshot(document.parameterSnapshot(), &error));
+    QCOMPARE(QJsonDocument::fromJson(decoded.encode(&error)).object()
+                 .value(QStringLiteral("schema_version")).toInt(),
+             WorkspaceDocument::CurrentSchemaVersion);
+
+    QJsonObject versionTwo = versionOne;
+    versionTwo.insert(QStringLiteral("schema_version"), 2);
+    versionTwo.insert(QStringLiteral("parameter_snapshot"), document.parameterSnapshot());
+    QVERIFY(WorkspaceDocument::decode(QJsonDocument(versionTwo).toJson(), &decoded, &migrated, &error));
+    QVERIFY(migrated);
+    QCOMPARE(decoded.parameterSnapshot(), document.parameterSnapshot());
+    for (const WorkspaceViewState& view : decoded.views()) {
+        QVERIFY(view.resultSelection.layerId.isEmpty());
+        QVERIFY(view.resultSelection.datasetId.isEmpty());
+    }
+
+    for (const QJsonValue badVersion : {QJsonValue(1.5), QJsonValue(2.5), QJsonValue(3.5), QJsonValue("3")}) {
+        auto invalid = QJsonDocument::fromJson(encoded).object();
+        invalid.insert(QStringLiteral("schema_version"), badVersion);
+        QVERIFY(!WorkspaceDocument::decode(QJsonDocument(invalid).toJson(), &decoded, nullptr, &error));
+    }
+    auto invalid = QJsonDocument::fromJson(encoded).object();
+    invalid.insert(QStringLiteral("parameter_snapshot"), QJsonObject{});
+    QVERIFY(!WorkspaceDocument::decode(QJsonDocument(invalid).toJson(), &decoded, nullptr, &error));
+    invalid.remove(QStringLiteral("parameter_snapshot"));
+    QVERIFY(!WorkspaceDocument::decode(QJsonDocument(invalid).toJson(), &decoded, nullptr, &error));
+}
+
+void RunContractTests::resultSelectionIsPerViewAndValidated()
+{
+    WorkspaceDocument document;
+    WorkspaceLayerData group{QStringLiteral("run"), {}, WorkspaceLayerKind::Group,
+                             QStringLiteral("Run"), {}, {}};
+    WorkspaceLayerData eta{QStringLiteral("eta"), group.id, WorkspaceLayerKind::TimeFrame,
+                           QStringLiteral("Elevation"), QStringLiteral("run-package"),
+                           QStringLiteral("eta-step-10")};
+    WorkspaceLayerData maximum{QStringLiteral("maximum"), {}, WorkspaceLayerKind::ResultField,
+                               QStringLiteral("Maximum"), QStringLiteral("run-package"),
+                               QStringLiteral("eta-maximum")};
+    QVERIFY(document.upsertLayer(group));
+    QVERIFY(document.upsertLayer(eta));
+    QVERIFY(document.upsertLayer(maximum));
+    const QString firstView = document.views().front().id;
+    const QString secondView = document.addView();
+    QString error;
+    // The active timeline frame may differ from the layer's representative dataset.
+    QVERIFY2(document.setResultSelection(firstView, {eta.id, QStringLiteral("eta-step-20")}, &error),
+             qPrintable(error));
+    QVERIFY(document.setResultSelection(secondView, {maximum.id, maximum.datasetId}));
+    QCOMPARE(document.view(firstView)->resultSelection.datasetId, QStringLiteral("eta-step-20"));
+    QCOMPARE(document.view(secondView)->resultSelection.datasetId, maximum.datasetId);
+    const QByteArray encoded = document.encode(&error);
+    QVERIFY2(!encoded.isEmpty(), qPrintable(error));
+    WorkspaceDocument decoded;
+    QVERIFY(WorkspaceDocument::decode(encoded, &decoded, nullptr, &error));
+    QCOMPARE(decoded.encode(), encoded);
+
+    for (const WorkspaceResultSelection invalid : {
+             WorkspaceResultSelection{eta.id, {}},
+             WorkspaceResultSelection{{}, eta.datasetId},
+             WorkspaceResultSelection{QStringLiteral("absent"), eta.datasetId},
+             WorkspaceResultSelection{group.id, eta.datasetId}}) {
+        QVERIFY(!document.setResultSelection(firstView, invalid, &error));
+        QCOMPARE(document.encode(), encoded);
+    }
+    QVERIFY(!document.setResultSelection(QStringLiteral("absent-view"), {}, &error));
+    QCOMPARE(document.encode(), encoded);
+
+    const auto rejectsSelection = [&](const QJsonValue& selection) {
+        QJsonObject root = QJsonDocument::fromJson(encoded).object();
+        QJsonArray views = root.value(QStringLiteral("views")).toArray();
+        QJsonObject view = views.first().toObject();
+        if (selection.isUndefined()) view.remove(QStringLiteral("result_selection"));
+        else view.insert(QStringLiteral("result_selection"), selection);
+        views[0] = view;
+        root.insert(QStringLiteral("views"), views);
+        return !WorkspaceDocument::decode(QJsonDocument(root).toJson(), &decoded, nullptr, &error) &&
+               decoded.encode() == encoded;
+    };
+    QVERIFY(rejectsSelection(QJsonValue(QJsonValue::Undefined)));
+    QVERIFY(rejectsSelection(QJsonValue(QJsonValue::Null)));
+    QVERIFY(rejectsSelection(QJsonObject{}));
+    QVERIFY(rejectsSelection(QJsonObject{{QStringLiteral("layer_id"), eta.id},
+                                        {QStringLiteral("dataset_id"), 20}}));
+    QVERIFY(rejectsSelection(QJsonObject{{QStringLiteral("layer_id"), eta.id},
+                                        {QStringLiteral("dataset_id"), eta.datasetId},
+                                        {QStringLiteral("unknown"), true}}));
+    QVERIFY(rejectsSelection(QJsonObject{{QStringLiteral("layer_id"), group.id},
+                                        {QStringLiteral("dataset_id"), eta.datasetId}}));
+
+    QVERIFY(document.removeLayer(group.id));
+    QVERIFY(document.view(firstView)->resultSelection.layerId.isEmpty());
+    QVERIFY(document.view(firstView)->resultSelection.datasetId.isEmpty());
+    QCOMPARE(document.view(secondView)->resultSelection.datasetId, maximum.datasetId);
+    QVERIFY(document.setResultSelection(secondView, {}));
+    QVERIFY(document.view(secondView)->resultSelection.layerId.isEmpty());
 }
 
 void RunContractTests::applicationStateAliasesSupportUpgradeAndRollback()

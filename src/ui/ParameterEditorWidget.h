@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QPointer>
 
 class QDoubleSpinBox;
 class QSpinBox;
@@ -9,6 +10,7 @@ class QLabel;
 class QTableWidget;
 class QPushButton;
 class ParameterSet;
+class GridDataset;
 
 class ParameterEditorWidget : public QWidget
 {
@@ -18,8 +20,9 @@ public:
     explicit ParameterEditorWidget(ParameterSet* parameters = nullptr,
                                    QWidget* parent = nullptr);
 
-    void loadFromFile(const QString& path);
-    void saveToFile(const QString& path);
+    bool loadFromFile(const QString& path, QString* error = nullptr);
+    bool saveToFile(const QString& path, QString* error = nullptr);
+    void setGridDataset(GridDataset* grid);
 
     ParameterSet* parameterSet() const { return params_; }
 
@@ -41,6 +44,7 @@ private:
     void onSourceCellChanged(int row, int column);
 
     ParameterSet* params_ = nullptr;
+    QPointer<GridDataset> grid_;
 
     // Simulation group
     QDoubleSpinBox* deltaTSpin_ = nullptr;
@@ -66,8 +70,10 @@ private:
     QTableWidget* sourceTable_ = nullptr;
     QPushButton* addSourceBtn_ = nullptr;
     QPushButton* removeSourceBtn_ = nullptr;
+    QLabel* sourceValidationLabel_ = nullptr;
 
     // CFL indicator
     QLabel* cflLabel_ = nullptr;
     QDoubleSpinBox* maxDepthSpin_ = nullptr;
+    QLabel* depthSourceLabel_ = nullptr;
 };

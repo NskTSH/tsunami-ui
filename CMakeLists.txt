@@ -1,5 +1,6 @@
-cmake_minimum_required(VERSION 3.20)
-project(TsunamiSimUI VERSION 0.1.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.26)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReleaseVersion.cmake")
+project(TsunamiSimUI VERSION "${TSUNAMI_UI_RELEASE_VERSION}" LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -33,6 +34,25 @@ set(TSUNAMI_RUNNER_EXECUTABLE "" CACHE FILEPATH
     "Optional tsunami-run executable to bundle under tools/")
 set(TSUNAMI_BACKEND_EXECUTABLE "" CACHE FILEPATH
     "Optional stable solver backend executable to bundle under simulator/")
+set(TSUNAMI_CPU_EXECUTABLE "" CACHE FILEPATH
+    "Optional consolidated tsunami-cpu executable; exclusive with the legacy three-tool bundle")
+set(TSUNAMI_SIMULATOR_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../tsunami-simulator" CACHE PATH
+    "Simulator checkout whose package-time source identity accompanies bundled tools")
+option(TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE
+    "Build the optional experimental CPU FV structures provider from the simulator checkout"
+    OFF)
+option(TSUNAMI_BUNDLE_COASTAL_STRUCTURES_REFERENCE
+    "Include the separately licensed reference provider in a local install/package"
+    OFF)
+if(TSUNAMI_BUNDLE_COASTAL_STRUCTURES_REFERENCE AND NOT TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE)
+    message(FATAL_ERROR "Bundling the reference structures provider requires TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE")
+endif()
+if(WIN32)
+    find_program(TSUNAMI_POWERSHELL_EXECUTABLE powershell.exe REQUIRED)
+    get_filename_component(_windows_powershell_directory
+        "${TSUNAMI_POWERSHELL_EXECUTABLE}" DIRECTORY)
+    set(_windows_powershell_modules "${_windows_powershell_directory}/Modules")
+endif()
 
 set(TSUNAMI_WINDOWS_RUNTIME_BUNDLED_JSON false)
 set(TSUNAMI_DXC_RUNTIME_BUNDLED_JSON false)
@@ -76,14 +96,19 @@ if(MSVC AND TSUNAMI_REQUIRE_BUNDLED_WINDOWS_RUNTIME)
     if(NOT _msvc_runtime_dlls OR NOT EXISTS "${_vcomp_runtime}")
         message(FATAL_ERROR "MSVC/OpenMP redistributable payload is incomplete")
     endif()
-    # Windows AppLocal lookup starts in the executable's own directory; it
-    # does not walk from bin/tools or bin/simulator back to bin. Keep a runtime
-    # set beside every shipped executable group so clean machines never depend
-    # on a globally installed VC Redist or a caller-provided PATH.
-    foreach(_runtime_destination IN ITEMS
-            ${CMAKE_INSTALL_BINDIR}
-            ${CMAKE_INSTALL_BINDIR}/tools
-            ${CMAKE_INSTALL_BINDIR}/simulator)
+    # Only directories containing shipped executables need a CRT set. The
+    # standalone UI has scripts under tools/ but no simulator executable.
+    # Strict complete/exclusive CLI-layout validation follows below.
+    set(_runtime_destinations ${CMAKE_INSTALL_BINDIR})
+    if(NOT TSUNAMI_CONFIG_EXECUTABLE STREQUAL "" OR
+       NOT TSUNAMI_RUNNER_EXECUTABLE STREQUAL "")
+        list(APPEND _runtime_destinations ${CMAKE_INSTALL_BINDIR}/tools)
+    endif()
+    if(NOT TSUNAMI_CPU_EXECUTABLE STREQUAL "" OR
+       NOT TSUNAMI_BACKEND_EXECUTABLE STREQUAL "")
+        list(APPEND _runtime_destinations ${CMAKE_INSTALL_BINDIR}/simulator)
+    endif()
+    foreach(_runtime_destination IN LISTS _runtime_destinations)
         install(FILES ${_msvc_runtime_dlls} "${_vcomp_runtime}"
             DESTINATION ${_runtime_destination})
     endforeach()
@@ -104,7 +129,7 @@ if(MSVC AND TSUNAMI_REQUIRE_BUNDLED_WINDOWS_RUNTIME)
     set(TSUNAMI_DXC_RUNTIME_BUNDLED_JSON true)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets Network Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Network Concurrent Svg)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
 endif()
@@ -121,29 +146,120 @@ if(NOT EXISTS "${TSUNAMI_CORE_DIR}/CMakeLists.txt")
         "Clone tsunami-core next to tsunami-ui, or pass -DTSUNAMI_CORE_DIR=<path>.")
 endif()
 add_subdirectory(${TSUNAMI_CORE_DIR} ${CMAKE_BINARY_DIR}/tsunami-core)
+if(TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE)
+    set(NSKTSH_SOLVER_SDK_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/solver-sdk/include")
+    if(NOT EXISTS "${TSUNAMI_SIMULATOR_SOURCE_DIR}/solver-plugins/coastal-structures-reference/CMakeLists.txt")
+        message(FATAL_ERROR "The requested reference structures provider is missing from TSUNAMI_SIMULATOR_SOURCE_DIR")
+    endif()
+    add_subdirectory("${TSUNAMI_SIMULATOR_SOURCE_DIR}/solver-plugins/coastal-structures-reference"
+        "${CMAKE_BINARY_DIR}/coastal-structures-reference")
+    if(TSUNAMI_BUNDLE_COASTAL_STRUCTURES_REFERENCE)
+        install(TARGETS NskTshCoastalStructuresReference RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}/solvers
+            LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}/solvers)
+        install(FILES "${TSUNAMI_SIMULATOR_SOURCE_DIR}/LICENSE" "${TSUNAMI_SIMULATOR_SOURCE_DIR}/NOTICE"
+            DESTINATION licenses/solvers/coastal-structures-reference)
+        install(FILES "${TSUNAMI_SIMULATOR_SOURCE_DIR}/solver-plugins/coastal-structures-reference/README.md"
+            DESTINATION docs/solvers/coastal-structures-reference)
+    endif()
+endif()
+
+# Pinned source dependency; custom QFile callbacks keep ZIP I/O Unicode-safe.
+add_library(NskTshProjectZip STATIC
+    third_party/miniz/miniz.c
+    third_party/miniz/miniz_tdef.c
+    third_party/miniz/miniz_tinfl.c
+    third_party/miniz/miniz_zip.c)
+set_target_properties(NskTshProjectZip PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(NskTshProjectZip PUBLIC ${CMAKE_SOURCE_DIR}/third_party/miniz)
+target_compile_definitions(NskTshProjectZip PUBLIC
+    MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+install(FILES third_party/miniz/LICENSE DESTINATION licenses/third-party/miniz)
+
+include(cmake/Hdf5Dependency.cmake)
 
 # The UI/runner protocol is a standalone, Qt-Core-only boundary. Keeping it out
 # of the widget executable makes the contract reusable by future queue,
 # recovery, CLI and service frontends without linking the visualization stack.
 add_library(TsunamiUiRunContract STATIC
+    src/solver/SolverLibrary.cpp
+    src/solver/SolverGaugeOutput.cpp
+    src/solver/SolverNativeOutput.cpp
+    src/solver/PreparedSolverInput.cpp
+    src/solver/PreparedSolverPorts.cpp
+    src/solver/PreparedBuildingGeometry.cpp
+    src/solver/SolverBuildingLoadOutput.cpp
+    src/model/BuildingLoadSeries.cpp
+    src/model/CartesianCrsDeclaration.h
+    src/model/NativeResultIndex.cpp
+    src/model/NativeResultAnalysis.cpp
+    src/model/SolverRunQueueIndex.cpp
+    src/model/SolverDispatcherIndex.cpp
+    src/model/SolverGridProvenance.cpp
     src/model/ApplicationStateRepository.cpp
     src/model/DiagnosticBundle.cpp
     src/model/InstalledToolchainDiscovery.cpp
+    src/model/ParameterSnapshot.cpp
+    src/model/GaugeDefinition.cpp
+    src/model/GaugeSeries.cpp
+    src/model/RunProfile.cpp
+    src/model/ScenarioDocument.cpp
+    src/model/PreparedDomain.cpp
+    src/model/DomainPreparationSpec.cpp
+    src/model/LocalDomainPreparation.cpp
+    src/model/LocalPreparedMesh.cpp
+    src/io/AsyncDomainPreparation.cpp
+    src/model/PreparedMeshValidation.cpp
+    src/model/PreparedResultGeometry.cpp
+    src/model/ResultComparison.cpp
     src/model/ResultDataset.cpp
+    src/model/RunDiagnostics.cpp
+    src/model/ProjectArchive.cpp
+    src/model/Hdf5ProjectArchive.cpp
+    src/model/ProjectStorage.cpp
+    src/model/ProjectMountLease.cpp
+    src/model/ProjectAssetPromotion.cpp
+    src/io/Hdf5BoundedRead.cpp
+    src/io/Hdf5Raster.cpp
+    src/io/AsyncProjectStorage.cpp
     src/model/RunnerProcessControl.cpp
     src/model/RunDispatchClaim.cpp
     src/model/RunLifecycleControl.cpp
     src/model/RunCatalog.cpp
+    src/model/SolverRunStore.cpp
+    src/model/SolverInputSnapshot.cpp
     src/model/RunRequest.cpp
     src/model/RunTelemetry.cpp
     src/model/TerminalResultIndex.cpp
     src/model/TerminalRunManifest.cpp
+    src/model/WorkspaceSourceBinding.cpp
+    src/model/WorkspaceScenarioDraft.cpp
+    src/model/ScenarioDraftMerge.cpp
+    src/model/ProjectScenarioAdmission.cpp
+    src/model/StrictEngineeringJson.cpp
+    src/model/EngineeringAuthoring.cpp
+    src/model/EngineeringInterchange.cpp
+    src/model/EngineeringDirectoryPackage.cpp
+    src/model/RasterSourceSession.cpp
+    src/model/RasterWorkspaceSourceAdapter.cpp
+    src/model/ScenarioConfigurationView.cpp
+    src/model/ApplicationRetirementCoordinator.cpp
+    src/model/ProjectRasterRuntime.cpp
+    src/model/QtThreadRetirementGroup.cpp
+    src/io/EngineeringAssetIo.cpp
+    src/model/CanonicalEnvelopeBudget.cpp
+    src/model/PreparedDomainRelation.cpp
     src/model/WorkspaceDocument.cpp
+    src/model/ModelDraft.cpp
+    src/model/RasterSource.cpp
+    src/model/BuildingModel.cpp
+    src/model/RfDesignProfile.cpp
 )
 target_include_directories(TsunamiUiRunContract PUBLIC
     ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/solver-sdk/include
 )
-target_link_libraries(TsunamiUiRunContract PUBLIC Qt6::Core)
+target_link_libraries(TsunamiUiRunContract PUBLIC Qt6::Core NskTSH::tsunami-io)
+target_link_libraries(TsunamiUiRunContract PRIVATE NskTshProjectZip NskTshHdf5)
 if(MSVC)
     target_compile_options(TsunamiUiRunContract PRIVATE /W4 /WX /permissive-)
 else()
@@ -153,6 +269,7 @@ endif()
 
 add_executable(tsunami-ui-package-inspect
     src/tools/RunPackageInspector.cpp
+    src/model/GridDataset.cpp
 )
 target_link_libraries(tsunami-ui-package-inspect PRIVATE TsunamiUiRunContract)
 if(MSVC)
@@ -171,14 +288,47 @@ else()
         -Wall -Wextra -Wpedantic -Werror)
 endif()
 
-add_executable(TsunamiSimUI
-    # Entry point
-    src/main.cpp
+add_library(TsunamiUiSolverExecution STATIC
+    src/model/SolverRunQueue.cpp
+    src/solver/SolverDispatcher.cpp
+    src/solver/SolverRunJob.cpp
+    src/solver/SolverResultPackage.cpp
+    src/solver/SolverHostProtocol.cpp
+    src/solver/SolverModelPreflight.cpp
+)
+target_link_libraries(TsunamiUiSolverExecution PUBLIC TsunamiUiRunContract Qt6::Core)
+target_include_directories(TsunamiUiSolverExecution PUBLIC ${CMAKE_SOURCE_DIR}/src)
+if(MSVC)
+    target_compile_options(TsunamiUiSolverExecution PRIVATE /W4 /WX /permissive-)
+else()
+    target_compile_options(TsunamiUiSolverExecution PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_executable(NskTshSolverHost src/tools/SolverHostMain.cpp)
+target_link_libraries(NskTshSolverHost PRIVATE TsunamiUiSolverExecution Qt6::Core)
+if(MSVC)
+    target_compile_options(NskTshSolverHost PRIVATE /W4 /WX /permissive-)
+    if(TSUNAMI_EMIT_RELEASE_SYMBOLS)
+        target_compile_options(NskTshSolverHost PRIVATE $<$<CONFIG:Release>:/Zi>)
+        target_link_options(NskTshSolverHost PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL>
+            $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+    endif()
+else()
+    target_compile_options(NskTshSolverHost PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+if(WIN32)
+    add_custom_command(TARGET NskTshSolverHost POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:Qt6::Core> $<TARGET_FILE_DIR:NskTshSolverHost> VERBATIM)
+endif()
 
-    # Application
-    src/app/Application.cpp
-    src/app/CrashDumpHandler.cpp
-
+add_library(TsunamiUiWorkspace STATIC
+    src/model/ProjectIoRuntimeBinding.cpp
+    src/ui/ScenarioAuthoringCoordinator.cpp
+    src/ui/EngineeringPanel.cpp
+    src/ui/EngineeringWorkflowController.cpp
+    src/ui/EngineeringUiAdapters.cpp
+    src/model/CanonicalScenarioCapture.cpp
+    src/model/ScenarioRevisionLedger.cpp
+    src/model/CanonicalScenarioExport.cpp
     # Model layer
     src/model/Project.cpp
     src/model/ParameterSet.cpp
@@ -187,6 +337,7 @@ add_executable(TsunamiSimUI
 
     # IO layer
     src/io/AsyncGridLoader.cpp
+    src/io/AsyncPackageLoader.cpp
     src/io/AsyncResultLoader.cpp
     src/io/BinaryCache.cpp
 
@@ -195,6 +346,7 @@ add_executable(TsunamiSimUI
 
     # UI layer
     src/ui/MainWindow.cpp
+    src/ui/BuildingEditor.cpp
     src/ui/ParameterEditorWidget.cpp
     src/ui/GridViewerWidget.cpp
     src/ui/GridScene.cpp
@@ -203,7 +355,41 @@ add_executable(TsunamiSimUI
     src/ui/ProfileTool.cpp
     src/ui/AnimationPlayer.cpp
     src/ui/SimulationRunnerWidget.cpp
+    src/ui/RunProfileEditor.cpp
+    src/ui/GaugePanel.cpp
+    src/ui/AsyncScenarioSave.cpp
+    src/ui/ScenarioEditor.cpp
+    src/ui/DomainBuilderWidget.cpp
+    src/ui/DomainHierarchyEditor.cpp
+    src/ui/AnalysisExport.cpp
+    src/ui/AnalysisPanel.cpp
+    src/ui/NativeAnalysisPanel.cpp
+    src/ui/BuildingLoadPanel.cpp
+    src/ui/BuildingResultMap.cpp
+    src/ui/ProjectStorageDialog.cpp
+    src/ui/WorkspaceMapTools.cpp
+    src/ui/BuildingMapTools.cpp
+    src/ui/BuildingMapController.cpp
+    src/ui/DataSourceInspector.cpp
+    src/ui/PreparedDomainInspector.cpp
+    src/ui/DomainMapTools.cpp
+    src/ui/DomainMapController.cpp
 )
+target_include_directories(TsunamiUiWorkspace PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(TsunamiUiWorkspace PUBLIC TsunamiUiRunContract TsunamiUiSolverExecution
+    NskTSH::tsunami-io Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Svg)
+add_dependencies(TsunamiUiWorkspace NskTshSolverHost)
+if(MSVC)
+    target_compile_options(TsunamiUiWorkspace PRIVATE /W4 /WX /permissive-)
+    if(TSUNAMI_EMIT_RELEASE_SYMBOLS)
+        target_compile_options(TsunamiUiWorkspace PRIVATE $<$<CONFIG:Release>:/Zi>)
+    endif()
+else()
+    target_compile_options(TsunamiUiWorkspace PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_executable(TsunamiSimUI src/main.cpp src/app/Application.cpp src/app/CrashDumpHandler.cpp)
+add_dependencies(TsunamiSimUI NskTshSolverHost)
+target_link_libraries(TsunamiSimUI TsunamiUiWorkspace)
 
 target_include_directories(TsunamiSimUI PRIVATE
     ${CMAKE_SOURCE_DIR}/src
@@ -266,7 +452,9 @@ if(WIN32 AND TSUNAMI_DEPLOY_BUILD_RUNTIME)
     endif()
     find_program(TSUNAMI_POWERSHELL_EXECUTABLE powershell.exe REQUIRED)
     add_custom_command(TARGET TsunamiSimUI POST_BUILD
-        COMMAND "${TSUNAMI_POWERSHELL_EXECUTABLE}"
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "PSModulePath=${_windows_powershell_modules}"
+            "${TSUNAMI_POWERSHELL_EXECUTABLE}"
             -NoProfile
             -ExecutionPolicy Bypass
             -File "${CMAKE_SOURCE_DIR}/scripts/Verify-AppLocalRuntime.ps1"
@@ -290,7 +478,26 @@ if(NOT _toolchain_bundle_count EQUAL 0 AND NOT _toolchain_bundle_count EQUAL 3)
     message(FATAL_ERROR
         "Bundle either all three production toolchain executables or none")
 endif()
-if(_toolchain_bundle_count EQUAL 3)
+# "viewer" is the standalone preparation/application host with optional DLL
+# providers. It does not require an installed numerical solver or CLI toolchain.
+set(TSUNAMI_TOOLCHAIN_LAYOUT "viewer")
+set(_toolchain_bundle_enabled OFF)
+if(NOT TSUNAMI_CPU_EXECUTABLE STREQUAL "")
+    if(NOT _toolchain_bundle_count EQUAL 0)
+        message(FATAL_ERROR "Choose consolidated tsunami-cpu or the legacy three-tool bundle, not both")
+    endif()
+    get_filename_component(_cpu_name "${TSUNAMI_CPU_EXECUTABLE}" NAME)
+    if(WIN32 AND NOT _cpu_name STREQUAL "tsunami-cpu.exe")
+        message(FATAL_ERROR "The consolidated Windows executable must be named tsunami-cpu.exe")
+    endif()
+    set(_toolchain_bundle_values "${TSUNAMI_CPU_EXECUTABLE}")
+    set(TSUNAMI_TOOLCHAIN_LAYOUT "consolidated-cpu")
+    set(_toolchain_bundle_enabled ON)
+elseif(_toolchain_bundle_count EQUAL 3)
+    set(TSUNAMI_TOOLCHAIN_LAYOUT "legacy-three-tool")
+    set(_toolchain_bundle_enabled ON)
+endif()
+if(_toolchain_bundle_enabled)
     set(_bundled_symbol_files)
     foreach(_tool IN LISTS _toolchain_bundle_values)
         if(NOT EXISTS "${_tool}")
@@ -308,10 +515,41 @@ if(_toolchain_bundle_count EQUAL 3)
     endforeach()
 endif()
 
-install(TARGETS TsunamiSimUI tsunami-ui-package-inspect
+install(TARGETS TsunamiSimUI tsunami-ui-package-inspect NskTshSolverHost
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 install(FILES LICENSE NOTICE DESTINATION licenses)
+install(FILES solver-sdk/include/nsktsh_solver_api.h solver-sdk/include/nsktsh_solver_api_v2.h solver-sdk/include/nsktsh_solver_api_v3.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nsktsh-solver)
+# Install only the public SDK sources, never a local example build directory or
+# a conformance DLL which could be mistaken for an admitted numerical provider.
+set(_solver_sdk_destination ${CMAKE_INSTALL_DATADIR}/TsunamiSimUI/solver-sdk)
+install(FILES solver-sdk/README.md LICENSE DESTINATION ${_solver_sdk_destination})
+install(FILES solver-sdk/include/nsktsh_solver_api.h solver-sdk/include/nsktsh_solver_api_v2.h solver-sdk/include/nsktsh_solver_api_v3.h DESTINATION ${_solver_sdk_destination}/include)
+install(FILES solver-sdk/examples/CMakeLists.txt solver-sdk/examples/sdk_example_solver.c solver-sdk/examples/sdk_example_solver_v2.c solver-sdk/examples/sdk_example_solver_v3.c
+    DESTINATION ${_solver_sdk_destination}/examples)
+configure_file(README.md "${CMAKE_CURRENT_BINARY_DIR}/install-docs/README.md" COPYONLY)
+file(READ "${CMAKE_CURRENT_BINARY_DIR}/install-docs/README.md" _installed_readme)
+string(REPLACE "solver-sdk/" "${_solver_sdk_destination}/" _installed_readme "${_installed_readme}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/install-docs/README.md" "${_installed_readme}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install-docs/README.md" DESTINATION .)
+# Keep the linked documentation together. Engineering source anchors refer to
+# a source checkout; local guide/roadmap links and the public SDK work directly
+# in the installed distribution as well.
+foreach(_ui_document IN ITEMS RELEASE_ACCEPTANCE UPDATE_POLICY PROJECT_STORAGE
+    HDF5_STORAGE PRODUCTION_READINESS BUILDING_WORKFLOW SOLVER_PLUGIN_ARCHITECTURE
+    UI_ROADMAP UI_CODE_MAP UI_BUILDINGS_RF QT_DEVELOPMENT_PLAN_2026-09-22
+    DYNAMIC_MESH_LTS_DG)
+    configure_file("docs/${_ui_document}.md"
+        "${CMAKE_CURRENT_BINARY_DIR}/install-docs/${_ui_document}.md" COPYONLY)
+    file(READ "${CMAKE_CURRENT_BINARY_DIR}/install-docs/${_ui_document}.md" _installed_ui_document)
+    string(REPLACE "../solver-sdk/" "../${_solver_sdk_destination}/"
+        _installed_ui_document "${_installed_ui_document}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/install-docs/${_ui_document}.md" "${_installed_ui_document}")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install-docs/${_ui_document}.md" DESTINATION docs)
+endforeach()
+configure_file(cmake/InstallReleaseNotices.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/InstallReleaseNotices.cmake @ONLY)
 install(PROGRAMS
     scripts/Verify-AppLocalRuntime.ps1
     scripts/Verify-PortableRelease.ps1
@@ -321,6 +559,7 @@ if(MSVC AND TSUNAMI_EMIT_RELEASE_SYMBOLS)
     install(FILES
         $<TARGET_PDB_FILE:TsunamiSimUI>
         $<TARGET_PDB_FILE:tsunami-ui-package-inspect>
+        $<TARGET_PDB_FILE:NskTshSolverHost>
         DESTINATION symbols)
 endif()
 if(_toolchain_bundle_count EQUAL 3)
@@ -330,9 +569,13 @@ if(_toolchain_bundle_count EQUAL 3)
         DESTINATION ${CMAKE_INSTALL_BINDIR}/tools)
     install(FILES "${TSUNAMI_BACKEND_EXECUTABLE}"
         DESTINATION ${CMAKE_INSTALL_BINDIR}/simulator)
-    if(_bundled_symbol_files)
-        install(FILES ${_bundled_symbol_files} DESTINATION symbols)
-    endif()
+endif()
+if(NOT TSUNAMI_CPU_EXECUTABLE STREQUAL "")
+    install(FILES "${TSUNAMI_CPU_EXECUTABLE}"
+        DESTINATION ${CMAKE_INSTALL_BINDIR}/simulator)
+endif()
+if(_bundled_symbol_files)
+    install(FILES ${_bundled_symbol_files} DESTINATION symbols)
 endif()
 
 qt_generate_deploy_app_script(
@@ -340,6 +583,7 @@ qt_generate_deploy_app_script(
     OUTPUT_SCRIPT tsunami_ui_deploy_script
     NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${tsunami_ui_deploy_script})
+install(SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/InstallReleaseNotices.cmake)
 
 execute_process(
     COMMAND git rev-parse HEAD
@@ -385,11 +629,14 @@ install(SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/GenerateReleaseMetadata.cmake)
 set(CPACK_PACKAGE_NAME "NskTSH-TsunamiSimUI")
 set(CPACK_PACKAGE_VENDOR "NskTSH")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
-    "Versioned NskTSH tsunami simulation launcher and result viewer")
+    "NskTSH data preparation, optional solver-library host and result visualization")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_FILE_NAME
     "${CPACK_PACKAGE_NAME}-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 set(CPACK_GENERATOR "ZIP")
+# Ship one application payload. Empty components registered by dependencies
+# otherwise generate duplicate INSTALL_ROOT components in the WiX backend.
+set(CPACK_MONOLITHIC_INSTALL ON)
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 configure_file(
     "${CMAKE_SOURCE_DIR}/LICENSE"
@@ -416,6 +663,68 @@ set(CPACK_PROJECT_CONFIG_FILE
 include(CPack)
 
 if(BUILD_TESTING)
+    add_test(NAME ReleaseVersionTests
+        COMMAND "${CMAKE_COMMAND}"
+            "-DVERSION_MODULE:FILEPATH=${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReleaseVersion.cmake"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ReleaseVersionTests.cmake")
+    set_tests_properties(ReleaseVersionTests PROPERTIES
+        LABELS "package;release;version" TIMEOUT 60)
+
+    # Real independent C modules prove the public ABI without Qt/HDF5 linkage.
+    # The SDK example is a contract fixture, never installed as a physical solver.
+    add_library(SolverSdkExample SHARED solver-sdk/examples/sdk_example_solver.c)
+    add_library(SolverSdkExampleV2 SHARED solver-sdk/examples/sdk_example_solver_v2.c)
+    add_library(SolverSdkExampleV3 SHARED solver-sdk/examples/sdk_example_solver_v3.c)
+    add_library(SolverSdkV2Only SHARED solver-sdk/examples/sdk_example_solver_v2.c)
+    target_compile_definitions(SolverSdkV2Only PRIVATE NSKTSH_SOLVER_V2_ONLY)
+    add_library(SolverAbiMismatch SHARED tests/solver-plugins/abi_mismatch.c)
+    add_library(SolverMissingExport SHARED tests/solver-plugins/missing_export.c)
+    add_library(SolverMalformed SHARED tests/solver-plugins/malformed_descriptor.c)
+    add_library(SolverMalformedV3 SHARED tests/solver-plugins/malformed_v3.c)
+    add_library(SolverInvalidFrame SHARED tests/solver-plugins/invalid_frame.c)
+    add_library(SolverWrongThread SHARED tests/solver-plugins/wrong_thread.cpp)
+    add_library(SolverCrashQuery SHARED tests/solver-plugins/crash_query.c)
+    add_library(SolverHangQuery SHARED tests/solver-plugins/hang_query.c)
+    add_library(SolverCrashSolve SHARED tests/solver-plugins/crash_solve.c)
+    add_library(SolverHangSolve SHARED tests/solver-plugins/hang_solve.c)
+    find_package(Threads REQUIRED)
+    target_link_libraries(SolverWrongThread PRIVATE Threads::Threads)
+    foreach(_solver_fixture IN ITEMS SolverSdkExample SolverSdkExampleV2 SolverSdkExampleV3 SolverSdkV2Only SolverAbiMismatch SolverMissingExport SolverMalformed SolverMalformedV3 SolverInvalidFrame SolverWrongThread SolverCrashQuery SolverHangQuery SolverCrashSolve SolverHangSolve)
+        target_include_directories(${_solver_fixture} PRIVATE ${CMAKE_SOURCE_DIR}/solver-sdk/include)
+        set_target_properties(${_solver_fixture} PROPERTIES
+            AUTOMOC OFF AUTOUIC OFF AUTORCC OFF C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        if(MSVC)
+            target_compile_options(${_solver_fixture} PRIVATE /W4 /WX)
+        else()
+            target_compile_options(${_solver_fixture} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            target_link_libraries(${_solver_fixture} PRIVATE m)
+        endif()
+    endforeach()
+    function(configure_solver_fixture_paths _target)
+        target_compile_definitions(${_target} PRIVATE
+            NSKTSH_TEST_SOLVER_VALID="$<TARGET_FILE:SolverSdkExample>"
+            NSKTSH_TEST_SOLVER_V2="$<TARGET_FILE:SolverSdkExampleV2>"
+            NSKTSH_TEST_SOLVER_V3="$<TARGET_FILE:SolverSdkExampleV3>"
+            NSKTSH_TEST_SOLVER_V2_ONLY="$<TARGET_FILE:SolverSdkV2Only>"
+            NSKTSH_TEST_SOLVER_ABI_MISMATCH="$<TARGET_FILE:SolverAbiMismatch>"
+            NSKTSH_TEST_SOLVER_MISSING_EXPORT="$<TARGET_FILE:SolverMissingExport>"
+            NSKTSH_TEST_SOLVER_MALFORMED="$<TARGET_FILE:SolverMalformed>"
+            NSKTSH_TEST_SOLVER_MALFORMED_V3="$<TARGET_FILE:SolverMalformedV3>"
+            NSKTSH_TEST_SOLVER_INVALID_FRAME="$<TARGET_FILE:SolverInvalidFrame>"
+            NSKTSH_TEST_SOLVER_WRONG_THREAD="$<TARGET_FILE:SolverWrongThread>")
+        target_compile_definitions(${_target} PRIVATE
+            NSKTSH_TEST_SOLVER_HOST="$<TARGET_FILE:NskTshSolverHost>"
+            NSKTSH_TEST_SOLVER_CRASH_QUERY="$<TARGET_FILE:SolverCrashQuery>"
+            NSKTSH_TEST_SOLVER_HANG_QUERY="$<TARGET_FILE:SolverHangQuery>"
+            NSKTSH_TEST_SOLVER_CRASH_SOLVE="$<TARGET_FILE:SolverCrashSolve>"
+            NSKTSH_TEST_SOLVER_HANG_SOLVE="$<TARGET_FILE:SolverHangSolve>")
+        add_dependencies(${_target} NskTshSolverHost SolverSdkExample SolverSdkExampleV2 SolverSdkExampleV3 SolverSdkV2Only SolverAbiMismatch SolverMissingExport SolverMalformed SolverMalformedV3 SolverInvalidFrame SolverWrongThread SolverCrashQuery SolverHangQuery SolverCrashSolve SolverHangSolve)
+        if(TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE)
+            target_compile_definitions(${_target} PRIVATE
+                NSKTSH_TEST_STRUCTURES_SOLVER="$<TARGET_FILE:NskTshCoastalStructuresReference>")
+            add_dependencies(${_target} NskTshCoastalStructuresReference)
+        endif()
+    endfunction()
     add_executable(TsunamiUiContractTests
         tests/RunContractTests.cpp
     )
@@ -443,32 +752,494 @@ if(BUILD_TESTING)
         target_compile_options(TsunamiUiContractTests PRIVATE
             -Wall -Wextra -Wpedantic -Werror)
     endif()
-    add_test(NAME TsunamiUiContractTests COMMAND TsunamiUiContractTests)
+    function(add_ui_qt_test _target)
+        add_test(NAME ${_target} COMMAND "${CMAKE_COMMAND}"
+            "-DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>"
+            "-DREPORT_PATH=${CMAKE_BINARY_DIR}/test-reports/${_target}.txt"
+            ${ARGN} -P "${CMAKE_SOURCE_DIR}/tests/RunQtTest.cmake")
+    endfunction()
+    add_ui_qt_test(TsunamiUiContractTests)
 
-    add_executable(TsunamiUiWorkspaceRendererTests
-        tests/WorkspaceRendererTests.cpp
+    foreach(_solver_model IN ITEMS SolverLibrary PreparedSolverInput SolverRunJob PreparedSolverPorts SolverResultPackageV2 SolverRunJobV2 SolverProcessIsolation SolverModelPreflight)
+        set(_solver_test_target "TsunamiUi${_solver_model}Tests")
+        add_executable(${_solver_test_target} tests/${_solver_model}Tests.cpp)
+        if(_solver_model STREQUAL "SolverLibrary")
+            target_link_libraries(${_solver_test_target} PRIVATE TsunamiUiRunContract Qt6::Test)
+        else()
+            target_link_libraries(${_solver_test_target} PRIVATE TsunamiUiWorkspace Qt6::Test)
+        endif()
+        configure_solver_fixture_paths(${_solver_test_target})
+        if(MSVC)
+            target_compile_options(${_solver_test_target} PRIVATE /W4 /WX /permissive-)
+        else()
+            target_compile_options(${_solver_test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET ${_solver_test_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:${_solver_test_target}> VERBATIM)
+        endif()
+        add_ui_qt_test(${_solver_test_target})
+        set_tests_properties(${_solver_test_target} PROPERTIES TIMEOUT 90 LABELS "solver;plugin;api")
+        if(_solver_model STREQUAL "SolverRunJobV2")
+            # The V2 protocol matrix starts a separate owned job for every
+            # negative-control row; each operation retains its 20 s assertion.
+            set_tests_properties(${_solver_test_target} PROPERTIES TIMEOUT 180)
+        endif()
+    endforeach()
+
+    foreach(_structures_model IN ITEMS PreparedBuildingGeometry SolverBuildingLoadOutput)
+        set(_structures_test "TsunamiUi${_structures_model}Tests")
+        add_executable(${_structures_test} tests/Test${_structures_model}.cpp)
+        target_link_libraries(${_structures_test} PRIVATE TsunamiUiRunContract Qt6::Test)
+        if(_structures_model STREQUAL "SolverBuildingLoadOutput")
+            target_link_libraries(${_structures_test} PRIVATE TsunamiUiWorkspace)
+        endif()
+        if(MSVC)
+            target_compile_options(${_structures_test} PRIVATE /W4 /WX /permissive-)
+        else()
+            target_compile_options(${_structures_test} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET ${_structures_test} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:${_structures_test}> VERBATIM)
+        endif()
+        add_ui_qt_test(${_structures_test})
+        set_tests_properties(${_structures_test} PROPERTIES TIMEOUT 90 LABELS "solver;structures;api")
+    endforeach()
+
+    add_executable(TsunamiUiProjectPersistenceTests
+        tests/ProjectPersistenceTests.cpp
         src/model/Project.cpp
         src/model/GridDataset.cpp
         src/model/ParameterSet.cpp
-        src/model/RunSession.cpp
-        src/io/AsyncGridLoader.cpp
-        src/io/AsyncResultLoader.cpp
-        src/io/BinaryCache.cpp
-        src/geo/TileProvider.cpp
-        src/ui/MainWindow.cpp
-        src/ui/ParameterEditorWidget.cpp
-        src/ui/GridViewerWidget.cpp
-        src/ui/GridScene.cpp
-        src/ui/GradientEditor.cpp
-        src/ui/CoastHistogramTool.cpp
-        src/ui/ProfileTool.cpp
-        src/ui/AnimationPlayer.cpp
-        src/ui/SimulationRunnerWidget.cpp
+        src/io/AsyncPackageLoader.cpp
     )
-    target_include_directories(TsunamiUiWorkspaceRendererTests PRIVATE
+    target_include_directories(TsunamiUiProjectPersistenceTests PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(TsunamiUiProjectPersistenceTests PRIVATE
+        TsunamiUiRunContract NskTSH::tsunami-io Qt6::Test)
+    if(MSVC)
+        target_compile_options(TsunamiUiProjectPersistenceTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiProjectPersistenceTests PRIVATE
+            -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiProjectPersistenceTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiProjectPersistenceTests>
+            VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiProjectPersistenceTests)
+    set_tests_properties(TsunamiUiProjectPersistenceTests PROPERTIES TIMEOUT 60)
+
+    foreach(_model IN ITEMS RasterSource ModelDraft ParameterSet GridDataset ResultDataset RunProfile Gauge ScenarioDocument PreparedDomain PreparedMeshValidation AsyncPackageLoader WorkspaceEditing ProjectArchive ProjectStorage ProjectMountLease ProjectAssetPromotion Hdf5ProjectArchive Hdf5Raster Hdf5BoundedRead Hdf5Guard LocalDomainPreparation SolverInputSnapshot SolverRunStore NativeResultIndex NativeResultAnalysis SolverGridProvenance SolverGaugeOutput SolverNativeOutput ApplicationRetirement QtThreadRetirement CanonicalEnvelopeBudget PreparedCanonicalObject)
+        set(_test_target "TsunamiUi${_model}Tests")
+        add_executable(${_test_target} tests/${_model}Tests.cpp)
+        if(_model STREQUAL "ParameterSet" OR _model STREQUAL "GridDataset")
+            target_sources(${_test_target} PRIVATE src/model/${_model}.cpp)
+        endif()
+        if(_model STREQUAL "GridDataset")
+            target_sources(${_test_target} PRIVATE src/io/AsyncGridLoader.cpp)
+        endif()
+        if(_model STREQUAL "AsyncPackageLoader" OR _model STREQUAL "WorkspaceEditing")
+            target_sources(${_test_target} PRIVATE src/io/AsyncPackageLoader.cpp
+                src/model/Project.cpp src/model/ProjectIoRuntimeBinding.cpp src/model/ParameterSet.cpp src/model/GridDataset.cpp)
+        endif()
+        target_include_directories(${_test_target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_link_libraries(${_test_target} PRIVATE
+            TsunamiUiRunContract NskTSH::tsunami-io Qt6::Test)
+        if(_model STREQUAL "ProjectArchive")
+            target_link_libraries(${_test_target} PRIVATE NskTshProjectZip)
+        endif()
+        if(_model MATCHES "^Hdf5")
+            target_link_libraries(${_test_target} PRIVATE NskTshHdf5)
+        endif()
+        if(MSVC)
+            target_compile_options(${_test_target} PRIVATE /W4 /WX /permissive-)
+        else()
+            target_compile_options(${_test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET ${_test_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:${_test_target}>
+                VERBATIM)
+        endif()
+        add_ui_qt_test(${_test_target})
+        set_tests_properties(${_test_target} PROPERTIES TIMEOUT 60)
+        if(_model STREQUAL "ProjectAssetPromotion")
+            # Exercise the actual 20000-entry boundary on the filesystem,
+            # including ownership checks and cleanup of the complete fixture.
+            set_tests_properties(${_test_target} PROPERTIES TIMEOUT 300 LABELS "storage;limits")
+        endif()
+    endforeach()
+
+    # Inside BUILD_TESTING after add_ui_qt_test exists; no physical provider fixture needed.
+    add_executable(TsunamiUiWorkspaceSourceBindingTests tests/WorkspaceSourceBindingTests.cpp)
+    target_link_libraries(TsunamiUiWorkspaceSourceBindingTests PRIVATE TsunamiUiRunContract Qt6::Test)
+    target_include_directories(TsunamiUiWorkspaceSourceBindingTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiWorkspaceSourceBindingTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiWorkspaceSourceBindingTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiWorkspaceSourceBindingTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiWorkspaceSourceBindingTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiWorkspaceSourceBindingTests)
+    set_tests_properties(TsunamiUiWorkspaceSourceBindingTests PROPERTIES TIMEOUT 60 LABELS "pure;schema;source")
+
+    add_executable(TsunamiUiWorkspaceScenarioDraftTests tests/WorkspaceScenarioDraftTests.cpp)
+    target_link_libraries(TsunamiUiWorkspaceScenarioDraftTests PRIVATE TsunamiUiRunContract Qt6::Test)
+    target_include_directories(TsunamiUiWorkspaceScenarioDraftTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiWorkspaceScenarioDraftTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiWorkspaceScenarioDraftTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiWorkspaceScenarioDraftTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiWorkspaceScenarioDraftTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiWorkspaceScenarioDraftTests)
+    set_tests_properties(TsunamiUiWorkspaceScenarioDraftTests PROPERTIES TIMEOUT 60 LABELS "pure;schema;scenario")
+
+    add_executable(TsunamiUiScenarioShapeContractTests tests/ScenarioShapeContractTests.cpp)
+    target_link_libraries(TsunamiUiScenarioShapeContractTests PRIVATE TsunamiUiRunContract Qt6::Test)
+    target_include_directories(TsunamiUiScenarioShapeContractTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiScenarioShapeContractTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiScenarioShapeContractTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiScenarioShapeContractTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiScenarioShapeContractTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiScenarioShapeContractTests)
+    set_tests_properties(TsunamiUiScenarioShapeContractTests PROPERTIES TIMEOUT 60 LABELS "scenario;shape;io")
+
+    add_executable(TsunamiUiScenarioDraftMergeTests tests/ScenarioDraftMergeTests.cpp)
+    target_link_libraries(TsunamiUiScenarioDraftMergeTests PRIVATE TsunamiUiRunContract Qt6::Test)
+    target_include_directories(TsunamiUiScenarioDraftMergeTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiScenarioDraftMergeTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiScenarioDraftMergeTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiScenarioDraftMergeTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiScenarioDraftMergeTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiScenarioDraftMergeTests)
+    set_tests_properties(TsunamiUiScenarioDraftMergeTests PROPERTIES TIMEOUT 60 LABELS "scenario;merge")
+
+    add_executable(TsunamiUiProjectScenarioTransactionTests tests/ProjectScenarioTransactionTests.cpp)
+    target_link_libraries(TsunamiUiProjectScenarioTransactionTests PRIVATE TsunamiUiWorkspace Qt6::Test)
+    target_include_directories(TsunamiUiProjectScenarioTransactionTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiProjectScenarioTransactionTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiProjectScenarioTransactionTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiProjectScenarioTransactionTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test> $<TARGET_FILE:Qt6::Gui> $<TARGET_FILE:Qt6::Widgets> $<TARGET_FILE:Qt6::Svg> $<TARGET_FILE:Qt6::Concurrent>
+                $<TARGET_FILE_DIR:TsunamiUiProjectScenarioTransactionTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiProjectScenarioTransactionTests)
+    set_tests_properties(TsunamiUiProjectScenarioTransactionTests PROPERTIES TIMEOUT 90 LABELS "scenario;project;retention")
+
+    add_executable(TsunamiUiSharedScenarioStorageTests tests/SharedScenarioStorageTests.cpp)
+    target_link_libraries(TsunamiUiSharedScenarioStorageTests PRIVATE TsunamiUiRunContract NskTshProjectZip NskTshHdf5 Qt6::Test)
+    target_include_directories(TsunamiUiSharedScenarioStorageTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiSharedScenarioStorageTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiSharedScenarioStorageTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiSharedScenarioStorageTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiSharedScenarioStorageTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiSharedScenarioStorageTests)
+    set_tests_properties(TsunamiUiSharedScenarioStorageTests PROPERTIES TIMEOUT 180 LABELS "scenario;storage;archive")
+
+    add_executable(TsunamiUiSharedScenarioStorageProjectWorkflowTests tests/SharedScenarioStorageProjectWorkflowTests.cpp)
+    target_link_libraries(TsunamiUiSharedScenarioStorageProjectWorkflowTests PRIVATE TsunamiUiWorkspace Qt6::Concurrent Qt6::Test)
+    target_include_directories(TsunamiUiSharedScenarioStorageProjectWorkflowTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiSharedScenarioStorageProjectWorkflowTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiSharedScenarioStorageProjectWorkflowTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiSharedScenarioStorageProjectWorkflowTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test> $<TARGET_FILE:Qt6::Gui> $<TARGET_FILE:Qt6::Widgets> $<TARGET_FILE:Qt6::Svg> $<TARGET_FILE:Qt6::Concurrent>
+                $<TARGET_FILE_DIR:TsunamiUiSharedScenarioStorageProjectWorkflowTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiSharedScenarioStorageProjectWorkflowTests)
+    set_tests_properties(TsunamiUiSharedScenarioStorageProjectWorkflowTests PROPERTIES TIMEOUT 90 LABELS "scenario;storage;project;workflow")
+
+    add_executable(TsunamiUiEngineeringAuthoringTests tests/EngineeringAuthoringTests.cpp)
+    target_link_libraries(TsunamiUiEngineeringAuthoringTests PRIVATE TsunamiUiSolverExecution Qt6::Test)
+    target_include_directories(TsunamiUiEngineeringAuthoringTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiEngineeringAuthoringTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiEngineeringAuthoringTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiEngineeringAuthoringTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiEngineeringAuthoringTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiEngineeringAuthoringTests)
+    set_tests_properties(TsunamiUiEngineeringAuthoringTests PROPERTIES TIMEOUT 90 LABELS "engineering;authoring;contract")
+
+    add_executable(TsunamiUiEngineeringInterchangeTests tests/EngineeringInterchangeTests.cpp)
+    target_link_libraries(TsunamiUiEngineeringInterchangeTests PRIVATE TsunamiUiRunContract Qt6::Test)
+    target_include_directories(TsunamiUiEngineeringInterchangeTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiEngineeringInterchangeTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiEngineeringInterchangeTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiEngineeringInterchangeTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiEngineeringInterchangeTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiEngineeringInterchangeTests)
+    set_tests_properties(TsunamiUiEngineeringInterchangeTests PROPERTIES TIMEOUT 90 LABELS "engineering;interchange;nativeio")
+
+    add_executable(TsunamiUiRasterSourceSessionTests tests/RasterSourceSessionTests.cpp)
+    target_link_libraries(TsunamiUiRasterSourceSessionTests PRIVATE TsunamiUiRunContract NskTshHdf5 Qt6::Test)
+    target_include_directories(TsunamiUiRasterSourceSessionTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiRasterSourceSessionTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiRasterSourceSessionTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiRasterSourceSessionTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiRasterSourceSessionTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiRasterSourceSessionTests)
+    set_tests_properties(TsunamiUiRasterSourceSessionTests PROPERTIES TIMEOUT 120 LABELS "raster;session;retention")
+
+    add_executable(TsunamiUiEngineeringProjectIntegrationTests tests/EngineeringProjectIntegrationTests.cpp)
+    target_link_libraries(TsunamiUiEngineeringProjectIntegrationTests PRIVATE TsunamiUiWorkspace Qt6::Concurrent NskTshHdf5 NskTshProjectZip Qt6::Test)
+    target_include_directories(TsunamiUiEngineeringProjectIntegrationTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(TsunamiUiEngineeringProjectIntegrationTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiEngineeringProjectIntegrationTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiEngineeringProjectIntegrationTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test> $<TARGET_FILE:Qt6::Gui> $<TARGET_FILE:Qt6::Widgets> $<TARGET_FILE:Qt6::Svg> $<TARGET_FILE:Qt6::Concurrent>
+                $<TARGET_FILE_DIR:TsunamiUiEngineeringProjectIntegrationTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiEngineeringProjectIntegrationTests)
+    set_tests_properties(TsunamiUiEngineeringProjectIntegrationTests PROPERTIES TIMEOUT 180 LABELS "engineering;project;storage;integration")
+
+
+    # 17A native retirement child is a test executable, never a separate CTest.
+    if(WIN32)
+        add_executable(TsunamiUiRasterRetirementChild tests/RasterRetirementChild.cpp
+            tests/RasterSourceSession.close-test.cpp)
+        target_include_directories(TsunamiUiRasterRetirementChild PRIVATE
+            ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/model ${CMAKE_SOURCE_DIR}/tests)
+        target_compile_definitions(TsunamiUiRasterRetirementChild PRIVATE TSUNAMI_UI_RASTER_CLOSE_TEST_HOOKS)
+        target_link_libraries(TsunamiUiRasterRetirementChild PRIVATE TsunamiUiWorkspace NskTshHdf5)
+        if(MSVC)
+            target_compile_options(TsunamiUiRasterRetirementChild PRIVATE /W4 /WX /permissive-)
+            target_link_options(TsunamiUiRasterRetirementChild PRIVATE
+                "/MAP:${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/TsunamiUiRasterRetirementChild.map")
+        endif()
+        add_custom_command(TARGET TsunamiUiRasterRetirementChild POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core>
+                $<TARGET_FILE:Qt6::Gui> $<TARGET_FILE:Qt6::Widgets> $<TARGET_FILE:Qt6::Network>
+                $<TARGET_FILE:Qt6::Concurrent> $<TARGET_FILE:Qt6::Svg>
+                $<TARGET_FILE_DIR:TsunamiUiRasterRetirementChild>
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TsunamiUiRasterRetirementChild>/platforms"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::QOffscreenIntegrationPlugin>
+                "$<TARGET_FILE_DIR:TsunamiUiRasterRetirementChild>/platforms" VERBATIM)
+        add_executable(TsunamiUiRasterApplicationCloseTests tests/RasterApplicationCloseTests.cpp)
+        target_include_directories(TsunamiUiRasterApplicationCloseTests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(TsunamiUiRasterApplicationCloseTests PRIVATE TsunamiUiRunContract Qt6::Test)
+        target_compile_definitions(TsunamiUiRasterApplicationCloseTests PRIVATE
+            NSKTSH_TEST_RASTER_CLOSE_CHILD="$<TARGET_FILE:TsunamiUiRasterRetirementChild>")
+        add_dependencies(TsunamiUiRasterApplicationCloseTests TsunamiUiRasterRetirementChild)
+        if(MSVC)
+            target_compile_options(TsunamiUiRasterApplicationCloseTests PRIVATE /W4 /WX /permissive-)
+        endif()
+        add_custom_command(TARGET TsunamiUiRasterApplicationCloseTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core>
+                $<TARGET_FILE:Qt6::Test> $<TARGET_FILE_DIR:TsunamiUiRasterApplicationCloseTests> VERBATIM)
+        add_ui_qt_test(TsunamiUiRasterApplicationCloseTests)
+        set_tests_properties(TsunamiUiRasterApplicationCloseTests PROPERTIES TIMEOUT 40
+            LABELS "native;retirement;hdf5;integration" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+
+    add_executable(TsunamiUiLargeResultMemoryProbe tests/LargeResultMemoryProbe.cpp)
+    target_link_libraries(TsunamiUiLargeResultMemoryProbe PRIVATE TsunamiUiRunContract)
+    if(WIN32)
+        target_link_libraries(TsunamiUiLargeResultMemoryProbe PRIVATE Psapi)
+        add_custom_command(TARGET TsunamiUiLargeResultMemoryProbe POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core>
+                $<TARGET_FILE_DIR:TsunamiUiLargeResultMemoryProbe> VERBATIM)
+    endif()
+    if(MSVC)
+        target_compile_options(TsunamiUiLargeResultMemoryProbe PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiLargeResultMemoryProbe PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+
+    # Resource probes are explicitly invoked on isolated fixtures. The disk
+    # probe requires a dedicated Windows volume, and the large profile is not
+    # part of the default regression run.
+    if(WIN32)
+        foreach(_probe IN ITEMS ProjectStorageResource ProjectStorageDiskFailure)
+            set(_probe_target "TsunamiUi${_probe}Probe")
+            add_executable(${_probe_target} tests/${_probe}Probe.cpp)
+            target_link_libraries(${_probe_target} PRIVATE TsunamiUiRunContract)
+            if(_probe STREQUAL "ProjectStorageResource")
+                target_link_libraries(${_probe_target} PRIVATE Psapi Advapi32)
+            endif()
+            if(MSVC)
+                target_compile_options(${_probe_target} PRIVATE /W4 /WX /permissive-)
+            else()
+                target_compile_options(${_probe_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            endif()
+            add_custom_command(TARGET ${_probe_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core>
+                    $<TARGET_FILE_DIR:${_probe_target}> VERBATIM)
+        endforeach()
+        add_test(NAME ProjectStorageDiskSamplerTests
+            COMMAND $<TARGET_FILE:TsunamiUiProjectStorageResourceProbe> --verify-disk-sampler)
+        set_tests_properties(ProjectStorageDiskSamplerTests PROPERTIES
+            TIMEOUT 60 LABELS "storage;resource;security")
+        add_executable(TsunamiUiInstallerLifecycleFixture
+            tests/InstallerLifecycleFixture.cpp src/model/GridDataset.cpp)
+        target_link_libraries(TsunamiUiInstallerLifecycleFixture PRIVATE TsunamiUiRunContract)
+        if(MSVC)
+            target_compile_options(TsunamiUiInstallerLifecycleFixture PRIVATE /W4 /WX /permissive-)
+        endif()
+        add_custom_command(TARGET TsunamiUiInstallerLifecycleFixture POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:Qt6::Core>
+                $<TARGET_FILE_DIR:TsunamiUiInstallerLifecycleFixture> VERBATIM)
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/installer-fixture-tests")
+        add_test(NAME InstallerLifecycleFixtureTests
+            COMMAND ${CMAKE_COMMAND}
+                "-DTOOL_EXECUTABLE=$<TARGET_FILE:TsunamiUiInstallerLifecycleFixture>"
+                "-DINSPECTOR_EXECUTABLE=$<TARGET_FILE:tsunami-ui-package-inspect>"
+                "-DTEST_OUTPUT_DIR=${CMAKE_BINARY_DIR}/installer-fixture-tests"
+                -P "${CMAKE_SOURCE_DIR}/tests/RunInstallerLifecycleFixture.cmake")
+        set_tests_properties(InstallerLifecycleFixtureTests PROPERTIES
+            TIMEOUT 60 LABELS "installer;project;integration")
+    endif()
+
+    if(NOT TSUNAMI_CPU_EXECUTABLE STREQUAL "")
+        add_executable(TsunamiUiProducerConsumerTests tests/ProducerConsumerTests.cpp)
+        target_link_libraries(TsunamiUiProducerConsumerTests PRIVATE TsunamiUiRunContract Qt6::Test)
+        if(MSVC)
+            target_compile_options(TsunamiUiProducerConsumerTests PRIVATE /W4 /WX /permissive-)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET TsunamiUiProducerConsumerTests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:TsunamiUiProducerConsumerTests> VERBATIM)
+        endif()
+        add_ui_qt_test(TsunamiUiProducerConsumerTests
+            "-DTEST_SIMULATOR=${TSUNAMI_CPU_EXECUTABLE}")
+        set_tests_properties(TsunamiUiProducerConsumerTests PROPERTIES TIMEOUT 120 LABELS "integration;producer;consumer")
+        add_executable(TsunamiUiRunupWorkflowTests tests/RunupWorkflowTests.cpp)
+        target_link_libraries(TsunamiUiRunupWorkflowTests PRIVATE TsunamiUiRunContract Qt6::Test)
+        if(MSVC)
+            target_compile_options(TsunamiUiRunupWorkflowTests PRIVATE /W4 /WX /permissive-)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET TsunamiUiRunupWorkflowTests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:TsunamiUiRunupWorkflowTests> VERBATIM)
+        endif()
+        add_ui_qt_test(TsunamiUiRunupWorkflowTests
+            "-DTEST_SIMULATOR=${TSUNAMI_CPU_EXECUTABLE}")
+        set_tests_properties(TsunamiUiRunupWorkflowTests PROPERTIES TIMEOUT 180 LABELS "integration;runup;mesh")
+        add_executable(TsunamiUiHierarchyDgWorkflowTests tests/HierarchyDgWorkflowTests.cpp)
+        target_link_libraries(TsunamiUiHierarchyDgWorkflowTests PRIVATE TsunamiUiRunContract Qt6::Test)
+        if(MSVC)
+            target_compile_options(TsunamiUiHierarchyDgWorkflowTests PRIVATE /W4 /WX /permissive-)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET TsunamiUiHierarchyDgWorkflowTests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:TsunamiUiHierarchyDgWorkflowTests> VERBATIM)
+        endif()
+        add_ui_qt_test(TsunamiUiHierarchyDgWorkflowTests
+            "-DTEST_SIMULATOR=${TSUNAMI_CPU_EXECUTABLE}")
+        set_tests_properties(TsunamiUiHierarchyDgWorkflowTests PROPERTIES
+            TIMEOUT 240 LABELS "integration;hierarchy;mesh;dg")
+        add_executable(TsunamiUiDynamicRunupWorkflowTests tests/DynamicRunupWorkflowTests.cpp)
+        target_link_libraries(TsunamiUiDynamicRunupWorkflowTests PRIVATE TsunamiUiRunContract Qt6::Test)
+        if(MSVC)
+            target_compile_options(TsunamiUiDynamicRunupWorkflowTests PRIVATE /W4 /WX /permissive-)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET TsunamiUiDynamicRunupWorkflowTests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:TsunamiUiDynamicRunupWorkflowTests> VERBATIM)
+        endif()
+        add_ui_qt_test(TsunamiUiDynamicRunupWorkflowTests
+            "-DTEST_SIMULATOR=${TSUNAMI_CPU_EXECUTABLE}")
+        set_tests_properties(TsunamiUiDynamicRunupWorkflowTests PROPERTIES
+            TIMEOUT 300 LABELS "integration;hierarchy;mesh;dg;runup;dynamic")
+    endif()
+
+    set(_structures_workflow_tests)
+    if(TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE)
+        list(APPEND _structures_workflow_tests BuildingWorkflow)
+    endif()
+    foreach(_widget_test IN ITEMS ${_structures_workflow_tests} RasterImportWorkflow RasterSolverInput RasterPipelineWorkflow BuildingEditor BuildingMapTools BuildingMapWorkflow DataSourceInspector DomainInspectionWorkflow DomainMapWorkflow UiProductionWorkflow UiCloseDraftWorkflow DomainDraftWorkflow ModelDraftProjectWorkflow WorkspaceRenderer ResultSelection AnimationPlayback BuildingResultMap RunWorkflow ResultComparison AnalysisPanel NativeAnalysisPanel WorkspaceMapTools VisibleGraphExport WorkspaceWorkflow ScenarioEditor ScenarioSaveWorkflow DomainBuilder DomainHierarchyEditor PreparedResultGeometry VideoExport ProjectStorageWorkflow ProjectMountConsumer Hdf5Workflow SolverPluginWorkflow SolverV2Workflow SolverV3Workflow SolverRunQueue SolverDispatcher SolverDispatcherCapacity LocalDomainBuilderWorkflow SharedScenarioWorkflow GridPublication EngineeringPanel ScenarioRevisionLedger PreparedScenarioCoherence)
+    set(_widget_test_target "TsunamiUi${_widget_test}Tests")
+    if(_widget_test MATCHES "^SolverDispatcher(Capacity)?$")
+        add_executable(${_widget_test_target} tests/SolverDispatcherTests.cpp)
+        if(_widget_test STREQUAL "SolverDispatcherCapacity")
+            target_compile_definitions(${_widget_test_target} PRIVATE NSKTSH_TEST_DISPATCHER_CAPACITY_ONLY)
+        else()
+            target_compile_definitions(${_widget_test_target} PRIVATE NSKTSH_TEST_DISPATCHER_LIFECYCLE_ONLY)
+        endif()
+    else()
+        add_executable(${_widget_test_target} tests/${_widget_test}Tests.cpp)
+    endif()
+    if(_widget_test MATCHES "^Solver(Plugin|V2|V3)Workflow$" OR _widget_test STREQUAL "SolverRunQueue" OR _widget_test MATCHES "^SolverDispatcher(Capacity)?$" OR _widget_test STREQUAL "RasterSolverInput" OR _widget_test STREQUAL "BuildingWorkflow" OR _widget_test STREQUAL "UiProductionWorkflow")
+        configure_solver_fixture_paths(${_widget_test_target})
+    endif()
+    target_include_directories(${_widget_test_target} PRIVATE
         ${CMAKE_SOURCE_DIR}/src
     )
-    target_link_libraries(TsunamiUiWorkspaceRendererTests PRIVATE
+    target_link_libraries(${_widget_test_target} PRIVATE
+        TsunamiUiWorkspace
         TsunamiUiRunContract
         NskTSH::tsunami-io
         Qt6::Widgets
@@ -477,48 +1248,120 @@ if(BUILD_TESTING)
         Qt6::Test
     )
     if(WIN32)
-        target_link_libraries(TsunamiUiWorkspaceRendererTests PRIVATE Dbghelp)
+        target_link_libraries(${_widget_test_target} PRIVATE Dbghelp)
+        if(_widget_test MATCHES "^SolverDispatcher(Capacity)?$")
+            target_link_libraries(${_widget_test_target} PRIVATE Advapi32)
+        endif()
     endif()
     if(WIN32)
-        add_custom_command(TARGET TsunamiUiWorkspaceRendererTests POST_BUILD
+        add_custom_command(TARGET ${_widget_test_target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 $<TARGET_FILE:Qt6::Core>
                 $<TARGET_FILE:Qt6::Gui>
                 $<TARGET_FILE:Qt6::Widgets>
                 $<TARGET_FILE:Qt6::Network>
+                $<TARGET_FILE:Qt6::Svg>
+                $<TARGET_FILE:Qt6::Concurrent>
                 $<TARGET_FILE:Qt6::Test>
-                $<TARGET_FILE_DIR:TsunamiUiWorkspaceRendererTests>
+                $<TARGET_FILE_DIR:${_widget_test_target}>
+            VERBATIM)
+        add_custom_command(TARGET ${_widget_test_target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:${_widget_test_target}>/platforms"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:Qt6::QOffscreenIntegrationPlugin>
+                "$<TARGET_FILE_DIR:${_widget_test_target}>/platforms"
             VERBATIM)
     endif()
     if(MSVC)
-        target_compile_options(TsunamiUiWorkspaceRendererTests PRIVATE
+        target_compile_options(${_widget_test_target} PRIVATE
             /W4 /WX /permissive-)
     else()
-        target_compile_options(TsunamiUiWorkspaceRendererTests PRIVATE
+        target_compile_options(${_widget_test_target} PRIVATE
             -Wall -Wextra -Wpedantic -Werror)
     endif()
-    add_test(NAME TsunamiUiWorkspaceRendererTests
-        COMMAND TsunamiUiWorkspaceRendererTests)
-    if(WIN32)
-        set(_workspace_test_platform windows)
-    else()
-        set(_workspace_test_platform offscreen)
+    add_ui_qt_test(${_widget_test_target})
+    set(_ui_test_environment "QT_QPA_PLATFORM=offscreen")
+    if(WIN32 AND IS_DIRECTORY "$ENV{SystemRoot}/Fonts")
+        # Offscreen has no native Windows font discovery. Use installed OS fonts
+        # so text/layout verification measures real glyphs rather than tofu.
+        file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" _ui_test_font_directory)
+        list(APPEND _ui_test_environment "QT_QPA_FONTDIR=${_ui_test_font_directory}")
     endif()
-    set_tests_properties(TsunamiUiWorkspaceRendererTests PROPERTIES
+    set_tests_properties(${_widget_test_target} PROPERTIES
         LABELS "ui;workspace;renderer"
-        ENVIRONMENT "QT_QPA_PLATFORM=${_workspace_test_platform}"
+        ENVIRONMENT "${_ui_test_environment}"
         TIMEOUT 60)
+    if(_widget_test MATCHES "^Solver(Plugin|V2|V3)Workflow$")
+        # Both suites exercise many independent asynchronous DLL/history cycles.
+        # Keep their per-operation assertions bounded, while allowing the whole
+        # integration suite the same budget on a loaded Windows host.
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180)
+    endif()
+    if(_widget_test STREQUAL "SolverRunQueue")
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180 LABELS "integration;solver;queue;ui")
+    endif()
+    if(_widget_test MATCHES "^SolverDispatcher(Capacity)?$")
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180 LABELS "ui;solver;integration;dispatcher")
+        if(_widget_test STREQUAL "SolverDispatcherCapacity")
+            set_property(TEST ${_widget_test_target} APPEND PROPERTY LABELS capacity)
+        endif()
+    endif()
+    if(_widget_test STREQUAL "RasterSolverInput")
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180)
+    endif()
+    if(_widget_test STREQUAL "BuildingWorkflow")
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180 LABELS "integration;solver;structures;ui")
+    endif()
+    if(_widget_test STREQUAL "BuildingMapWorkflow")
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180 LABELS "integration;structures;ui;map")
+    endif()
+    if(_widget_test STREQUAL "DomainInspectionWorkflow" OR _widget_test STREQUAL "DomainMapWorkflow" OR _widget_test STREQUAL "UiProductionWorkflow" OR _widget_test STREQUAL "UiCloseDraftWorkflow")
+        set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180 LABELS "integration;domain;inspection;ui")
+    endif()
+    endforeach()
+    set_tests_properties(TsunamiUiSharedScenarioWorkflowTests PROPERTIES TIMEOUT 180 LABELS "ui;authoring;integration")
+    set_tests_properties(TsunamiUiGridPublicationTests PROPERTIES TIMEOUT 60 LABELS "ui;retirement;publication")
+    set_tests_properties(TsunamiUiEngineeringPanelTests PROPERTIES TIMEOUT 90 LABELS "ui;engineering;integration")
+    set_tests_properties(TsunamiUiScenarioRevisionLedgerTests PROPERTIES TIMEOUT 60 LABELS "scenario;export;ledger")
+    set_tests_properties(TsunamiUiPreparedScenarioCoherenceTests PROPERTIES TIMEOUT 180 LABELS "scenario;prepared;integration")
     if(WIN32)
         find_program(POWERSHELL_EXECUTABLE powershell.exe REQUIRED)
+        add_test(NAME WindowsCiDriverTests
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "PSModulePath=${_windows_powershell_modules}" ${POWERSHELL_EXECUTABLE}
+                -NoProfile -ExecutionPolicy Bypass
+                -File ${CMAKE_SOURCE_DIR}/tests/WindowsCiDriverTests.ps1
+                -Driver ${CMAKE_SOURCE_DIR}/scripts/Invoke-WindowsCi.ps1)
+        set_tests_properties(WindowsCiDriverTests PROPERTIES
+            LABELS "ci;contract;security" TIMEOUT 60)
+        foreach(_installer_contract IN ITEMS WindowsInstallerLifecycle InstallerLifecycleInputs InstallerTestVm InstallerVmImageReset InstallerIsoVm)
+            add_test(NAME ${_installer_contract}Tests
+                COMMAND "${CMAKE_COMMAND}" -E env
+                    "PSModulePath=${_windows_powershell_modules}" ${POWERSHELL_EXECUTABLE}
+                    -NoProfile -ExecutionPolicy Bypass
+                    -File ${CMAKE_SOURCE_DIR}/tests/${_installer_contract}Tests.ps1)
+            set_tests_properties(${_installer_contract}Tests PROPERTIES
+                LABELS "installer;contract;security" TIMEOUT 60)
+        endforeach()
         add_test(NAME PortableReleaseVerifierTests
-            COMMAND ${POWERSHELL_EXECUTABLE}
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "PSModulePath=${_windows_powershell_modules}" ${POWERSHELL_EXECUTABLE}
                 -NoProfile -ExecutionPolicy Bypass
                 -File ${CMAKE_SOURCE_DIR}/tests/PortableReleaseVerifierTests.ps1
                 -Verifier ${CMAKE_SOURCE_DIR}/scripts/Verify-PortableRelease.ps1)
         set_tests_properties(PortableReleaseVerifierTests PROPERTIES
             LABELS "package;release;security")
+        add_test(NAME ReleaseMetadataTests
+            COMMAND "${CMAKE_COMMAND}"
+                "-DUI_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+                "-DTEST_OUTPUT_DIR=${CMAKE_BINARY_DIR}/release-metadata-tests"
+                -P "${CMAKE_SOURCE_DIR}/tests/ReleaseMetadataTests.cmake")
+        set_tests_properties(ReleaseMetadataTests PROPERTIES
+            LABELS "package;release;metadata" TIMEOUT 60)
         add_test(NAME AppLocalRuntimeAuditTests
-            COMMAND ${POWERSHELL_EXECUTABLE}
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "PSModulePath=${_windows_powershell_modules}" ${POWERSHELL_EXECUTABLE}
                 -NoProfile -ExecutionPolicy Bypass
                 -File ${CMAKE_SOURCE_DIR}/tests/AppLocalRuntimeAuditTests.ps1
                 -Auditor ${CMAKE_SOURCE_DIR}/scripts/Verify-AppLocalRuntime.ps1
@@ -526,22 +1369,21 @@ if(BUILD_TESTING)
         set_tests_properties(AppLocalRuntimeAuditTests PROPERTIES
             LABELS "package;release;runtime;security"
             TIMEOUT 60)
-        # The verifier requires bin/tools and bin/simulator to be populated, and
-        # only a three-way bundle configuration installs them. Registering this
-        # test without that condition makes it unsatisfiable in the default
-        # build, which reports a red suite for a package nobody asked for.
-        if(_toolchain_bundle_count EQUAL 3)
-            add_test(NAME PortableReleaseRuntimeSmoke
-                COMMAND ${POWERSHELL_EXECUTABLE}
-                    -NoProfile -ExecutionPolicy Bypass
-                    -File ${CMAKE_SOURCE_DIR}/tests/PortableReleaseRuntimeSmoke.ps1
-                    -Cpack ${CMAKE_CPACK_COMMAND}
-                    -CpackConfig ${CMAKE_BINARY_DIR}/CPackConfig.cmake
-                    -Verifier ${CMAKE_SOURCE_DIR}/scripts/Verify-PortableRelease.ps1
-                    -Configuration Release)
-            set_tests_properties(PortableReleaseRuntimeSmoke PROPERTIES
-                LABELS "package;release;runtime"
-                TIMEOUT 180)
-        endif()
+        # Standalone UI delivery is a complete package. It runs the two UI
+        # smokes; an explicitly bundled CLI layout also runs its three help checks.
+        add_test(NAME PortableReleaseRuntimeSmoke
+            COMMAND "${CMAKE_COMMAND}" -E env
+                "PSModulePath=${_windows_powershell_modules}" ${POWERSHELL_EXECUTABLE}
+                -NoProfile -ExecutionPolicy Bypass
+                -File ${CMAKE_SOURCE_DIR}/tests/PortableReleaseRuntimeSmoke.ps1
+                -Cpack ${CMAKE_CPACK_COMMAND}
+                -CpackConfig ${CMAKE_BINARY_DIR}/CPackConfig.cmake
+                -Verifier ${CMAKE_SOURCE_DIR}/scripts/Verify-PortableRelease.ps1
+                -ExpectedToolchainLayout ${TSUNAMI_TOOLCHAIN_LAYOUT}
+                -EvidenceDirectory "${CMAKE_BINARY_DIR}/package-evidence"
+                -Configuration Release)
+        set_tests_properties(PortableReleaseRuntimeSmoke PROPERTIES
+            LABELS "package;release;runtime"
+            TIMEOUT 180)
     endif()
 endif()

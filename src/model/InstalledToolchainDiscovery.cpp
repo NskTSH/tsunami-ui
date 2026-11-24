@@ -25,6 +25,41 @@ QString FirstRegularFile(const QStringList& candidates)
     return {};
 }
 
+QString DiscoverConsolidated(const QString& hint, const QString& applicationDirectory,
+                            const QProcessEnvironment& environment,
+                            const bool appLocalOnly = false)
+{
+    const QString executable = ExecutableName(QStringLiteral("tsunami-cpu"));
+    const QDir app(applicationDirectory);
+    QStringList candidates;
+    if (!appLocalOnly && QFileInfo(hint).fileName().compare(executable, Qt::CaseInsensitive) == 0)
+        candidates << hint;
+    candidates << app.filePath(QStringLiteral("simulator/") + executable)
+               << app.filePath(QStringLiteral("tools/") + executable)
+               << app.filePath(executable);
+    if (appLocalOnly) return FirstRegularFile(candidates);
+    for (const auto& variable : {QStringLiteral("TSUNAMI_SIMULATOR_HOME"),
+                                  QStringLiteral("TSUNAMI_TOOLCHAIN_HOME")}) {
+        const QString home = environment.value(variable);
+        if (home.isEmpty()) continue;
+        const QDir root(home);
+        candidates << root.filePath(executable)
+                   << root.filePath(QStringLiteral("bin/") + executable)
+                   << root.filePath(QStringLiteral("out/build/windows-msvc-x64/Release/") + executable);
+    }
+    QDir cursor(applicationDirectory);
+    for (int up = 0; up < 7; ++up) {
+        const QDir root(cursor.filePath(QStringLiteral("tsunami-simulator")));
+        candidates << root.filePath(QStringLiteral("out/build/windows-msvc-x64/Release/") + executable);
+        if (!cursor.cdUp()) break;
+    }
+    const QString found = FirstRegularFile(candidates);
+    if (!found.isEmpty()) return found;
+    const QString path = environment.value(QStringLiteral("PATH"));
+    return path.isEmpty() ? QString() : QStandardPaths::findExecutable(
+        executable, path.split(QDir::listSeparator(), Qt::SkipEmptyParts));
+}
+
 QString FindOnPath(const QString& executable,
                    const QProcessEnvironment& environment)
 {
@@ -70,6 +105,8 @@ RunToolchain InstalledToolchainDiscovery::discoverAppLocal(
 {
     const QDir app(applicationDirectory);
     RunToolchain result;
+    const QString consolidated = DiscoverConsolidated({}, applicationDirectory, {}, true);
+    if (!consolidated.isEmpty()) return {consolidated, consolidated, consolidated};
     result.backendExecutable = FirstRegularFile({
         app.filePath(QStringLiteral("simulator/") +
                      ExecutableName(QStringLiteral("MacCormackProduction"))),
@@ -94,6 +131,15 @@ RunToolchain InstalledToolchainDiscovery::discover(
     const QProcessEnvironment& environment)
 {
     RunToolchain result;
+    const RunToolchain local = discoverAppLocal(applicationDirectory);
+    if (!local.configExecutable.isEmpty() && !local.runnerExecutable.isEmpty() &&
+        !local.backendExecutable.isEmpty() && (backendHint.trimmed().isEmpty() ||
+            !QFileInfo(backendHint).isFile() ||
+            QFileInfo(backendHint).absoluteFilePath() == local.backendExecutable)) return local;
+    const QString consolidated = DiscoverConsolidated(backendHint, applicationDirectory, environment);
+    if (!consolidated.isEmpty() && (backendHint.trimmed().isEmpty() || !QFileInfo(backendHint).isFile() ||
+        QFileInfo(backendHint).absoluteFilePath() == consolidated))
+        return {consolidated, consolidated, consolidated};
     result.backendExecutable = discoverBackend(
         backendHint, applicationDirectory, environment);
     result.configExecutable = discoverTool(
@@ -110,6 +156,13 @@ QString InstalledToolchainDiscovery::discoverBackend(
     const QString& applicationDirectory,
     const QProcessEnvironment& environment)
 {
+    const QString selected = FirstRegularFile({backendHint.trimmed()});
+    if (!selected.isEmpty()) return selected;
+    const QString installed = discoverAppLocal(applicationDirectory).backendExecutable;
+    if (!installed.isEmpty()) return installed;
+    const QString consolidated = DiscoverConsolidated(backendHint, applicationDirectory, environment);
+    if (!consolidated.isEmpty() && (backendHint.trimmed().isEmpty() || !QFileInfo(backendHint).isFile() ||
+        QFileInfo(backendHint).absoluteFilePath() == consolidated)) return consolidated;
     const QString executable = ExecutableName(
         QStringLiteral("MacCormackProduction"));
     QStringList candidates;

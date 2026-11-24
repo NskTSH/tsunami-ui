@@ -258,9 +258,9 @@ try {
             -Filter 'TsunamiSimUI.exe')) {
         if ($candidate.Directory.Name -ne 'bin') { continue }
         $root = $candidate.Directory.Parent.FullName
+        # The portable verifier below enforces the complete, exclusive layout.
         if ((Test-Path -LiteralPath (Join-Path $root 'SHA256SUMS') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $root 'bin\tools\tsunami-run.exe') -PathType Leaf) -and
-            (Test-Path -LiteralPath (Join-Path $root 'bin\simulator\MacCormackProduction.exe') -PathType Leaf)) {
+            (Test-Path -LiteralPath (Join-Path $root 'build-provenance.json') -PathType Leaf)) {
             $candidateRoots.Add($root)
         }
     }

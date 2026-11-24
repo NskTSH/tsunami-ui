@@ -1,8 +1,10 @@
 #pragma once
 
 #include "VersionedDocumentAdmission.h"
+#include "LoadControl.h"
 
 #include <QList>
+#include <QJsonObject>
 #include <QString>
 
 struct TerminalArtifact
@@ -28,13 +30,17 @@ public:
     static TerminalRunManifest load(const QString& packageDirectory,
                                     const QString& expectedRunId,
                                     ManifestVerification verification =
-                                        ManifestVerification::VerifyArtifacts);
+                                        ManifestVerification::VerifyArtifacts,
+                                    const LoadControl& control = {});
 
     bool isValid() const { return error_.isEmpty(); }
     VersionedDocumentAdmission admission() const { return admission_; }
     bool succeeded() const;
     QString error() const { return error_; }
     QString runId() const { return runId_; }
+    // Digest of the exact bounded document bytes parsed by this admission.
+    QString manifestSha256() const { return manifestSha256_; }
+    QJsonObject effectiveConfig() const { return effectiveConfig_; }
     QString status() const { return status_; }
     QString code() const { return code_; }
     QString message() const { return message_; }
@@ -46,6 +52,8 @@ public:
 private:
     QString packageDirectory_;
     QString runId_;
+    QString manifestSha256_;
+    QJsonObject effectiveConfig_;
     QString status_;
     QString code_;
     QString message_;

@@ -4,11 +4,46 @@
 #include <QPainter>
 #include <QVBoxLayout>
 #include <QLabel>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QMenu>
+#include <QMessageBox>
+#include <QSaveFile>
+#include <QToolButton>
 #include <algorithm>
 #include <cmath>
 #include <queue>
 #include <unordered_set>
 #include <unordered_map>
+
+namespace {
+QString Csv(QString value)
+{
+    value.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + value + QLatin1Char('"');
+}
+
+QString Number(const double value)
+{
+    return std::isfinite(value) ? QString::number(value, 'g', 17) : QStringLiteral("unknown");
+}
+
+AnalysisContext ExplicitUnknowns(AnalysisContext context)
+{
+    for (QString* value : {&context.runId, &context.datasetId, &context.field,
+             &context.units, &context.horizontalCrs, &context.verticalDatum, &context.gridIdentity}) {
+        if (value->isEmpty()) *value = QStringLiteral("unknown");
+    }
+    return context;
+}
+
+bool Fail(QString* error, const QString& message)
+{
+    if (error) *error = message;
+    return false;
+}
+} // namespace
 
 CoastHistogramTool::CoastHistogramTool(QWidget* parent)
     : QWidget(parent)
@@ -17,10 +52,25 @@ CoastHistogramTool::CoastHistogramTool(QWidget* parent)
 
     showCoastlineCheckBox_ = new QCheckBox(tr("Show coastline"), this);
     showCoastlineCheckBox_->setChecked(true);
-    layout->addWidget(showCoastlineCheckBox_);
+    auto* controls = new QHBoxLayout;
+    controls->addWidget(showCoastlineCheckBox_);
+    controls->addStretch();
+    exportButton_ = new QToolButton(this);
+    exportButton_->setObjectName(QStringLiteral("coastExportButton"));
+    exportButton_->setText(tr("Export"));
+    exportButton_->setPopupMode(QToolButton::InstantPopup);
+    auto* exports = new QMenu(exportButton_);
+    for (const QString& format : {QStringLiteral("csv"), QStringLiteral("png"), QStringLiteral("svg"), QStringLiteral("pdf")})
+        exports->addAction(format.toUpper(), this, [this, format] { chooseExport(format); });
+    exportButton_->setMenu(exports);
+    exportButton_->setEnabled(false);
+    controls->addWidget(exportButton_);
+    layout->addLayout(controls);
     connect(showCoastlineCheckBox_, &QCheckBox::toggled, this, &CoastHistogramTool::onShowCoastlineToggled);
 
     infoLabel_ = new QLabel(tr("Select a region on the grid to see coastline wave heights."));
+    infoLabel_->setObjectName(QStringLiteral("coastInfoLabel"));
+    infoLabel_->setWordWrap(true);
     layout->addWidget(infoLabel_);
     layout->addStretch();
     setMinimumHeight(200);
@@ -29,6 +79,141 @@ CoastHistogramTool::CoastHistogramTool(QWidget* parent)
 void CoastHistogramTool::setGridDataset(GridDataset* grid)
 {
     grid_ = grid;
+    coastNodesComputed_ = false;
+}
+
+void CoastHistogramTool::setResultContext(const QString& label, const QString& units, bool supported)
+{
+    const bool supportChanged = resultSupported_ != supported;
+    resultContext_ = label;
+    resultUnits_ = units;
+    resultSupported_ = supported;
+    showCoastlineCheckBox_->setEnabled(supported);
+    if (supportChanged || !supported) {
+        resetScaleAuthority();
+        clearEtaMaxData();
+    }
+    updateInfoLabel();
+    update();
+}
+
+void CoastHistogramTool::setAnalysisContext(const AnalysisContext& context)
+{
+    analysisContext_ = ExplicitUnknowns(context);
+    resultContext_ = analysisContext_.caption();
+    resultUnits_ = analysisContext_.units;
+    updateInfoLabel();
+    update();
+}
+
+AnalysisContext CoastHistogramTool::analysisContext() const
+{
+    auto context = ExplicitUnknowns(analysisContext_);
+    context.operation = QStringLiteral("coast display; absolute elevation graph; depth threshold %1 m; rows %2..%3 columns %4..%5; grid samples; repeated walk nodes retained")
+        .arg(Number(minDepth_)).arg(regionRowMin_).arg(regionRowMax_).arg(regionColMin_).arg(regionColMax_);
+    return context;
+}
+
+QVector<CoastHistogramTool::DisplayedSample> CoastHistogramTool::displayedSamples() const
+{
+    QVector<DisplayedSample> samples;
+    if (!resultSupported_) return samples;
+    samples.reserve(static_cast<qsizetype>(coastNodes_.size()));
+    for (size_t index = 0; index < coastNodes_.size(); ++index) {
+        const auto& node = coastNodes_.at(index);
+        if (!node.isSeparator)
+            samples.append({static_cast<int>(index), node.row, node.col, node.componentId, node.etaMax});
+    }
+    return samples;
+}
+
+QVector<AnalysisCurve> CoastHistogramTool::exportCurves() const
+{
+    QVector<AnalysisCurve> curves;
+    if (!resultSupported_) return curves;
+    bool startSegment = true;
+    for (size_t index = 0; index < coastNodes_.size(); ++index) {
+        const auto& node = coastNodes_.at(index);
+        if (node.isSeparator) {
+            startSegment = true;
+            continue;
+        }
+        if (startSegment) {
+            AnalysisCurve curve;
+            curve.name = tr("Coast component %1").arg(node.componentId);
+            curves.append(curve);
+            startSegment = false;
+        }
+        curves.last().points.append(QPointF(static_cast<double>(index), std::abs(node.etaMax)));
+    }
+    return curves;
+}
+
+bool CoastHistogramTool::exportCsv(const QString& path, QString* error) const
+{
+    if (error) error->clear();
+    const auto samples = displayedSamples();
+    if (samples.isEmpty() || std::any_of(samples.cbegin(), samples.cend(),
+            [](const DisplayedSample& sample) { return !std::isfinite(sample.value); }))
+        return Fail(error, tr("Finite, nonempty displayed coastline samples are required."));
+    if (!AnalysisExport::validateDestination(path, error)) return false;
+    const auto context = analysisContext();
+    const QStringList prefix{Csv(context.runId), Csv(context.referenceRunId), Csv(context.datasetId),
+        Csv(context.field), Number(context.timeSeconds), Csv(context.units), Csv(context.horizontalCrs),
+        Csv(context.verticalDatum), Csv(context.gridIdentity), Csv(context.operation)};
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly)) return Fail(error, file.errorString());
+    const QByteArray header = "run_id,reference_run_id,dataset_id,field,time_seconds,value_units,horizontal_crs,vertical_datum,grid_identity,operation,display_index,component_id,row,column,value,displayed_absolute_value\r\n";
+    if (file.write(header) != header.size()) return Fail(error, file.errorString());
+    for (const auto& sample : samples) {
+        QStringList row = prefix;
+        row.append({QString::number(sample.displayIndex), QString::number(sample.componentId),
+            QString::number(sample.row), QString::number(sample.column), Number(sample.value), Number(std::abs(sample.value))});
+        const auto bytes = (row.join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8();
+        if (file.write(bytes) != bytes.size()) return Fail(error, file.errorString());
+    }
+    return file.commit() || Fail(error, file.errorString());
+}
+
+bool CoastHistogramTool::exportGraph(const QString& path, QString* error) const
+{
+    const auto curves = exportCurves();
+    auto context = analysisContext();
+    context.field = QStringLiteral("absolute ") + context.field;
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QStringLiteral("png")) return AnalysisExport::writeGraphPng(path, curves, tr("Display index (gaps retained)"), QStringLiteral("cell"), context, error);
+    if (suffix == QStringLiteral("svg")) return AnalysisExport::writeGraphSvg(path, curves, tr("Display index (gaps retained)"), QStringLiteral("cell"), context, error);
+    if (suffix == QStringLiteral("pdf")) return AnalysisExport::writeGraphPdf(path, curves, tr("Display index (gaps retained)"), QStringLiteral("cell"), context, error);
+    return Fail(error, tr("Choose a PNG, SVG, or PDF graph filename."));
+}
+
+void CoastHistogramTool::chooseExport(const QString& format)
+{
+    const auto path = QFileDialog::getSaveFileName(this, tr("Export displayed coastline"),
+        QStringLiteral("coastline.") + format, format.toUpper() + QStringLiteral(" (*.") + format + QLatin1Char(')'));
+    if (path.isEmpty()) return;
+    QString error;
+    const bool success = format == QStringLiteral("csv") ? exportCsv(path, &error) : exportGraph(path, &error);
+    if (!success) QMessageBox::warning(this, tr("Coastline export failed"), error);
+}
+
+void CoastHistogramTool::updateInfoLabel()
+{
+    exportButton_->setEnabled(resultSupported_ && !coastNodes_.empty());
+    const QString context = resultContext_.isEmpty() ? tr("Water-surface elevation") : resultContext_;
+    if (!resultSupported_) {
+        infoLabel_->setText(tr("%1 | Coastal elevation analysis is unavailable for this field.").arg(context));
+    } else if (etaMaxData_.empty()) {
+        infoLabel_->setText(tr("%1 | No selected elevation data.").arg(context));
+    } else if (!hasRegion_) {
+        infoLabel_->setText(tr("%1 | Select a region on the grid.").arg(context));
+    } else if (droppedComponentCount_ > 0) {
+        infoLabel_->setText(tr("%1 | Coast nodes: %2 (%3 tiny components filtered)")
+                                .arg(context).arg(displayedNodeCount_).arg(droppedComponentCount_));
+    } else {
+        infoLabel_->setText(tr("%1 | Coast nodes found: %2").arg(context).arg(displayedNodeCount_));
+    }
 }
 
 // A different threshold picks out a different coast, so the memo no longer says
@@ -75,11 +260,13 @@ void CoastHistogramTool::clearRegion() {
 // Drops the eta samples along with the result set they came from. Without this
 // a later selection would silently build a histogram out of unloaded results.
 void CoastHistogramTool::clearEtaMaxData() {
+    selectionId_++;
     etaMaxData_.clear();
     etaRows_ = 0;
     etaCols_ = 0;
     globalMaxEta_ = 0;
     globalMaxFromScan_ = false;
+    coastNodesComputed_ = false;
     recompute();
 }
 
@@ -89,6 +276,11 @@ bool CoastHistogramTool::hasRegion() const {
 
 void CoastHistogramTool::setEtaMaxData(const std::vector<double>& etaMax, int rows, int cols)
 {
+    if (!resultSupported_ || rows <= 0 || cols <= 0 ||
+        etaMax.size() != static_cast<size_t>(rows) * static_cast<size_t>(cols)) {
+        clearEtaMaxData();
+        return;
+    }
     // Which coastal cells have a sample is decided by the shape of the samples,
     // so only a change of shape can change the answer findCoastNodes gave. Frame
     // after frame of one result set carries the same shape and keeps the memo,
@@ -100,10 +292,11 @@ void CoastHistogramTool::setEtaMaxData(const std::vector<double>& etaMax, int ro
     etaMaxData_ = etaMax;
     etaRows_ = rows;
     etaCols_ = cols;
+    updateInfoLabel();
 }
 
 void CoastHistogramTool::updateEtaMaxData() {
-    if (etaMaxData_.empty()) {
+    if (!resultSupported_ || etaMaxData_.empty()) {
         return;
     }
 
@@ -192,15 +385,8 @@ void CoastHistogramTool::recompute()
     }
     emit coastlineLabelsReady(labels);
 
-    const int realNodeCount = static_cast<int>(uniqueCells.size());
-
-    if (droppedComponentCount_ > 0) {
-        infoLabel_->setText(tr("Coast nodes: %1 (%2 tiny components filtered)")
-                                .arg(realNodeCount)
-                                .arg(droppedComponentCount_));
-    } else {
-        infoLabel_->setText(tr("Coast nodes found: %1").arg(realNodeCount));
-    }
+    displayedNodeCount_ = static_cast<int>(uniqueCells.size());
+    updateInfoLabel();
 
     // Seed the scale from the frame in hand so the first paint of a selection is
     // drawn to size rather than against the 1.0 m fallback while the background
@@ -472,7 +658,7 @@ std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::orderCoastNodes(c
 std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::findCoastNodes()
 {
     std::vector<CoastNode> nodes;
-    if (!hasRegion_ || !grid_ || !grid_->isLoaded() || etaMaxData_.empty())
+    if (!resultSupported_ || !hasRegion_ || !grid_ || !grid_->isLoaded() || etaMaxData_.empty())
         return nodes;
 
     int rows = grid_->rows();
@@ -536,13 +722,14 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
     QPainter p(this);
     p.fillRect(rect(), Qt::white);
 
-    if (coastNodes_.empty()) {
-        p.drawText(rect(), Qt::AlignCenter, tr("No coast data"));
+    if (!resultSupported_ || coastNodes_.empty()) {
+        p.drawText(rect().adjusted(0, 65, 0, 0), Qt::AlignCenter,
+                   resultSupported_ ? tr("No coast data") : tr("Select elevation or maximum elevation"));
         return;
     }
 
     // Draw bar chart
-    int topOffset = 50;
+    int topOffset = std::max(65, infoLabel_->geometry().bottom() + 10);
     QRect chartArea = rect().adjusted(0, topOffset, 0, 0);
 
     const int tickLen    = 5;
@@ -624,7 +811,8 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
     p.save();
     p.translate(edgePad + 10, chartRect.center().y());;
     p.rotate(-90);
-    p.drawText(QRect(-80, -10, 160, 20), Qt::AlignCenter, tr("Wave height (m)"));
+    p.drawText(QRect(-110, -10, 220, 20), Qt::AlignCenter,
+               tr("Absolute elevation (%1)").arg(resultUnits_.isEmpty() ? tr("unknown units") : resultUnits_));
     p.restore();
 
     // Y-axis tick marks

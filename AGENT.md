@@ -12,9 +12,10 @@ Qt6-десктоп для просмотра/запуска тсунами-си�
 - Post-build обязан пройти `Verify-AppLocalRuntime.ps1`; проверка PE/DLL
   статическая и не запускает `TsunamiSimUI.exe`.
 - Runtime-smoke допустим только из self-contained release package через
-  `Verify-PortableRelease.ps1` и `--release-smoke`, без `MainWindow`, с пустым
-  `PATH` и изолированным профилем. Обычный интерактивный UI не запускать
-  автоматически.
+  `Verify-PortableRelease.ps1`, с пустым `PATH` и изолированным профилем.
+  `--release-smoke` не создаёт `MainWindow`; `--workspace-smoke` создаёт два
+  скрытых окна для ограниченной проверки общего документа и закрывает их.
+  Обычный интерактивный UI не запускать автоматически.
 - CI Qt6 — headless configure/build/static audit; packaged runtime smoke —
   отдельный явный gate.
 

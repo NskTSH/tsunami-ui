@@ -55,9 +55,14 @@ const TerminalArtifact* FindArtifact(
 
 } // namespace
 
-TerminalResultIndex TerminalResultIndex::load(const TerminalRunManifest& manifest)
+TerminalResultIndex TerminalResultIndex::load(const TerminalRunManifest& manifest,
+                                              const LoadControl& control)
 {
     TerminalResultIndex result;
+    if (control.isCancelled()) {
+        result.error_ = QStringLiteral("result loading cancelled");
+        return result;
+    }
     if (!manifest.isValid() || !manifest.artifactsVerified()) {
         result.error_ = QStringLiteral(
             "terminal manifest and artifacts must be verified before indexing results");
@@ -86,9 +91,25 @@ TerminalResultIndex TerminalResultIndex::load(const TerminalRunManifest& manifes
             .arg(file.errorString());
         return result;
     }
-    const QByteArray bytes = file.read(MaximumDocumentBytes + 1);
-    if (bytes.size() != info.size() || !bytes.endsWith('\n')) {
-        result.error_ = QStringLiteral("result_index is incomplete or lacks a terminal newline");
+    QByteArray bytes;
+    if (!LoadIo::ReadDocument(file, MaximumDocumentBytes, bytes, control,
+                              QStringLiteral("index_read")) ||
+        bytes.size() != info.size() || !bytes.endsWith('\n')) {
+        result.error_ = control.isCancelled() ? QStringLiteral("result loading cancelled")
+            : QStringLiteral("result_index is incomplete, changed, or lacks a terminal newline");
+        return result;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (qsizetype offset = 0; offset < bytes.size(); offset += LoadIo::ChunkBytes) {
+        if (control.isCancelled()) {
+            result.error_ = QStringLiteral("result loading cancelled");
+            return result;
+        }
+        hash.addData(QByteArrayView(bytes).sliced(offset,
+            qMin(static_cast<qsizetype>(LoadIo::ChunkBytes), bytes.size() - offset)));
+    }
+    if (QString::fromLatin1(hash.result().toHex()) != indexArtifact->sha256) {
+        result.error_ = QStringLiteral("result_index checksum changed after manifest admission");
         return result;
     }
     QStringDecoder decoder(QStringDecoder::Utf8);
@@ -105,6 +126,10 @@ TerminalResultIndex TerminalResultIndex::load(const TerminalRunManifest& manifes
     }
     QMap<QString, QString> fields;
     for (const QString& line : lines) {
+        if (control.isCancelled()) {
+            result.error_ = QStringLiteral("result loading cancelled");
+            return result;
+        }
         const qsizetype equals = line.indexOf(QLatin1Char('='));
         if (line.isEmpty() || line.contains(QLatin1Char('\r')) || equals <= 0 ||
             equals == line.size() - 1 ||
@@ -144,6 +169,10 @@ TerminalResultIndex TerminalResultIndex::load(const TerminalRunManifest& manifes
     QSet<QString> artifactIds;
     static const QRegularExpression shaPattern(QStringLiteral("^[0-9a-f]{64}$"));
     for (quint64 position = 0; position < count; ++position) {
+        if (control.isCancelled()) {
+            result.error_ = QStringLiteral("result loading cancelled");
+            return result;
+        }
         const QString prefix = QStringLiteral("dataset.%1.").arg(position);
         TerminalResultDataset dataset;
         QString timestep;
@@ -197,7 +226,13 @@ TerminalResultIndex TerminalResultIndex::load(const TerminalRunManifest& manifes
             dataset.orientation == QStringLiteral("observations_by_column_v1") &&
             dataset.dtype == QStringLiteral("csv_float64") &&
             artifact->dtype == QStringLiteral("point-gauge-timeseries-v1");
-        if (!rasterContract && !gaugeContract) {
+        const bool buildingContract =
+            dataset.datasetType == QStringLiteral("building_load_timeseries") &&
+            dataset.orientation == QStringLiteral("building_loads_by_object_v1") &&
+            dataset.dtype == QStringLiteral("csv_float64") &&
+            dataset.units == QStringLiteral("time_seconds_force_N_moment_Nm") &&
+            artifact->dtype == QStringLiteral("building-load-timeseries-v1") && artifact->required;
+        if (!rasterContract && !gaugeContract && !buildingContract) {
             result.error_ = QStringLiteral(
                 "result_index dataset representation is unsupported: %1")
                 .arg(dataset.id);

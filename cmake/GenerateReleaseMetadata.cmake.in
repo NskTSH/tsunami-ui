@@ -1,4 +1,102 @@
 set(_install_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+
+# These are explicitly package-time source snapshots, not a claim that an
+# externally supplied executable was compiled from the currently checked-out tree.
+function(capture_source_identity name source output)
+    execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${source}"
+        OUTPUT_VARIABLE _revision OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+        RESULT_VARIABLE _revision_result)
+    set(_dirty true)
+    set(_inventory "")
+    execute_process(COMMAND git rev-parse --show-toplevel WORKING_DIRECTORY "${source}"
+        OUTPUT_VARIABLE _git_root OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    get_filename_component(_expected_root "${source}" REALPATH)
+    string(TOLOWER "${_git_root}" _git_root_comparable)
+    string(TOLOWER "${_expected_root}" _expected_root_comparable)
+    if(NOT _git_root_comparable STREQUAL _expected_root_comparable)
+        set(_revision_result 1)
+    endif()
+    if(_revision_result EQUAL 0)
+        execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY "${source}"
+            OUTPUT_VARIABLE _status ERROR_QUIET)
+        if(_status STREQUAL "")
+            set(_dirty false)
+        endif()
+        # Scope discovery before enumeration: large scientific evidence archives
+        # may contain hundreds of thousands of nested fixture workspaces.
+        set(_source_roots CMakeLists.txt CMakePresets.json cmake src include scripts solver-sdk third_party
+            tests tools .github/workflows MacCormackSimulation simulation-contract
+            simulation-json simulation-config simulation-release simulation-io
+            simulation-release-io simulation-cpu solver-plugins)
+        execute_process(COMMAND git -c core.quotepath=false ls-files --others --exclude-standard -- ${_source_roots}
+            WORKING_DIRECTORY "${source}" OUTPUT_VARIABLE _untracked ERROR_QUIET)
+        if(NOT _untracked STREQUAL "")
+            set(_dirty true)
+        endif()
+        execute_process(COMMAND git -c core.quotepath=false ls-files --cached --others --exclude-standard -- ${_source_roots}
+            WORKING_DIRECTORY "${source}" OUTPUT_VARIABLE _tracked
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)
+        string(REPLACE "\n" ";" _files "${_tracked}")
+        list(REMOVE_DUPLICATES _files)
+        list(SORT _files)
+        set(_count 0)
+        set(_bytes 0)
+        foreach(_relative IN LISTS _files)
+            # Never read credentials, or arbitrary datasets/build artifacts.
+            string(TOLOWER "${_relative}" _lower_relative)
+            if(_lower_relative MATCHES "(^|/)(secrets|\\.env)(/|$)" OR
+               _lower_relative MATCHES "\\.(pfx|p12|key|pem)$" OR
+               NOT _relative MATCHES "(CMakeLists\\.txt|CMakePresets\\.json|\\.(c|cc|cpp|cxx|h|hpp|hxx|cmake|in|ps1|py|sh|yml|yaml))$")
+                continue()
+            endif()
+            set(_path "${source}/${_relative}")
+            if(NOT EXISTS "${_path}" OR IS_DIRECTORY "${_path}" OR IS_SYMLINK "${_path}")
+                continue()
+            endif()
+            file(SIZE "${_path}" _size)
+            math(EXPR _count "${_count} + 1")
+            math(EXPR _bytes "${_bytes} + ${_size}")
+            if(_count GREATER 20000 OR _size GREATER 16777216 OR _bytes GREATER 268435456)
+                message(FATAL_ERROR "Source inventory exceeds the bounded release snapshot for ${name}")
+            endif()
+            file(SHA256 "${_path}" _hash)
+            string(APPEND _inventory "${_hash}  ${_relative}\n")
+        endforeach()
+    else()
+        set(_revision unavailable)
+    endif()
+    file(MAKE_DIRECTORY "${_install_root}/provenance")
+    set(_manifest "provenance/${name}-source.sha256")
+    file(WRITE "${_install_root}/${_manifest}" "${_inventory}")
+    file(SHA256 "${_install_root}/${_manifest}" _inventory_hash)
+    set(${output} "{\"name\":\"${name}\",\"revision\":\"${_revision}\",\"dirty\":${_dirty},\"source_manifest\":\"${_manifest}\",\"source_manifest_sha256\":\"${_inventory_hash}\"}" PARENT_SCOPE)
+    if(name STREQUAL "ui")
+        set(_ui_revision "${_revision}" PARENT_SCOPE)
+        set(_ui_dirty "${_dirty}" PARENT_SCOPE)
+    endif()
+endfunction()
+capture_source_identity(ui "@CMAKE_SOURCE_DIR@" _ui_source)
+capture_source_identity(core "@TSUNAMI_CORE_DIR@" _core_source)
+set(_source_components "${_ui_source},${_core_source}")
+set(_reference_structures_bundled "@TSUNAMI_BUNDLE_COASTAL_STRUCTURES_REFERENCE@")
+if(NOT "@TSUNAMI_TOOLCHAIN_LAYOUT@" STREQUAL "viewer" OR _reference_structures_bundled)
+    capture_source_identity(simulator "@TSUNAMI_SIMULATOR_SOURCE_DIR@" _simulator_source)
+    string(APPEND _source_components ",${_simulator_source}")
+endif()
+set(_tool_paths)
+if("@TSUNAMI_TOOLCHAIN_LAYOUT@" STREQUAL "consolidated-cpu")
+    set(_tool_paths bin/simulator/tsunami-cpu.exe)
+elseif("@TSUNAMI_TOOLCHAIN_LAYOUT@" STREQUAL "legacy-three-tool")
+    set(_tool_paths bin/tools/tsunami-config.exe bin/tools/tsunami-run.exe bin/simulator/MacCormackProduction.exe)
+endif()
+set(_tool_hashes "")
+foreach(_relative IN LISTS _tool_paths)
+    file(SHA256 "${_install_root}/${_relative}" _hash)
+    if(NOT _tool_hashes STREQUAL "")
+        string(APPEND _tool_hashes ",")
+    endif()
+    string(APPEND _tool_hashes "{\"path\":\"${_relative}\",\"sha256\":\"${_hash}\"}")
+endforeach()
 file(GLOB_RECURSE _payload LIST_DIRECTORIES false "${_install_root}/*")
 list(FILTER _payload EXCLUDE REGEX "/(SHA256SUMS|build-provenance.json|sbom.spdx.json)$")
 list(SORT _payload)
@@ -29,11 +127,18 @@ endforeach()
 file(WRITE "${_install_root}/SHA256SUMS" "${_checksums}")
 file(WRITE "${_install_root}/build-provenance.json"
     "{\n"
-    "  \"schema_version\": 1,\n"
+    "  \"schema_version\": 2,\n"
     "  \"product\": \"TsunamiSimUI\",\n"
     "  \"version\": \"@PROJECT_VERSION@\",\n"
-    "  \"source_revision\": \"@TSUNAMI_SOURCE_REVISION@\",\n"
-    "  \"source_dirty\": @TSUNAMI_SOURCE_DIRTY@,\n"
+    "  \"source_revision\": \"${_ui_revision}\",\n"
+    "  \"source_dirty\": ${_ui_dirty},\n"
+    "  \"source_inventory_scope\": \"package-time-code-and-build-inputs\",\n"
+    "  \"source_dirty_scope\": \"tracked-changes-and-untracked-code-roots\",\n"
+    "  \"source_components\": [${_source_components}],\n"
+    "  \"qt_version\": \"@Qt6_VERSION@\",\n"
+    "  \"build_configuration\": \"${CMAKE_INSTALL_CONFIG_NAME}\",\n"
+    "  \"toolchain_layout\": \"@TSUNAMI_TOOLCHAIN_LAYOUT@\",\n"
+    "  \"toolchain_executables\": [${_tool_hashes}],\n"
     "  \"generator\": \"@CMAKE_GENERATOR@\",\n"
     "  \"compiler\": \"@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@\",\n"
     "  \"system\": \"@CMAKE_SYSTEM_NAME@ @CMAKE_SYSTEM_PROCESSOR@\",\n"
@@ -49,9 +154,9 @@ file(WRITE "${_install_root}/sbom.spdx.json"
     "  \"dataLicense\": \"CC0-1.0\",\n"
     "  \"SPDXID\": \"SPDXRef-DOCUMENT\",\n"
     "  \"name\": \"NskTSH-TsunamiSimUI-@PROJECT_VERSION@\",\n"
-    "  \"documentNamespace\": \"https://github.com/NskTSH/tsunami-ui/spdx/@PROJECT_VERSION@/@TSUNAMI_SOURCE_REVISION@\",\n"
+    "  \"documentNamespace\": \"https://github.com/NskTSH/tsunami-ui/spdx/@PROJECT_VERSION@/${_ui_revision}\",\n"
     "  \"creationInfo\": {\"created\": \"${_created}\", \"creators\": [\"Tool: CMake-@CMAKE_VERSION@\"]},\n"
-    "  \"packages\": [{\"name\":\"TsunamiSimUI\",\"SPDXID\":\"SPDXRef-Package\",\"versionInfo\":\"@PROJECT_VERSION@\",\"downloadLocation\":\"NOASSERTION\",\"filesAnalyzed\":true,\"licenseConcluded\":\"Apache-2.0\",\"licenseDeclared\":\"Apache-2.0\",\"copyrightText\":\"Copyright 2026 NskTSH\"}],\n"
+    "  \"packages\": [{\"name\":\"TsunamiSimUI\",\"SPDXID\":\"SPDXRef-Package\",\"versionInfo\":\"@PROJECT_VERSION@\",\"downloadLocation\":\"NOASSERTION\",\"filesAnalyzed\":true,\"licenseConcluded\":\"NOASSERTION\",\"licenseDeclared\":\"NOASSERTION\",\"copyrightText\":\"NOASSERTION\",\"comment\":\"Aggregate distribution. NskTSH source license: licenses/LICENSE; third-party terms: licenses/third-party.\"}],\n"
     "  \"files\": [\n${_spdx_files}\n  ],\n"
     "  \"relationships\": [\n${_relationships}\n  ]\n"
     "}\n")

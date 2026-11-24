@@ -3,12 +3,19 @@
 #include "model/ApplicationStateRepository.h"
 #include "model/InstalledToolchainDiscovery.h"
 #include "model/Project.h"
+#include "model/ApplicationRetirementCoordinator.h"
 #include "ui/GridScene.h"
 #include "ui/GridViewerWidget.h"
 #include "ui/MainWindow.h"
 
 #include <QCoreApplication>
+#include <QApplication>
+#include <QEventLoop>
+#include <QTimer>
+#include <cstdlib>
+#include <exception>
 #include <QDir>
+#include <QFileInfo>
 #include <QImage>
 #include <QPainter>
 #include <QTemporaryDir>
@@ -55,7 +62,7 @@ WorkspaceRasterLayerPresentation SmokeLayer(
     return layer;
 }
 
-int WorkspaceSmoke()
+int WorkspaceSmokeBody(ApplicationRetirementCoordinator& retirement)
 {
     QTemporaryDir root;
     auto fail = [](const QString& reason) {
@@ -91,8 +98,8 @@ int WorkspaceSmoke()
     const QString documentPath =
         QDir(root.path()).filePath(QStringLiteral("workspace.tsunamiproj"));
     {
-        MainWindow firstWindow(project, firstViewId);
-        MainWindow secondWindow(project, secondViewId);
+        MainWindow firstWindow(project, firstViewId, nullptr, &retirement);
+        MainWindow secondWindow(project, secondViewId, nullptr, &retirement);
         auto* firstViewer = firstWindow.findChild<GridViewerWidget*>();
         auto* secondViewer = secondWindow.findChild<GridViewerWidget*>();
         if (!firstViewer || !secondViewer || project->openViewWindowCount() != 2) {
@@ -134,9 +141,42 @@ int WorkspaceSmoke()
         reopened.view(secondViewId)->layers.front().layerId != secondLayer.id) {
         return fail(QStringLiteral("workspace_reopen"));
     }
-    QTextStream(stdout)
-        << "PORTABLE_UI_WORKSPACE_SMOKE status=PASS windows=2 layers=2\n";
     return 0;
+}
+
+void DrainRetirementBeforeHeadlessReturn(ApplicationRetirementCoordinator& retirement)
+{
+    // No native join/GUI wait: keep the Qt event loop responsive while all
+    // registered owners remain retained. Only smoke/startup-failure use this;
+    // normal visible-window close is D's asynchronous closeReady handshake.
+    QEventLoop loop;
+    QObject::connect(&retirement, &ApplicationRetirementCoordinator::readyToQuit, &loop, &QEventLoop::quit);
+    QTimer deadline; deadline.setSingleShot(true); deadline.setInterval(5000);
+    QObject::connect(&deadline, &QTimer::timeout, &loop, [] {
+        QTextStream(stderr) << "PORTABLE_UI_RETIREMENT status=FAIL reason=native_stop_not_proved\n";
+        std::_Exit(78); // refuse static teardown of unknown/live native workers
+    });
+    retirement.requestApplicationRetirement();
+    if (!retirement.isStopped()) { deadline.start(); loop.exec(); }
+    if (!retirement.isStopped()) std::_Exit(78);
+}
+
+int WorkspaceSmoke()
+{
+    auto* application = qobject_cast<QApplication*>(QCoreApplication::instance());
+    if (!application) return 78;
+    application->setQuitOnLastWindowClosed(false);
+    ApplicationRetirementCoordinator retirement(*application);
+    int result = 78;
+    try { result = WorkspaceSmokeBody(retirement); }
+    catch (const std::exception&) {
+        QTextStream(stderr) << "PORTABLE_UI_WORKSPACE_SMOKE status=FAIL reason=runtime_registration\n";
+    }
+    // The body's real windows are gone. Their abandoned-view fallback retains
+    // Project/runtime until actual stop; even failure returns cannot skip it.
+    DrainRetirementBeforeHeadlessReturn(retirement);
+    if (result == 0) QTextStream(stdout) << "PORTABLE_UI_WORKSPACE_SMOKE status=PASS windows=2 layers=2\n";
+    return result;
 }
 
 } // namespace
@@ -159,12 +199,33 @@ int main(int argc, char* argv[])
     // MainWindow: successful process creation alone cannot distinguish a usable
     // portable build from a loader-error dialog left waiting for user input.
     if (app.arguments().contains(QStringLiteral("--release-smoke"))) {
+        const QDir appDirectory(QCoreApplication::applicationDirPath());
+        const QStringList legacyPaths{QStringLiteral("tools/tsunami-config.exe"),
+            QStringLiteral("tools/tsunami-run.exe"), QStringLiteral("simulator/MacCormackProduction.exe")};
+        int legacyCount = 0;
+        for (const auto& relative : legacyPaths)
+            if (QFileInfo::exists(appDirectory.filePath(relative))) ++legacyCount;
+        const bool consolidated = QFileInfo::exists(appDirectory.filePath(QStringLiteral("simulator/tsunami-cpu.exe")));
+        if ((consolidated && legacyCount != 0) || (legacyCount != 0 && legacyCount != 3)) {
+            QTextStream(stderr) << "PORTABLE_UI_RELEASE_SMOKE status=FAIL reason=mixed_or_incomplete_toolchain\n";
+            return 78;
+        }
+        const QString layout = consolidated ? QStringLiteral("consolidated-cpu")
+            : legacyCount == 3 ? QStringLiteral("legacy-three-tool") : QStringLiteral("viewer");
+        const QString prefix = QStringLiteral("--expected-toolchain-layout=");
+        QStringList expected;
+        for (const auto& argument : app.arguments())
+            if (argument.startsWith(prefix)) expected.push_back(argument.mid(prefix.size()));
+        if (expected.size() > 1 || (!expected.isEmpty() && expected.front() != layout)) {
+            QTextStream(stderr) << "PORTABLE_UI_RELEASE_SMOKE status=FAIL reason=unexpected_toolchain_layout\n";
+            return 78;
+        }
         const RunToolchain toolchain =
             InstalledToolchainDiscovery::discoverAppLocal(
                 QCoreApplication::applicationDirPath());
-        if (toolchain.backendExecutable.isEmpty() ||
+        if (layout != QStringLiteral("viewer") && (toolchain.backendExecutable.isEmpty() ||
             toolchain.configExecutable.isEmpty() ||
-            toolchain.runnerExecutable.isEmpty()) {
+            toolchain.runnerExecutable.isEmpty())) {
             QTextStream(stderr)
                 << "PORTABLE_UI_RELEASE_SMOKE status=FAIL "
                    "reason=app_local_toolchain_missing\n";
@@ -172,16 +233,28 @@ int main(int argc, char* argv[])
         }
         QTextStream(stdout)
             << "PORTABLE_UI_RELEASE_SMOKE status=PASS "
-               "backend=MacCormackProduction\n";
+               "toolchain_layout=" << layout << " solver_required=false app_version="
+            << QCoreApplication::applicationVersion() << '\n';
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--workspace-smoke"))) {
         return WorkspaceSmoke();
     }
 
+    ApplicationRetirementCoordinator retirement(app);
+    app.setQuitOnLastWindowClosed(false);
+    QObject::connect(&app, &QApplication::lastWindowClosed, &retirement,
+        &ApplicationRetirementCoordinator::requestApplicationRetirement);
+    QObject::connect(&retirement, &ApplicationRetirementCoordinator::readyToQuit, &app,
+        &QCoreApplication::quit); // the single normal application quit authority
     auto project = QSharedPointer<Project>::create();
-    MainWindow window(project, project->views().front().id);
-    window.show();
-
+    std::unique_ptr<MainWindow> window;
+    try { window = std::make_unique<MainWindow>(project, project->views().front().id, nullptr, &retirement); }
+    catch (const std::exception&) {
+        QTextStream(stderr) << "UI_STARTUP status=FAIL reason=runtime_registration\n";
+        DrainRetirementBeforeHeadlessReturn(retirement);
+        return 78;
+    }
+    window->show();
     return app.exec();
 }

@@ -1,8 +1,29 @@
 find_program(_signtool signtool REQUIRED)
-file(GLOB _executables
-    "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/*.exe"
-    "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/tools/*.exe"
-    "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/simulator/*.exe")
+set(_binary_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@")
+set(_executables
+    "${_binary_root}/TsunamiSimUI.exe"
+    "${_binary_root}/NskTshSolverHost.exe"
+    "${_binary_root}/tsunami-ui-package-inspect.exe")
+if("@TSUNAMI_TOOLCHAIN_LAYOUT@" STREQUAL "consolidated-cpu")
+    list(APPEND _executables "${_binary_root}/simulator/tsunami-cpu.exe")
+elseif("@TSUNAMI_TOOLCHAIN_LAYOUT@" STREQUAL "legacy-three-tool")
+    list(APPEND _executables
+        "${_binary_root}/tools/tsunami-config.exe"
+        "${_binary_root}/tools/tsunami-run.exe"
+        "${_binary_root}/simulator/MacCormackProduction.exe")
+elseif(NOT "@TSUNAMI_TOOLCHAIN_LAYOUT@" STREQUAL "viewer")
+    message(FATAL_ERROR "Cannot sign an undeclared toolchain layout")
+endif()
+set(_reference_structures_bundled "@TSUNAMI_BUNDLE_COASTAL_STRUCTURES_REFERENCE@")
+if(_reference_structures_bundled)
+    list(APPEND _executables
+        "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/solvers/NskTshCoastalStructuresReference.dll")
+endif()
+foreach(_file IN LISTS _executables)
+    if(NOT EXISTS "${_file}" OR IS_DIRECTORY "${_file}" OR IS_SYMLINK "${_file}")
+        message(FATAL_ERROR "Required application signing target is missing or unsafe: ${_file}")
+    endif()
+endforeach()
 foreach(_file IN LISTS _executables)
     execute_process(
         COMMAND "${_signtool}" sign /sha1 "@TSUNAMI_SIGNING_CERT_SHA1@"

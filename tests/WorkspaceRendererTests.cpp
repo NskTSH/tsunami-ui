@@ -1,7 +1,15 @@
 #include "ui/GridScene.h"
 #include "ui/GridViewerWidget.h"
 #include "ui/MainWindow.h"
+#include "UiRetirementTestOwner.h"
+#include "ui/ParameterEditorWidget.h"
+#include "ui/SimulationRunnerWidget.h"
 #include "model/Project.h"
+#include "model/ParameterSet.h"
+#include "model/GridDataset.h"
+#include "io/AsyncGridLoader.h"
+#include "ui/WorkspaceMapTools.h"
+#include "geo/TileProvider.h"
 
 #include <QColor>
 #include <QCryptographicHash>
@@ -12,7 +20,20 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QLabel>
+#include <QTableWidget>
+#include <QApplication>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QUuid>
+#include <QCloseEvent>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTimer>
 #include <QTemporaryDir>
+#include <QNetworkReply>
+#include <QGraphicsPixmapItem>
+#include <QGraphicsView>
 #include <QtTest>
 
 #include <algorithm>
@@ -125,6 +146,51 @@ QString CreateTwoFieldPackage(QTemporaryDir& root)
     return package;
 }
 
+QString WriteInundationPackage(QTemporaryDir& root, const QString& mode)
+{
+    const QString package = CreateTwoFieldPackage(root);
+    if (package.isEmpty()) return {};
+    QFile manifestFile(QDir(package).filePath("run_manifest.json"));
+    if (!manifestFile.open(QIODevice::ReadOnly)) return {};
+    auto manifest = QJsonDocument::fromJson(manifestFile.readAll()).object();
+    manifestFile.close();
+    QStringList ids{"arrival", "initial-land"};
+    QStringList types{"first_inundation_arrival_time", "land_mask"};
+    QList<QByteArray> values{"0 7\n9 0\n", "1 1\n0 1\n"};
+    if (mode != "missing") {
+        ids.push_back("observed-wet"); types.push_back("inundation_extent_mask");
+        values.push_back("1 0\n1 1\n");
+    }
+    if (mode == "ambiguous") {
+        ids.push_back("another-extent"); types.push_back("inundation_extent_mask");
+        values.push_back("1 0\n1 1\n");
+    }
+    QByteArray index = QString("NSKTSH-RESULT-INDEX-V1\nschema_version=1\nrun_id=%1\ndataset_count=%2\n")
+        .arg(manifest.value("run_id").toString()).arg(ids.size()).toUtf8();
+    QJsonArray artifacts;
+    for (qsizetype i = 0; i < ids.size(); ++i) {
+        const QString path = "results/" + ids.at(i) + ".txt";
+        if (!WriteBytes(QDir(package).filePath(path), values.at(i))) return {};
+        artifacts.append(Artifact(ids.at(i), path, values.at(i), QJsonArray{2, 2}));
+        const bool wrongEpoch = mode == "wrong-epoch" && types.at(i) == "inundation_extent_mask";
+        const QString prefix = QString("dataset.%1.").arg(i);
+        const auto append = [&index, &prefix](const QString& key, const QString& value) {
+            index += (prefix + key + '=' + value + '\n').toUtf8();
+        };
+        append("id", ids.at(i)); append("artifact_id", ids.at(i)); append("dataset_type", types.at(i));
+        append("timestep", wrongEpoch ? "19" : "20"); append("time_seconds", wrongEpoch ? "9.5" : "10");
+        append("rows", "2"); append("columns", "2"); append("orientation", "x_rows_y_columns");
+        append("dtype", "float64"); append("units", i == 0 ? "s" : "1");
+        append("horizontal_crs", "EPSG:32654"); append("vertical_datum", "MSL");
+        append("sha256", Sha256(values.at(i)));
+    }
+    artifacts.append(Artifact("result_index", "results/index.v1", index,
+        QJsonArray{ids.size()}, "result-index-v1"));
+    manifest.insert("artifacts", artifacts);
+    return WriteBytes(QDir(package).filePath("results/index.v1"), index) &&
+        WriteBytes(QDir(package).filePath("run_manifest.json"), QJsonDocument(manifest).toJson()) ? package : QString();
+}
+
 std::shared_ptr<FrameData> Frame(const double value,
                                  const double minimum = 0.0,
                                  const double maximum = 1.0,
@@ -173,13 +239,308 @@ QColor RenderCenter(GridScene& scene)
 class WorkspaceRendererTests final : public QObject
 {
     Q_OBJECT
+private:
+    UiRetirementTestOwner retirement_;
+private slots:
+    void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
 
 private slots:
+    void sharedGridRequestsPublishOnlyNewest_data();
+    void sharedGridRequestsPublishOnlyNewest();
+    void failedRunInputRestorationReleasesLaunch_data();
+    void failedRunInputRestorationReleasesLaunch();
+    void cartesianRegistrationRejectsMapTiles();
+    void smallPhysicalValuesRemainVisible();
+    void inundationSupportMasksPreserveObservedZero();
+    void windowLoadsInundationSupportMasks_data();
+    void windowLoadsInundationSupportMasks();
+    void hoverAndGaugeUseCellCenters();
     void twoViewsKeepIndependentOrderPaletteRangeAndBlend();
     void invalidReplacementIsTransactional();
     void sharedProjectCacheAndTwoViewPersistence();
     void realWindowsShareDataButKeepIndependentRenderState();
+    void parameterEditorsRejectInvalidCellsAndShareChanges();
+    void cflEstimateUsesGridAndRemainsAdvisory();
+    void unresolvedProjectInputsDisableEditingUntilRepaired();
+    void closingLastViewHonorsCancelAndSavesParameters();
 };
+
+void WorkspaceRendererTests::sharedGridRequestsPublishOnlyNewest_data()
+{
+    QTest::addColumn<bool>("newestFinishesFirst");
+    QTest::newRow("B-then-A") << true;
+    QTest::newRow("A-then-B") << false;
+}
+
+void WorkspaceRendererTests::sharedGridRequestsPublishOnlyNewest()
+{
+    QFETCH(bool, newestFinishesFirst);
+    QTemporaryDir root;
+    const QString oldPath = root.filePath("old.z");
+    const QString newPath = root.filePath("new.z");
+    QVERIFY(WriteBytes(oldPath, "1 2\n3 4\n"));
+    QVERIFY(WriteBytes(newPath, "5 6 7\n"));
+    auto project = QSharedPointer<Project>::create();
+    MainWindow first(project, {}, nullptr, retirement_.coordinator());
+    MainWindow second(project, project->addView(), nullptr, retirement_.coordinator());
+    first.loadBathymetry(oldPath);
+    auto* oldLoader = first.gridLoader_.data();
+    QVERIFY(oldLoader && oldLoader->wait(10000));
+    second.loadBathymetry(newPath);
+    auto* newLoader = second.gridLoader_.data();
+    QVERIFY(newLoader && newLoader->wait(10000));
+    QSignalSpy oldFinished(oldLoader, &AsyncGridLoader::loadFinished);
+    QSignalSpy newFinished(newLoader, &AsyncGridLoader::loadFinished);
+    // Deliver actual worker completions in a deterministic order, without
+    // timing-dependent sleeps or replacing the production loaders.
+    QCoreApplication::sendPostedEvents(newestFinishesFirst ? newLoader : oldLoader, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(newestFinishesFirst ? oldLoader : newLoader, QEvent::MetaCall);
+    QCOMPARE(oldFinished.size(), 1);
+    QCOMPARE(newFinished.size(), 1);
+    QVERIFY(!oldFinished.front().front().toBool());
+    QVERIFY(newFinished.front().front().toBool());
+    QCOMPARE(project->bathymetryPath(), newPath);
+    QCOMPARE(project->gridDataset()->rows(), 1);
+    QCOMPARE(project->gridDataset()->cols(), 3);
+    QCOMPARE(project->gridDataset()->value(0, 0), 5.0);
+    QVERIFY(!first.gridLoader_ && !second.gridLoader_);
+}
+
+void WorkspaceRendererTests::failedRunInputRestorationReleasesLaunch_data()
+{
+    QTest::addColumn<QString>("failure");
+    QTest::newRow("missing-par") << QStringLiteral("par");
+    QTest::newRow("missing-grid") << QStringLiteral("grid");
+    QTest::newRow("cancel-grid-publication") << QStringLiteral("cancel");
+    QTest::newRow("second-restore-missing-par") << QStringLiteral("second-par");
+}
+
+void WorkspaceRendererTests::failedRunInputRestorationReleasesLaunch()
+{
+    QFETCH(QString, failure);
+    QTemporaryDir root;
+    const QString originalPar = root.filePath("original.par");
+    const QString replacementPar = root.filePath("replacement.par");
+    const QString gridPath = root.filePath("original.z");
+    ParameterSet replacement;
+    replacement.setTimesteps(123);
+    QVERIFY(replacement.saveToFile(replacementPar));
+    auto project = QSharedPointer<Project>::create();
+    QVERIFY(project->parameterSet()->saveToFile(originalPar));
+    QVERIFY(WriteBytes(gridPath, "1 2\n3 4\n"));
+    QVERIFY(project->gridDataset()->loadZ(gridPath));
+    project->setParFilePath(originalPar);
+    project->setBathymetryPath(gridPath);
+    auto profile = project->runProfile();
+    const QString self = QCoreApplication::applicationFilePath();
+    profile.engine = RunEngine::CommandLine;
+    profile.toolchain = {self, self, self};
+    QVERIFY(project->setRunProfile(profile));
+    const auto originalParameters = project->parameterSet()->toSnapshot();
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    auto* runner = window.findChild<SimulationRunnerWidget*>();
+    QVERIFY(runner && runner->projectInputsAvailable());
+    auto* launch = runner->findChild<QPushButton*>("launchSimulationButton");
+    QVERIFY(launch && launch->isEnabled());
+    // A repeating timer also closes a modal warning entered from a queued
+    // completion, independently of which event Qt dispatches first.
+    QTimer closeWarning;
+    connect(&closeWarning, &QTimer::timeout, &window, [&window]() {
+        if (auto* dialog = window.findChild<QMessageBox*>()) dialog->accept();
+    });
+    closeWarning.start(10);
+    runner->restoreRunInputsRequested(failure == "par" ? root.filePath("missing.par") : replacementPar,
+        failure == "grid" ? root.filePath("missing.z") : gridPath);
+    if (failure != "par") {
+        QVERIFY(window.restoringRunInputs_);
+        QVERIFY(!runner->projectInputsAvailable());
+        QVERIFY(!launch->isEnabled());
+        QVERIFY(window.gridLoader_ && window.gridLoader_->wait(10000));
+        if (failure == "cancel") {
+            auto* cancel = window.findChild<QPushButton*>("cancelDataLoadingButton");
+            QVERIFY(cancel);
+            cancel->click();
+        }
+        if (failure == "second-par")
+            runner->restoreRunInputsRequested(root.filePath("missing.par"), gridPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.gridLoader_, 10000);
+    }
+    QVERIFY(!window.restoringRunInputs_);
+    QVERIFY(window.pendingRunParameters_.isEmpty());
+    QVERIFY(window.pendingRunParameterPath_.isEmpty());
+    QVERIFY(runner->projectInputsAvailable());
+    QVERIFY(launch->isEnabled());
+    QCOMPARE(project->parameterSet()->toSnapshot(), originalParameters);
+    QCOMPARE(project->parFilePath(), originalPar);
+    QCOMPARE(project->bathymetryPath(), gridPath);
+    QCOMPARE(project->gridDataset()->value(0, 0), 1.0);
+}
+
+void WorkspaceRendererTests::cartesianRegistrationRejectsMapTiles()
+{
+    QTemporaryDir root;
+    ParameterSet parameters;
+    GridDataset grid;
+    GridDataset::ParsedGrid parsed;
+    parsed.rows = parsed.cols = 2;
+    parsed.data = {{1, 1}, {1, 1}};
+    parsed.georeferenced = true;
+    parsed.xllCorner = 500000; parsed.yllCorner = 6000000; parsed.cellSize = 10;
+    grid.applyParsedData(std::move(parsed));
+    TileProvider provider;
+    provider.setCacheDir(root.path());
+    GridScene scene;
+    scene.setParameterSet(&parameters);
+    scene.setTileProvider(&provider);
+    scene.setGridDataset(&grid);
+    auto layer = Layer("cartesian", Frame(1), "ocean", "normal", 5);
+    layer.horizontalCrs = "EPSG:32654";
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    QCOMPARE(provider.findChildren<QNetworkReply*>().size(), 0);
+    QPixmap tile(2, 2); tile.fill(Qt::red);
+    scene.onTileReady(0, 0, 0, tile);
+    for (auto* item : scene.items()) QVERIFY(item->zValue() != 0);
+    // An explicit Cartesian result must also veto tiles when edited project
+    // parameters claim spherical coordinates and the numbers look like degrees.
+    auto geographic = grid.takeParsedData();
+    geographic.xllCorner = 10; geographic.yllCorner = 20; geographic.cellSize = 0.5;
+    grid.applyParsedData(std::move(geographic));
+    parameters.setCoordSystem(CoordSystem::Spherical);
+    scene.rebuildRaster();
+    QCOMPARE(provider.findChildren<QNetworkReply*>().size(), 0);
+    scene.onTileReady(0, 0, 0, tile);
+    for (auto* item : scene.items()) QVERIFY(item->zValue() != 0);
+    // Geographic placement remains available, tested without network access.
+    scene.setTileProvider(nullptr);
+    layer.horizontalCrs = "EPSG:4326";
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    scene.onTileReady(0, 0, 0, tile);
+    const auto items = scene.items();
+    QVERIFY(std::any_of(items.begin(), items.end(), [](auto* item) { return item->zValue() == 0; }));
+}
+
+void WorkspaceRendererTests::smallPhysicalValuesRemainVisible()
+{
+    GridScene scene;
+    auto frame = Frame(1e-7, -1e-7, 1e-7);
+    frame->values = {-1e-7, 0, 1e-7, 1e-7};
+    auto layer = Layer("velocity_u", frame, "diverging", "normal", 5);
+    layer.rangeMinimum = -1e-7; layer.rangeMaximum = 1e-7;
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(scene.items().front());
+    QVERIFY(item);
+    const QImage pixels = item->pixmap().toImage();
+    QCOMPARE(pixels.pixelColor(0, 0), QColor(0, 0, 200));
+    QCOMPARE(pixels.pixelColor(1, 0), QColor(255, 255, 255));
+    QCOMPARE(pixels.pixelColor(0, 1), QColor(200, 0, 0));
+    layer.zeroIsTransparent = true;
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    item = qgraphicsitem_cast<QGraphicsPixmapItem*>(scene.items().front());
+    QVERIFY(item);
+    QCOMPARE(item->pixmap().toImage().pixelColor(1, 0).alpha(), 0);
+    QCOMPARE(item->pixmap().toImage().pixelColor(0, 0).alpha(), 255);
+}
+
+void WorkspaceRendererTests::hoverAndGaugeUseCellCenters()
+{
+    QTemporaryDir root;
+    const QString path = root.filePath("registered.asc");
+    QVERIFY(WriteBytes(path, "ncols 3\nnrows 3\nxllcorner 100\nyllcorner 200\ncellsize 10\n"
+        "NODATA_value -9999\n-1 -1 -1\n-1 -1 -1\n-1 -1 -1\n"));
+    GridDataset grid;
+    QVERIFY(grid.loadASC(path));
+    ParameterSet parameters;
+    parameters.setDeltaXStep(10); parameters.setDeltaYStep(10);
+    GridViewerWidget viewer;
+    viewer.setParameterSet(&parameters);
+    viewer.setGridDataset(&grid);
+    viewer.resize(800, 600);
+    viewer.show();
+    QCoreApplication::processEvents();
+    auto* view = viewer.findChild<QGraphicsView*>();
+    QVERIFY(view);
+    QTest::mouseMove(view->viewport(), view->mapFromScene(QPointF(0.1, 0.1)));
+    const auto labels = viewer.findChildren<QLabel*>();
+    QVERIFY(std::any_of(labels.begin(), labels.end(), [](auto* label) {
+        return label->text().contains("105.0000, 225.0000");
+    }));
+    QPointF gauge;
+    QVERIFY(viewer.mapTools()->gaugeCoordinateAt(QPointF(0.1, 0.1), &gauge));
+    QCOMPARE(gauge, QPointF(grid.worldX(0), grid.worldY(0)));
+    QCOMPARE(gauge, QPointF(105, 225));
+}
+
+void WorkspaceRendererTests::inundationSupportMasksPreserveObservedZero()
+{
+    GridScene scene;
+    auto field = Frame(0, 0, 9);
+    field->values = {0, 7, 9, 0};
+    auto land = Frame(1); land->values = {1, 1, 0, 1};
+    auto extent = Frame(1); extent->values = {1, 0, 1, 1};
+    auto layer = Layer("arrival", field, "hot", "normal", 5);
+    layer.supportMasks = {land, nullptr};
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    QVERIFY(scene.items().isEmpty()); // In-flight masks never imply valid support.
+    layer.supportMasks = {land, extent};
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(scene.items().front());
+    QVERIFY(item);
+    const auto image = item->pixmap().toImage();
+    QCOMPARE(image.pixelColor(0, 0).alpha(), 255); // Observed arrival at t=0.
+    QCOMPARE(image.pixelColor(1, 1).alpha(), 255);
+    QCOMPARE(image.pixelColor(1, 0).alpha(), 0);   // Extent excludes a nonzero value.
+    QCOMPARE(image.pixelColor(0, 1).alpha(), 0);   // Land excludes a nonzero value.
+    auto replacementExtent = Frame(1);
+    layer.supportMasks = {land, replacementExtent};
+    QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+    item = qgraphicsitem_cast<QGraphicsPixmapItem*>(scene.items().front());
+    QVERIFY(item);
+    QCOMPARE(item->pixmap().toImage().pixelColor(1, 0).alpha(), 255); // Cache key includes masks.
+    layer.supportMasks = {Frame(1, 0, 1, 3, 2)};
+    QVERIFY(!scene.setWorkspaceRasterLayers({layer})); // Bad support cannot replace accepted state.
+}
+
+void WorkspaceRendererTests::windowLoadsInundationSupportMasks_data()
+{
+    QTest::addColumn<QString>("mode");
+    for (const auto& mode : {"valid", "missing", "ambiguous", "wrong-epoch"})
+        QTest::newRow(mode) << QString::fromLatin1(mode);
+}
+
+void WorkspaceRendererTests::windowLoadsInundationSupportMasks()
+{
+    QFETCH(QString, mode);
+    QTemporaryDir root;
+    const QString package = WriteInundationPackage(root, mode);
+    QVERIFY(!package.isEmpty());
+    auto project = QSharedPointer<Project>::create();
+    QString error;
+    auto* dataset = project->resultDatasetForPath(package, &error);
+    QVERIFY2(dataset, qPrintable(error));
+    dataset->setCacheByteBudget(0); // Exercise asynchronous weak handoffs, not a warm cache.
+    const QString layer = project->addResultLayer(dataset->runId(), package, "arrival");
+    QVERIFY(!layer.isEmpty());
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    auto* scene = window.gridViewer_->scene();
+    QTRY_VERIFY_WITH_TIMEOUT(window.gridViewer_->activeFrame(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!project->resultFrameLoading(package, "initial-land"), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!project->resultFrameLoading(package, "observed-wet"), 10000);
+    QGraphicsPixmapItem* raster = nullptr;
+    for (auto* item : scene->items()) {
+        if (auto* pixmap = qgraphicsitem_cast<QGraphicsPixmapItem*>(item)) raster = pixmap;
+    }
+    if (mode != "valid") {
+        QVERIFY(!raster); // Missing/ambiguous/stale evidence is not a transparent-zero heuristic.
+        return;
+    }
+    QVERIFY(raster);
+    const auto image = raster->pixmap().toImage();
+    QCOMPARE(image.pixelColor(0, 0).alpha(), 255);
+    QCOMPARE(image.pixelColor(1, 1).alpha(), 255);
+    QCOMPARE(image.pixelColor(1, 0).alpha(), 0);
+    QCOMPARE(image.pixelColor(0, 1).alpha(), 0);
+    QCOMPARE(dataset->cachedBytes(), 0ULL);
+}
 
 void WorkspaceRendererTests::twoViewsKeepIndependentOrderPaletteRangeAndBlend()
 {
@@ -401,8 +762,8 @@ void WorkspaceRendererTests::realWindowsShareDataButKeepIndependentRenderState()
                                      &error));
 
     {
-        MainWindow firstWindow(project, firstViewId);
-        MainWindow secondWindow(project, secondViewId);
+        MainWindow firstWindow(project, firstViewId, nullptr, retirement_.coordinator());
+        MainWindow secondWindow(project, secondViewId, nullptr, retirement_.coordinator());
         QCOMPARE(project->openViewWindowCount(), 2);
         auto* firstViewer = firstWindow.findChild<GridViewerWidget*>();
         auto* secondViewer = secondWindow.findChild<GridViewerWidget*>();
@@ -418,5 +779,139 @@ void WorkspaceRendererTests::realWindowsShareDataButKeepIndependentRenderState()
     QCOMPARE(project->openViewWindowCount(), 0);
 }
 
-QTEST_MAIN(WorkspaceRendererTests)
+void WorkspaceRendererTests::parameterEditorsRejectInvalidCellsAndShareChanges()
+{
+    ParameterSet parameters;
+    SourceParams source;
+    source.name = QStringLiteral("Source_1");
+    source.centerX = 12.123456789012344;
+    source.radius1 = 3.0;
+    source.radius2 = 2.0;
+    parameters.addSource(source);
+    ParameterEditorWidget first(&parameters);
+    ParameterEditorWidget second(&parameters);
+    auto* table = first.findChild<QTableWidget*>(QStringLiteral("sourceTable"));
+    auto* otherTable = second.findChild<QTableWidget*>(QStringLiteral("sourceTable"));
+    auto* message = first.findChild<QLabel*>(QStringLiteral("sourceValidationMessage"));
+    QVERIFY(table && otherTable && message);
+    QSignalSpy changes(&parameters, &ParameterSet::parameterChanged);
+    const auto original = parameters.toSnapshot();
+    for (const auto& text : {QStringLiteral("oops"), QStringLiteral("nan"),
+                             QStringLiteral("inf"), QStringLiteral("12tail")}) {
+        table->item(0, 2)->setText(text);
+        QCOMPARE(parameters.toSnapshot(), original);
+        QCOMPARE(changes.count(), 0);
+        QVERIFY(!message->text().isEmpty());
+        QCOMPARE(table->item(0, 2)->text(), QString::number(source.centerX, 'g', 17));
+    }
+    table->item(0, 1)->setText(QStringLiteral("1"));
+    table->item(0, 4)->setText(QStringLiteral("0"));
+    QCOMPARE(parameters.toSnapshot(), original);
+    QCOMPARE(changes.count(), 0);
+    table->item(0, 2)->setText(QStringLiteral("23.5"));
+    QCOMPARE(parameters.sources().front().centerX, 23.5);
+    QCOMPARE(otherTable->item(0, 2)->text(), QStringLiteral("23.5"));
+    QCOMPARE(changes.count(), 1);
+    QVERIFY(message->text().isEmpty());
+
+    QString error;
+    QVERIFY(!first.loadFromFile(QStringLiteral("missing-input.par"), &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(parameters.sources().front().centerX, 23.5);
+}
+
+void WorkspaceRendererTests::cflEstimateUsesGridAndRemainsAdvisory()
+{
+    ParameterSet parameters;
+    ParameterEditorWidget editor(&parameters);
+    GridDataset grid;
+    GridDataset::ParsedGrid parsed;
+    parsed.rows = 1;
+    parsed.cols = 2;
+    parsed.data = {{100.0, 900.0}};
+    grid.applyParsedData(std::move(parsed));
+    editor.setGridDataset(&grid);
+    auto* label = editor.findChild<QLabel*>(QStringLiteral("cflEstimateLabel"));
+    QVERIFY(label);
+    QVERIFY(label->text().contains(QString::number(parameters.computeCFL(900.0), 'f', 4)));
+    QVERIFY(label->text().contains(QStringLiteral("estimate")));
+    QVERIFY(!label->text().contains(QStringLiteral("[OK]")));
+    parameters.setCoordSystem(CoordSystem::Spherical);
+    QVERIFY(label->text().contains(QStringLiteral("Unavailable")));
+}
+
+void WorkspaceRendererTests::unresolvedProjectInputsDisableEditingUntilRepaired()
+{
+    QTemporaryDir root;
+    const QString parPath = root.filePath(QStringLiteral("missing.par"));
+    const QString documentPath = root.filePath(QStringLiteral("legacy.tsunamiproj"));
+    QVERIFY(WriteBytes(documentPath, QJsonDocument(QJsonObject{
+        {QStringLiteral("parFile"), parPath}}).toJson()));
+    auto project = QSharedPointer<Project>::create();
+    QVERIFY(project->loadProject(documentPath));
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    auto* editor = window.findChild<ParameterEditorWidget*>();
+    auto* runner = window.findChild<SimulationRunnerWidget*>();
+    QVERIFY(editor && runner);
+    QVERIFY(!editor->isEnabled());
+    QVERIFY(runner->isEnabled()); // History/cancellation remain reachable.
+    QVERIFY(!runner->projectInputsAvailable());
+    ParameterSet replacement;
+    replacement.setTimesteps(123);
+    QVERIFY(replacement.saveToFile(parPath));
+    QVERIFY(editor->loadFromFile(parPath));
+    project->setParFilePath(parPath);
+    QVERIFY(editor->isEnabled());
+    QVERIFY(runner->projectInputsAvailable());
+    QCOMPARE(editor->parameterSet()->timesteps(), 123);
+    QVERIFY(project->loadWarnings().isEmpty());
+}
+
+void WorkspaceRendererTests::closingLastViewHonorsCancelAndSavesParameters()
+{
+    QTemporaryDir root;
+    const QString path = root.filePath(QStringLiteral("close-save.tsunamiproj"));
+    auto project = QSharedPointer<Project>::create();
+    QVERIFY(project->saveProject(path));
+    UiRetirementObservedWindow window(project, {}, nullptr, retirement_.coordinator());
+    project->parameterSet()->setTimesteps(4567);
+    QTimer::singleShot(0, &window, [&window]() {
+        if (auto* dialog = window.findChild<QMessageBox*>())
+            dialog->button(QMessageBox::Cancel)->click();
+    });
+    QCloseEvent cancelled;
+    QApplication::sendEvent(&window, &cancelled);
+    QVERIFY(!cancelled.isAccepted());
+    QCOMPARE(window.acceptedCloseCount(), 0);
+    QVERIFY(project->ioRetirementGroup()->isAdmissionOpen());
+    QVERIFY(project->isDirty());
+    QCOMPARE(project->parameterSet()->timesteps(), 4567);
+
+    QTimer::singleShot(0, &window, [&window]() {
+        if (auto* dialog = window.findChild<QMessageBox*>())
+            dialog->button(QMessageBox::Save)->click();
+    });
+    QCloseEvent saved;
+    QApplication::sendEvent(&window, &saved);
+    QTRY_COMPARE_WITH_TIMEOUT(window.acceptedCloseCount(), 1, 15000);
+    QVERIFY(!project->isDirty());
+    Project reopened;
+    QVERIFY(reopened.loadProject(path));
+    QCOMPARE(reopened.parameterSet()->timesteps(), 4567);
+}
+
+int main(int argc, char** argv)
+{
+    QApplication application(argc, argv);
+    QTemporaryDir settings;
+    if (!settings.isValid()) return 2;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setApplicationName(QStringLiteral("TsunamiUiWidgetTest-") +
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    WorkspaceRendererTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "WorkspaceRendererTests.moc"

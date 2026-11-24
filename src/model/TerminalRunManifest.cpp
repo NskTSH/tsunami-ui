@@ -50,18 +50,6 @@ bool ExactKeys(const QJsonObject& object, const QSet<QString>& expected)
     return actual == expected;
 }
 
-QString HashFile(QFile& file)
-{
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    while (!file.atEnd()) {
-        const QByteArray block = file.read(1024 * 1024);
-        if (block.isEmpty() && file.error() != QFile::NoError)
-            return {};
-        hash.addData(block);
-    }
-    return QString::fromLatin1(hash.result().toHex());
-}
-
 int ExpectedExitCode(const QString& status)
 {
     if (status == QStringLiteral("completed")) return 0;
@@ -80,9 +68,14 @@ int ExpectedExitCode(const QString& status)
 
 TerminalRunManifest TerminalRunManifest::load(const QString& packageDirectory,
                                               const QString& expectedRunId,
-                                              const ManifestVerification verification)
+                                              const ManifestVerification verification,
+                                              const LoadControl& control)
 {
     TerminalRunManifest result;
+    if (control.isCancelled()) {
+        result.error_ = QStringLiteral("result loading cancelled");
+        return result;
+    }
     result.packageDirectory_ = QFileInfo(packageDirectory).absoluteFilePath();
     const QString manifestPath =
         QDir(result.packageDirectory_).filePath(QStringLiteral("run_manifest.json"));
@@ -102,11 +95,15 @@ TerminalRunManifest TerminalRunManifest::load(const QString& packageDirectory,
             .arg(file.errorString());
         return result;
     }
-    const QByteArray bytes = file.read(MaximumDocumentBytes + 1);
-    if (bytes.size() != info.size()) {
-        result.error_ = QStringLiteral("terminal manifest could not be read completely");
+    QByteArray bytes;
+    if (!LoadIo::ReadDocument(file, MaximumDocumentBytes, bytes, control,
+                              QStringLiteral("manifest_read")) || bytes.size() != info.size()) {
+        result.error_ = control.isCancelled() ? QStringLiteral("result loading cancelled")
+            : QStringLiteral("terminal manifest could not be read completely");
         return result;
     }
+    result.manifestSha256_ = QString::fromLatin1(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
@@ -142,6 +139,29 @@ TerminalRunManifest TerminalRunManifest::load(const QString& packageDirectory,
     if (!root.value(QStringLiteral("run_id")).isString()) {
         result.error_ = QStringLiteral("terminal manifest run_id is missing");
         return result;
+    }
+    if (!root.value(QStringLiteral("effective_config")).isObject()) {
+        result.error_ = QStringLiteral("terminal manifest effective_config is not an object");
+        return result;
+    }
+    result.effectiveConfig_ = root.value(QStringLiteral("effective_config")).toObject();
+    // Recognized v2/v3 producers cannot opt into legacy admission by deleting or
+    // relabelling their typed request. Check the same immutable parsed bytes
+    // here so the rule applies to raster, gauge and native readers alike.
+    const auto producerInterface = root.value(QStringLiteral("build")).toObject().value(QStringLiteral("interface")).toString();
+    if (producerInterface == QStringLiteral("nsktsh-solver-c-abi-v2") || producerInterface == QStringLiteral("nsktsh-solver-c-abi-v3")) {
+        const int abi = producerInterface == QStringLiteral("nsktsh-solver-c-abi-v3") ? 3 : 2;
+        const auto policy = result.effectiveConfig_.value(QStringLiteral("solver_output"));
+        const auto output = policy.toObject();
+        if (!policy.isObject() || output.value(QStringLiteral("format")).toString() !=
+                QStringLiteral("nsktsh-solver-output-request") ||
+            output.value(QStringLiteral("schema_version")) != QJsonValue(1) ||
+            output.value(QStringLiteral("abi_version")) != QJsonValue(abi) ||
+            (abi == 3 && !output.value(QStringLiteral("building_load_request")).isObject()) ||
+            (abi == 2 && output.contains(QStringLiteral("building_load_request")))) {
+            result.error_ = QStringLiteral("Solver ABI v%1 result is missing its valid typed output request.").arg(abi);
+            return result;
+        }
     }
     result.runId_ = root.value(QStringLiteral("run_id")).toString();
     static const QRegularExpression runIdPattern(
@@ -217,6 +237,10 @@ TerminalRunManifest TerminalRunManifest::load(const QString& packageDirectory,
     QSet<QString> ids;
     QSet<QString> paths;
     for (const QJsonValue& value : artifactsValue.toArray()) {
+        if (control.isCancelled()) {
+            result.error_ = QStringLiteral("result loading cancelled");
+            return result;
+        }
         if (!value.isObject()) {
             result.error_ = QStringLiteral("terminal artifact entry is not an object");
             return result;
@@ -287,13 +311,17 @@ TerminalRunManifest TerminalRunManifest::load(const QString& packageDirectory,
             }
             QFile artifactFile(artifactInfo.absoluteFilePath());
             if (!artifactFile.open(QIODevice::ReadOnly) ||
-                HashFile(artifactFile) != artifact.sha256) {
-                result.error_ = QStringLiteral("terminal artifact hash changed: %1")
-                    .arg(artifact.id);
+                LoadIo::HashFile(artifactFile, control, QStringLiteral("artifact_hash")) != artifact.sha256) {
+                result.error_ = control.isCancelled() ? QStringLiteral("result loading cancelled")
+                    : QStringLiteral("terminal artifact hash changed: %1").arg(artifact.id);
                 return result;
             }
         }
         result.artifacts_.append(artifact);
+    }
+    if (control.isCancelled()) {
+        result.error_ = QStringLiteral("result loading cancelled");
+        return result;
     }
     result.artifactsVerified_ =
         verification == ManifestVerification::VerifyArtifacts;

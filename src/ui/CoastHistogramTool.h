@@ -1,10 +1,13 @@
 #pragma once
 
+#include "AnalysisExport.h"
+
 #include <QWidget>
 #include <vector>
 #include <QCheckBox>
 
 class QLabel;
+class QToolButton;
 class GridDataset;
 
 // Displays a bar chart of max wave heights along a coastline region
@@ -17,6 +20,21 @@ public:
 
     void setGridDataset(GridDataset* grid);
     void setMinDepth(double d);
+    void setResultContext(const QString& label, const QString& units, bool supported);
+    QString resultContext() const { return resultContext_; }
+    void setAnalysisContext(const AnalysisContext& context);
+    AnalysisContext analysisContext() const;
+    struct DisplayedSample {
+        int displayIndex = 0;
+        int row = 0;
+        int column = 0;
+        int componentId = 0;
+        double value = 0.0;
+    };
+    QVector<DisplayedSample> displayedSamples() const;
+    QVector<AnalysisCurve> exportCurves() const;
+    bool exportCsv(const QString& path, QString* error = nullptr) const;
+    bool exportGraph(const QString& path, QString* error = nullptr) const;
 
     // Set the rectangular region (in grid coordinates) and eta_max data
     void setRegion(int rowMin, int rowMax, int colMin, int colMax);
@@ -58,8 +76,15 @@ private:
 
     std::vector<CoastNode> findCoastNodes();
     std::vector<CoastNode> orderCoastNodes(const std::vector<CoastNode> &nodes);
+    void updateInfoLabel();
+    void chooseExport(const QString& format);
 
     int droppedComponentCount_ = 0;
+    int displayedNodeCount_ = 0;
+    QString resultContext_;
+    QString resultUnits_ = QStringLiteral("m");
+    AnalysisContext analysisContext_;
+    bool resultSupported_ = true;
     double globalMaxEta_ = 0;
     int selectionId_ = 0;
 
@@ -86,6 +111,7 @@ private:
 
     std::vector<CoastNode> coastNodes_;
     QLabel* infoLabel_ = nullptr;
+    QToolButton* exportButton_ = nullptr;
 
     QCheckBox* showCoastlineCheckBox_ = nullptr;
 };
