@@ -6,6 +6,13 @@ endif()
 get_filename_component(_report_directory "${REPORT_PATH}" DIRECTORY)
 file(MAKE_DIRECTORY "${_report_directory}")
 file(WRITE "${REPORT_PATH}" "")
+# Temporary files of the test go to the build tree, never to the user's TEMP;
+# the cleanup test removes them after the run.
+get_filename_component(_scratch "${_report_directory}/../test-scratch" ABSOLUTE)
+file(MAKE_DIRECTORY "${_scratch}")
+file(TO_NATIVE_PATH "${_scratch}" _scratch_native)
+set(ENV{TEMP} "${_scratch_native}")
+set(ENV{TMP} "${_scratch_native}")
 set(_arguments)
 if(DEFINED TEST_SIMULATOR)
     list(APPEND _arguments --simulator "${TEST_SIMULATOR}")

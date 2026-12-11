@@ -1,6 +1,7 @@
 #include "ui/DomainBuilderWidget.h"
 #include "model/PreparedDomain.h"
 #include "model/LocalDomainPreparation.h"
+#include "UiRetirementTestOwner.h"
 
 #include <QCheckBox>
 #include <QDir>
@@ -37,10 +38,12 @@ void configure(DomainBuilderWidget& widget, const QString& input, const QString&
 class LocalDomainBuilderWorkflowTests : public QObject
 {
     Q_OBJECT
+    UiRetirementTestOwner retirement_;
 private slots:
+    void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
     void actualPrepareButtonWorksWithoutSolverTool();
     void actualCancelButtonDoesNotPublishOrReplaceLiveDomain();
-    void destroyingBusyPreparationJoinsTheWorker();
+    void destroyingBusyPreparationRetiresTheWorker();
     void pureValidationDoesNotMaterializeOrRemoveDefinitionFiles();
     void pathPolicyPrecedesCompatibilityMaterialization();
 };
@@ -50,7 +53,11 @@ void LocalDomainBuilderWorkflowTests::actualPrepareButtonWorksWithoutSolverTool(
     QTemporaryDir root;
     const auto input = root.filePath("input.asc"), output = root.filePath("prepared");
     QVERIFY(write(input, grid()));
+    QString error;
+    const auto project = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(project, &error), qPrintable(error));
     DomainBuilderWidget widget;
+    widget.setProject(project.data());
     configure(widget, input, output);
     widget.findChild<QCheckBox*>("domainExportMesh")->setChecked(true);
     QSignalSpy finished(&widget, &DomainBuilderWidget::workFinished);
@@ -58,11 +65,11 @@ void LocalDomainBuilderWorkflowTests::actualPrepareButtonWorksWithoutSolverTool(
     auto* prepare = widget.findChild<QPushButton*>("domainPrepareButton");
     QVERIFY(prepare && prepare->isEnabled());
     prepare->click();
+    QVERIFY2(widget.isBusy(), qPrintable(widget.findChild<QLabel*>("domainBuilderStatus")->text()));
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
     QVERIFY(!widget.isBusy());
     QVERIFY2(widget.findChild<QLabel*>("domainBuilderStatus")->text().contains("verified"),
         qPrintable(widget.findChild<QLabel*>("domainBuilderStatus")->text()));
-    QString error;
     auto domain = PreparedDomain::load(QDir(output).filePath("prepared-domain.json"), &error);
     QVERIFY2(domain.has_value(), qPrintable(error));
     QVERIFY(!domain->meshTriangles.isEmpty());
@@ -97,7 +104,11 @@ void LocalDomainBuilderWorkflowTests::actualCancelButtonDoesNotPublishOrReplaceL
     QTemporaryDir root;
     const auto input = root.filePath("large.asc"), output = root.filePath("cancelled");
     QVERIFY(write(input, grid(256)));
+    QString error;
+    const auto project = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(project, &error), qPrintable(error));
     DomainBuilderWidget widget;
+    widget.setProject(project.data());
     configure(widget, input, output);
     widget.findChild<QCheckBox*>("domainExportMesh")->setChecked(true);
     QSignalSpy finished(&widget, &DomainBuilderWidget::workFinished);
@@ -113,17 +124,28 @@ void LocalDomainBuilderWorkflowTests::actualCancelButtonDoesNotPublishOrReplaceL
     QVERIFY(widget.findChild<QLabel*>("domainBuilderStatus")->text().contains("cancelled"));
 }
 
-void LocalDomainBuilderWorkflowTests::destroyingBusyPreparationJoinsTheWorker()
+void LocalDomainBuilderWorkflowTests::destroyingBusyPreparationRetiresTheWorker()
 {
     QTemporaryDir root;
     const auto input = root.filePath("large.asc"), output = root.filePath("unfinished");
-    QVERIFY(write(input, grid(256)));
+    QVERIFY(write(input, grid(512)));
+    QString error;
+    const auto project = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(project, &error), qPrintable(error));
     auto widget = std::make_unique<DomainBuilderWidget>();
+    widget->setProject(project.data());
     configure(*widget, input, output);
     widget->findChild<QCheckBox*>("domainExportMesh")->setChecked(true);
     widget->findChild<QPushButton*>("domainPrepareButton")->click();
     QVERIFY(widget->isBusy());
+    const auto group = project->ioRetirementGroup();
+    QCOMPARE(group->retainedJobs(), 1);
+    QTRY_COMPARE(group->activeReaders(QtThreadRetirementGroup::Kind::Preparation), 1);
+    QVERIFY(widget->isBusy());
     widget.reset();
+    QVERIFY(retirement_.releaseProject(project.data()));
+    QVERIFY2(retirement_.drainRetired(&error), qPrintable(error));
+    QVERIFY(group->isStopped());
     QVERIFY(!QFileInfo::exists(output));
 }
 

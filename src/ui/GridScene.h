@@ -6,17 +6,22 @@
 #include <QPixmap>
 #include <QHash>
 #include <QMap>
+#include <QPen>
+#include <QPointer>
 #include <QString>
+#include <QTimer>
 #include <QVector>
+#include <array>
 #include <memory>
 #include <optional>
 #include <vector>
 
+#include "geo/TileProvider.h"
 #include "model/ResultDataset.h"
 
+class CellGridItem;
 class GridDataset;
 class GradientEditor;
-class TileProvider;
 class ParameterSet;
 
 struct WorkspaceRasterLayerPresentation
@@ -35,7 +40,45 @@ struct WorkspaceRasterLayerPresentation
     std::optional<double> rangeMinimum;
     std::optional<double> rangeMaximum;
     QString blendMode = QStringLiteral("normal");
+    // The result run, used with datasetId to bind the native DG field.
+    QString runId;
     double zValue = 5.0;
+    // The exact result dataset ID, including the individual frame in a series.
+    QString datasetId;
+};
+
+// A combined (hybrid) computation drawn over the map: the decomposition of the
+// domain into lines (strips of columns), each computed by its own method, and
+// the native triangular mesh of the DG lines with an optional per-element field.
+// Coordinates are scene units (column, row) of the open raster.
+struct HybridStrip
+{
+    int beginColumn = 0;   // inclusive
+    int endColumn = 0;     // exclusive
+    QString method;        // "MC" or "DG"
+};
+
+struct HybridOverlay
+{
+    QString title;
+    int rows = 0;
+    int columns = 0;
+    QVector<HybridStrip> strips;
+    QVector<QPointF> nodes;
+    QVector<std::array<int, 3>> triangles;
+    // One value per triangle (NaN - none); empty when the run saved none.
+    std::vector<double> elementValues;
+    QString elementValueLabel;
+    // The result run whose DG lines the native field replaces; empty - none.
+    QString runId;
+    double elementValueMinimum = 0.0;
+    double elementValueMaximum = 0.0;
+    // Scene extent of the DG lines, for the native-field image.
+    QRectF meshBounds;
+    // xllcorner, yllcorner, cellsize of the raster it belongs to, if declared.
+    std::optional<std::array<double, 3>> georeference;
+    // Dataset identity (the value label is display text).
+    QString elementValueDatasetId = QStringLiteral("state_eta_max");
 };
 
 // QGraphicsScene with tiled raster rendering of bathymetry
@@ -49,6 +92,10 @@ public:
     void setGridDataset(GridDataset* grid);
     void setGradient(GradientEditor* gradient);
     void setTileProvider(TileProvider* provider);
+    // Report the viewport in raster scene coordinates after camera or size
+    // changes. The scale includes the viewport's device pixel ratio. Tile
+    // loading is debounced; before the first call the full raster is used.
+    void setVisibleArea(const QRectF& visibleSceneRect, double devicePixelsPerSceneUnit);
     void setParameterSet(ParameterSet* params);
 
     // Selection region
@@ -71,7 +118,31 @@ public:
     void setShowBathIsolines(bool show);
     void setShowOverlayIsolines(bool show);
     void setBathymetryPresentation(bool visible, double opacity, double zValue);
+    // The palette (PaletteReference) and scale of the document bathymetry
+    // layer; an empty palette keeps the legacy shared legend.
+    void setBathymetryPalette(const QString& palette, std::optional<double> minimum = std::nullopt,
+                              std::optional<double> maximum = std::nullopt);
     void setOverlayPresentation(bool visible, double opacity, double zValue);
+    // The water/land boundary of the open terrain, drawn over the result fields.
+    void setShowShoreline(bool show);
+    // Where each map overlay (MapOverlayRole) is drawn among the layers of the
+    // view: its z value. A role not named keeps its place above every raster.
+    void setOverlayOrder(const QHash<QString, double>& order);
+    bool showShoreline() const { return showShoreline_; }
+
+    // Combined MC/DG computation overlay and its toggles.
+    void setHybridOverlay(std::shared_ptr<const HybridOverlay> overlay);
+    std::shared_ptr<const HybridOverlay> hybridOverlay() const { return hybridOverlay_; }
+    void setShowStrips(bool show);
+    void setShowDgMesh(bool show);
+    void setShowCellGrid(bool show);
+    // The DG field on its own triangles, coloured with `palette` on low..high.
+    void setShowDgField(bool show);
+    void setDgFieldPalette(const QString& palette, double low, double high);
+    bool showStrips() const { return showStrips_; }
+    bool showDgMesh() const { return showDgMesh_; }
+    bool showCellGrid() const { return showCellGrid_; }
+    bool showDgField() const { return showDgField_; }
 
     // Isoline levels — separate sets for bathymetry and overlay
     void setBathIsolineLevels(const std::vector<double>& levels);
@@ -82,8 +153,27 @@ public:
     void autoComputeBathIsolineLevels(int count);
     void autoComputeOverlayIsolineLevels(int count);
 
-    // Subgrid line color
-    void setSubgridColor(const QColor& color) { subgridColor_ = color; if (showSubgrids_) rebuildRaster(); }
+    // Line widths are positive cosmetic widths in device pixels.
+    void setSubgridColor(const QColor& color);
+    QColor subgridColor() const { return subgridPen_.color(); }
+    void setSubgridWidth(double width);
+    double subgridWidth() const { return subgridPen_.widthF(); }
+    void setStripSeamColor(const QColor& color);
+    QColor stripSeamColor() const { return stripSeamPen_.color(); }
+    void setStripSeamWidth(double width);
+    double stripSeamWidth() const { return stripSeamPen_.widthF(); }
+    void setDgMeshColor(const QColor& color);
+    QColor dgMeshColor() const { return dgMeshPen_.color(); }
+    void setDgMeshWidth(double width);
+    double dgMeshWidth() const { return dgMeshPen_.widthF(); }
+    void setCellGridColor(const QColor& color);
+    QColor cellGridColor() const { return cellGridPen_.color(); }
+    void setCellGridWidth(double width);
+    double cellGridWidth() const { return cellGridPen_.widthF(); }
+    void setShorelineColor(const QColor& color);
+    QColor shorelineColor() const { return shorelinePen_.color(); }
+    void setShorelineWidth(double width);
+    double shorelineWidth() const { return shorelinePen_.widthF(); }
 
     // Set overlay on grid (e.g., eta frame from animation)
     void setOverlayData(const std::vector<double>& data, int rows, int cols,
@@ -109,9 +199,23 @@ public slots:
     void onTileReady(int zoom, int tx, int ty, const QPixmap& pixmap);
 
 private:
+    using TileKey = TileProvider::TileKey;
+    struct TileRange {
+        int zoom = 0, left = 0, top = 0, right = -1, bottom = -1;
+        bool operator==(const TileRange&) const = default;
+        qint64 count() const;
+        bool contains(const TileKey& key) const;
+        bool intersects(const TileKey& key) const;
+    };
+
     void renderBathymetryTiles();
+    TileRange visibleTileRange() const;
     void requestMapTiles();
-    void placeMapTile(int zoom, int tx, int ty, const QPixmap& pixmap);
+    void clearMapTiles();
+    void pruneMapTiles(const TileRange& range);
+    void placeMapTile(const TileKey& key, const QPixmap& pixmap);
+    double mapLayerZ() const;
+    void updateMapAttribution();
     bool geographicMapTilesAllowed() const;
     void renderComputationMask();
     void renderSubgridLines();
@@ -119,22 +223,28 @@ private:
     void renderSourceEllipses();
     void renderOverlay();
     void renderWorkspaceRasterLayers();
+    void renderHybridOverlay();
+    void renderShoreline();
+    // Tags an overlay part with its role and places it in the drawing order.
+    void stackOverlay(QGraphicsItem* item, const QString& role, double fallback, double offset = 0.0);
+    static constexpr int OverlayRoleKey = 11;
+    static constexpr int OverlayFallbackKey = 12;
+    static constexpr int OverlayOffsetKey = 13;
+    QHash<QString, double> overlayOrder_;
     void renderIsolines(const std::vector<double>& levels, const QColor& color,
                         bool useOverlay, double zValue);
 
-    // Tile key for map tile tracking
-    struct TileKey {
-        int zoom, tx, ty;
-        bool operator<(const TileKey& o) const {
-            if (zoom != o.zoom) return zoom < o.zoom;
-            if (tx != o.tx) return tx < o.tx;
-            return ty < o.ty;
-        }
+    struct StripSeamItems {
+        QGraphicsLineItem* casing;
+        QGraphicsLineItem* line;
+        bool dashed;
     };
+    void applySubgridPen();
+    void applyStripSeamPen(const StripSeamItems& seam);
 
     GridDataset* grid_ = nullptr;
     GradientEditor* gradient_ = nullptr;
-    TileProvider* tileProvider_ = nullptr;
+    QPointer<TileProvider> tileProvider_;
     ParameterSet* params_ = nullptr;
     QGraphicsRectItem* selectionRectItem_ = nullptr;
 
@@ -156,6 +266,8 @@ private:
         double maximum = 0.0;
         bool zeroIsTransparent = false;
         QVector<std::weak_ptr<const FrameData>> supportMasks;
+        // The terrain the dry-land mask was taken from (shape and value range).
+        QString landKey;
         QImage image;
     };
     bool workspaceRasterMode_ = false;
@@ -173,16 +285,69 @@ private:
     double overlayOpacity_ = 1.0;
     double bathymetryZ_ = 1.0;
     double overlayZ_ = 5.0;
+    bool showShoreline_ = true;
+    QString bathymetryPalette_;
+    std::optional<double> bathymetryRangeMinimum_;
+    std::optional<double> bathymetryRangeMaximum_;
+    // Coloured terrain tiles of the last rebuild: a rebuild for anything else
+    // (line colours, legends, overlays, order) reuses them instead of colouring
+    // every cell again. Valid for the same terrain data, palette and scale.
+    struct BathymetryTileCache
+    {
+        std::weak_ptr<const std::vector<std::vector<double>>> data;
+        int rows = 0;
+        int cols = 0;
+        bool hasNoData = false;
+        double nodata = 0.0;
+        QString palette;
+        double minimum = 0.0;
+        double maximum = 0.0;
+        struct Tile { QPoint at; QPixmap water; QPixmap land; };
+        QVector<Tile> tiles;
+    };
+    BathymetryTileCache bathymetryTileCache_;
+
+    std::shared_ptr<const HybridOverlay> hybridOverlay_;
+    bool showStrips_ = true;
+    bool showDgMesh_ = false;
+    bool showCellGrid_ = false;
+    bool showDgField_ = true;
+    QString dgFieldPalette_ = QStringLiteral("hot_r");
+    double dgFieldLow_ = 0.0;
+    double dgFieldHigh_ = 1.0;
+    // The native field image is costly; kept until the overlay or palette change.
+    QImage dgFieldImage_;
+    QString dgFieldImageKey_;
+    QVector<QLineF> hybridMeshEdges_;
+    QList<QGraphicsItem*> hybridItems_;
+    void refreshHybridOverlay();
     std::vector<double> bathIsoLevels_;
     std::vector<double> overlayIsoLevels_;
     QColor bathIsoColor_ = QColor(40, 40, 40);
     QColor overlayIsoColor_ = QColor(200, 0, 0);
-    QColor subgridColor_ = QColor(255, 255, 0);
+    QPen subgridPen_;
+    QPen stripSeamPen_;
+    QPen dgMeshPen_;
+    QPen cellGridPen_;
+    QPen shorelinePen_;
+    QList<QGraphicsLineItem*> subgridItems_;
+    QList<QGraphicsPathItem*> preparedGeometryItems_;
+    QList<StripSeamItems> stripSeamItems_;
+    QList<QGraphicsPathItem*> dgMeshItems_;
+    CellGridItem* cellGridItem_ = nullptr;
+    QList<QGraphicsPathItem*> shorelineItems_;
     int isolineLabelInterval_ = 50;
 
-    // Map tile items already placed on scene (to avoid duplicates)
+    // Keep map items together so raster rebuilds preserve loaded basemap tiles.
+    QGraphicsRectItem* mapTileRoot_ = nullptr;
+    QGraphicsTextItem* mapAttribution_ = nullptr;
     QMap<TileKey, QGraphicsPixmapItem*> mapTileItems_;
-    int currentZoom_ = 0;
+    QList<TileKey> awaitingMapTiles_;
+    std::optional<TileRange> appliedTileRange_;
+    std::optional<std::array<double, 5>> mapRegistration_;
+    std::optional<QRectF> visibleSceneRect_;
+    double devicePixelsPerSceneUnit_ = 1.0;
+    QTimer mapTileTimer_;
 
     static constexpr int TILE_SIZE = 256;
 };

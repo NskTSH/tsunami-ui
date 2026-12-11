@@ -1,4 +1,5 @@
 #include "model/ApplicationStateRepository.h"
+#include "model/CanonicalScenarioCapture.h"
 #include "model/GridDataset.h"
 #include "model/ParameterSet.h"
 #include "model/Project.h"
@@ -123,7 +124,7 @@ private slots:
     void preparedHdf5RunsAndVisualizesThroughThePublicDll();
     void actualCancelButtonStopsTheLibraryWithoutPublishingResults();
     void librarySelectionPersistsAsMachineConfiguration();
-    void canonicalLaunchSavesTheCurrentScenarioBeforeCallingTheDll();
+    void canonicalLaunchRunsSnapshotOfTheAcceptedScenario();
     void siblingProfileChangeCannotStartCliWorkDuringADllRun();
     void completedHistoryRepeatsOwnedInputsIntoANewUnsavedProject();
     void historySelectionSeparatesCliAndLibraryIds();
@@ -283,7 +284,7 @@ void SolverPluginWorkflowTests::completedHistoryRepeatsOwnedInputsIntoANewUnsave
     auto project = QSharedPointer<Project>::create();
     QVERIFY2(project->loadProject(projectPath, &error), qPrintable(error));
     const QString originalMount = project->embeddedAssetDirectory();
-    auto window = std::make_unique<MainWindow>(project, {}, nullptr, retirement_.coordinator());
+    auto window = std::make_unique<MainWindow>(project, QString(), nullptr, retirement_.coordinator());
     auto* runner = window->findChild<SimulationRunnerWidget*>();
     QVERIFY(runner);
     QSignalSpy completion(runner, &SimulationRunnerWidget::simulationFinished);
@@ -632,7 +633,7 @@ void SolverPluginWorkflowTests::siblingProfileChangeCannotStartCliWorkDuringADll
     QVERIFY(ProcessesAreStopped(*runner));
 }
 
-void SolverPluginWorkflowTests::canonicalLaunchSavesTheCurrentScenarioBeforeCallingTheDll()
+void SolverPluginWorkflowTests::canonicalLaunchRunsSnapshotOfTheAcceptedScenario()
 {
     QTemporaryDir root;
     const QString input = root.filePath("terrain.asc");
@@ -656,38 +657,49 @@ void SolverPluginWorkflowTests::canonicalLaunchSavesTheCurrentScenarioBeforeCall
     output.insert("save_velocities", false); // Preserve the canonical-draft regression on v1.
     output.insert("save_bathymetry", true);
     config.insert("output", output);
-    QVERIFY(Write(path, QJsonDocument(config).toJson()));
+    const QByteArray original = QJsonDocument(config).toJson();
+    QVERIFY(Write(path, original));
     auto project = QSharedPointer<Project>::create();
     QVERIFY(project->setRunProfile(ExampleProfile()));
     MainWindow window(project, {}, nullptr, retirement_.coordinator());
     auto* scenario = window.findChild<ScenarioEditor*>();
-    auto* runner = window.findChild<SimulationRunnerWidget*>();
-    QVERIFY(scenario && runner);
+    QVERIFY(scenario && scenario->isShared());
     QString error;
     QVERIFY2(scenario->openConfig(path, &error), qPrintable(error));
     auto* steps = scenario->findChild<QLineEdit*>("time.steps");
     auto* horizon = scenario->findChild<QLineEdit*>("time.horizon_seconds");
     QVERIFY(steps && horizon);
     steps->setText("5"); horizon->setText("1.25");
-    int saveQuestions = 0;
-    QTimer respond;
-    connect(&respond, &QTimer::timeout, &window, [&] {
-        if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-            if (auto* button = message->button(QMessageBox::Save)) { ++saveQuestions; button->click(); }
-            else message->accept();
-        }
-    });
-    respond.start(1);
+    QVERIFY(scenario->prepareForRun());
+    QVERIFY(!scenario->isDirty());
+    QVERIFY(project->runProfile().canonicalConfigPath.isEmpty());
+    QCOMPARE(Read(path), original);
+
+    // Launch runs an immutable snapshot of the accepted scenario through the DLL;
+    // the imported file is only the scenario's origin and stays as it was.
+    auto* runner = window.findChild<SimulationRunnerWidget*>();
+    QVERIFY(runner);
+    QTRY_VERIFY(runner->findChild<QPushButton*>(QStringLiteral("launchSimulationButton"))->isEnabled());
     QSignalSpy completion(runner, &SimulationRunnerWidget::simulationFinished);
     runner->launch();
     QTRY_COMPARE_WITH_TIMEOUT(completion.count(), 1, 10000);
     QVERIFY2(completion.front().front().toBool(), qPrintable(runner->runSession()->log()));
-    QCOMPARE(saveQuestions, 1);
-    QVERIFY(!scenario->isDirty());
-    ScenarioDocument saved;
-    QVERIFY2(saved.load(path, &error), qPrintable(error));
-    QCOMPARE(saved.value("time.steps").toInt(), 5);
-    QCOMPARE(saved.value("time.horizon_seconds").toDouble(), 1.25);
+    QCOMPARE(Read(path), original);
+    const auto capture = CanonicalScenarioCapture::capture(*project, &error);
+    QVERIFY2(capture, qPrintable(error));
+    const QString snapshot = QDir(ApplicationStoragePaths::standard().durableRoot).filePath(
+        QStringLiteral("scenario-snapshots/%1.json").arg(QString::fromLatin1(
+            QCryptographicHash::hash(capture->canonicalBytes(), QCryptographicHash::Sha256).toHex())));
+    QCOMPARE(Read(snapshot), capture->canonicalBytes());
+    // The same accepted scenario can be queued; the entry owns its own copy.
+    auto* enqueue = runner->findChild<QPushButton*>(QStringLiteral("enqueueSolverRunButton"));
+    QVERIFY(enqueue);
+    QTRY_VERIFY(enqueue->isEnabled());
+    enqueue->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!runner->hasActiveRun(), 15000);
+    auto* queueStatus = runner->findChild<QLabel*>(QStringLiteral("solverQueueStatus"));
+    QVERIFY(queueStatus);
+    QVERIFY2(queueStatus->text().contains(QStringLiteral("Queued ")), qPrintable(queueStatus->text()));
     const QString package = completion.front().at(1).toString();
     QFile manifest(QDir(package).filePath("run_manifest.json"));
     QVERIFY(manifest.open(QIODevice::ReadOnly));

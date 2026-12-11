@@ -213,6 +213,12 @@ std::shared_ptr<ProjectScenarioCandidate> ProjectScenarioAdmission::build(
             model.domainPreparation.insert(QStringLiteral("prepared_manifest_path"), QString());
         }
         if (!candidate.setModelDraft(model, error)) return {};
+        // The raw source raster itself stays the terrain; only a terrain derived
+        // by the invalidated preparation is withdrawn.
+        const QString rawSource = model.domainPreparation.value(QStringLiteral("source_path")).toString();
+        const auto derived = [&rawSource](const QString& path) {
+            return rawSource.isEmpty() || !ProjectStorage::sameFilePath(path, rawSource);
+        };
         if (scenario) {
             evidenceInvalidated = RemovePreparedPorts(*scenario) || evidenceInvalidated;
             if(previousDerived) {
@@ -220,11 +226,14 @@ std::shared_ptr<ProjectScenarioCandidate> ProjectScenarioAdmission::build(
                 // executable terrain, materialize/Check/Run must reject until
                 // rebuild: never reinterpret old derived A as raw input B.
                 auto& refs=scenario->rasterInputs;
-                refs.erase(std::remove_if(refs.begin(),refs.end(),[](const WorkspaceScenarioRasterInput& input){return input.role=="topobathymetry";}),refs.end());
-                candidate.execution().bathymetryFile.clear();
+                refs.erase(std::remove_if(refs.begin(),refs.end(),[&candidate,&derived](const WorkspaceScenarioRasterInput& input) {
+                    const auto* layer = candidate.layer(input.layerId);
+                    return input.role=="topobathymetry" && (!layer || derived(layer->sourcePath));
+                }),refs.end());
+                if (derived(candidate.execution().bathymetryFile)) candidate.execution().bathymetryFile.clear();
             }
             if (!candidate.setScenarioDraft(scenario,error)) return {};
-        } else if(previousDerived) candidate.execution().bathymetryFile.clear();
+        } else if(previousDerived && derived(candidate.execution().bathymetryFile)) candidate.execution().bathymetryFile.clear();
     }
     if (candidate.scenarioDraft()) {
         auto profile = candidate.runProfile();
@@ -316,10 +325,20 @@ std::shared_ptr<const ProjectScenarioCandidate> ProjectScenarioAdmission::values
     auto result = build(capture, scenario, {}, model, error); if (!result) return {};
     QJsonObject currentBindings, nextBindings;
     if (!SourceBindings(capture->document_, currentBindings, error) || !SourceBindings(result->document_, nextBindings, error)) return {};
+    // Dropping a raster reference (an invalidated derived preparation releases
+    // its terrain role) admits no new source; adding or replacing one does.
+    const auto onlyRemoved = [](const QJsonValue& next, const QJsonValue& current) {
+        if (next == current) return true;
+        if (!next.isArray() || !current.isArray()) return false;
+        const auto kept = current.toArray();
+        for (const auto& reference : next.toArray()) if (!kept.contains(reference)) return false;
+        return true;
+    };
     if (!MapSubset(currentBindings, retained->sourceBindings_) || nextBindings != currentBindings ||
         SourceInterpretation(capture->document_) != retained->sourceInterpretation_ ||
         SourceInterpretation(result->document_) != SourceInterpretation(capture->document_) ||
-        RasterReferences(capture->document_) != retained->rasterReferences_ || RasterReferences(result->document_) != RasterReferences(capture->document_))
+        RasterReferences(capture->document_) != retained->rasterReferences_ ||
+        !onlyRemoved(RasterReferences(result->document_), RasterReferences(capture->document_)))
         return reject(QStringLiteral("Source binding/reference/interpretation changes require the worker retention path."));
     if (retained->locatorRootIndices_.size() != retained->locators_.size() || retained->roots_.size() != static_cast<qsizetype>(retained->leases_.size()))
         return reject(QStringLiteral("Private retained-source mapping is incomplete."));

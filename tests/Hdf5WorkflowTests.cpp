@@ -58,8 +58,8 @@ void Hdf5WorkflowTests::gridExportImportAndEmbeddedProjectSurviveOriginalRemoval
     QVERIFY(Hdf5Raster::isHdf5File(raster));
     project->gridDataset()->clear();
     window.loadBathymetry(raster);
-    QTRY_VERIFY_WITH_TIMEOUT(project->gridDataset()->isLoaded(), 10000);
-    QCOMPARE(project->bathymetryPath(), raster);
+    // The grid is filled first; its source path is committed after it.
+    QTRY_VERIFY_WITH_TIMEOUT(project->gridDataset()->isLoaded() && project->bathymetryPath() == raster, 10000);
     QCOMPARE(project->gridDataset()->value(0, 0), 4.0);
     QCOMPARE(project->gridDataset()->value(1, 0), -2.0);
     const QString original = root.filePath("portable.tsunamiproj");

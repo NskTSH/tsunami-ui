@@ -17,6 +17,7 @@
 #include <QRegularExpression>
 #include <QThread>
 #include <QUuid>
+#include <algorithm>
 #include <limits>
 #include <exception>
 
@@ -26,9 +27,21 @@ bool ModelShape(const QJsonObject& model, QString* error)
 {
     return WorkspaceScenarioJson::Shape(model, 60, error) &&
         (QJsonDocument(model).toJson(QJsonDocument::Compact).size() <= ModelDraft::MaximumDocumentBytes ||
-         Fail(error, QStringLiteral("Pending model exceeds its 4 MiB document budget.")));
+         Fail(error, ScenarioAuthoringCoordinator::tr("Pending model exceeds its 4 MiB document budget.")));
 }
 QString Clean(const QString& value) { return QDir::cleanPath(QDir::fromNativeSeparators(value)); }
+bool ValidateMapTerrain(ScenarioModelEdit::Terrain terrain, const QJsonObject& accepted,
+                        const QJsonObject& proposed, QString* error)
+{
+    using Terrain = ScenarioModelEdit::Terrain;
+    if (terrain == Terrain::Independent) return true;
+    const auto changed = [&accepted, &proposed](const char* key) { return accepted.value(key) != proposed.value(key); };
+    if (changed("source_path") || changed("horizontal_crs") || changed("vertical_datum") || changed("raster_import") ||
+        (terrain == Terrain::SourceOrPrepared && changed("prepared_manifest_path")))
+        return Fail(error, QObject::tr("Pending map geometry belongs to a different terrain context. Restore its terrain settings or cancel the map edit."));
+    return true;
+}
+
 bool TerrainIntent(const WorkspaceDocument& accepted,QJsonObject& envelope,QJsonObject& model,QString* error)
 {
     auto config=envelope.value("configuration").toObject();
@@ -49,7 +62,7 @@ bool TerrainIntent(const WorkspaceDocument& accepted,QJsonObject& envelope,QJson
         const auto requestedPath=domain.value("source_path");
         if(sourceChanged || slot.value("path").toString().isEmpty()) {
             if(slot.value("path")!=previous.value("path") && !slot.value("path").toString().isEmpty() && slot.value("path")!=requestedPath)
-                return Fail(error,QStringLiteral("Conflicting scenario/domain source interpretation at /sources/topobathymetry/path."));
+                return Fail(error,ScenarioAuthoringCoordinator::tr("Conflicting scenario/domain source interpretation at /sources/topobathymetry/path."));
             const bool samePendingPath=slot.value("path")==requestedPath;
             slot.insert("path",requestedPath);
             if(!samePendingPath)slot.insert("expected_sha256",QString());
@@ -57,7 +70,7 @@ bool TerrainIntent(const WorkspaceDocument& accepted,QJsonObject& envelope,QJson
         if(importChanged){
             const QJsonValue requested=domain.contains("raster_import")?domain.value("raster_import"):RasterImportOptions{}.toJson();
             if(slot.contains("import_options") && slot.value("import_options")!=previous.value("import_options") && slot.value("import_options")!=requested)
-                return Fail(error,QStringLiteral("Conflicting scenario/domain source interpretation at /sources/topobathymetry/import_options."));
+                return Fail(error,ScenarioAuthoringCoordinator::tr("Conflicting scenario/domain source interpretation at /sources/topobathymetry/import_options."));
             slot.insert("import_options",requested);
         }
         if(!slot.contains("import_options"))slot.insert("import_options",RasterImportOptions{}.toJson());
@@ -69,7 +82,7 @@ bool TerrainIntent(const WorkspaceDocument& accepted,QJsonObject& envelope,QJson
         const auto current=ScenarioConfigurationView::value(config,path);
         const auto baseline=accepted.scenarioDraft()?ScenarioConfigurationView::value(accepted.scenarioDraft()->configuration,path):QJsonValue(QJsonValue::Undefined);
         const bool firstUnknown=!accepted.scenarioDraft() && current.isString() && current.toString().isEmpty();
-        if(!firstUnknown && current!=baseline && current!=domain.value(key))return Fail(error,QStringLiteral("Scenario/domain coordinate declarations conflict."));
+        if(!firstUnknown && current!=baseline && current!=domain.value(key))return Fail(error,ScenarioAuthoringCoordinator::tr("Scenario/domain coordinate declarations conflict."));
         if(!ScenarioConfigurationView::setValue(config,path,domain.value(key),error))return false;
     }
     if(!slot.isEmpty())sources.insert("topobathymetry",slot);
@@ -101,40 +114,41 @@ bool ResolveSources(const WorkspaceDocument& accepted, const QJsonObject& envelo
 {
     const auto configValue = envelope.value("configuration");
     if (!configValue.isObject() || !envelope.value("sources").isObject() ||
-        !envelope.value("scenario_id").isString()) return Fail(error, QStringLiteral("Malformed pending scenario envelope."));
+        !envelope.value("scenario_id").isString()) return Fail(error, ScenarioAuthoringCoordinator::tr("Malformed pending scenario envelope."));
     auto config = configValue.toObject();
     if (config.isEmpty()) { output.scenario.reset(); return true; }
     const auto invalid = ScenarioDocument::validateStructure(config);
     if (!invalid.isEmpty()) return Fail(error, invalid);
-    const auto slots = envelope.value("sources").toObject();
-    if (slots.size() > 3) return Fail(error, QStringLiteral("Only three typed raster roles are supported."));
+    // Not "slots": that is a Qt keyword macro and expands to nothing.
+    const auto sourceSlots = envelope.value("sources").toObject();
+    if (sourceSlots.size() > 3) return Fail(error, ScenarioAuthoringCoordinator::tr("Only three typed raster roles are supported."));
     const auto oldEnvelope = ScenarioAuthoringCoordinator::envelope(accepted);
     const auto oldSlots = oldEnvelope.value("sources").toObject();
     const auto oldConfig = oldEnvelope.value("configuration").toObject();
     QVector<WorkspaceScenarioRasterInput> refs;
     auto assets = accepted.scenarioAssets();
-    for (auto it = slots.constBegin(); it != slots.constEnd(); ++it) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Scenario preparation cancelled."));
+    for (auto it = sourceSlots.constBegin(); it != sourceSlots.constEnd(); ++it) {
+        if (control.isCancelled()) return Fail(error, ScenarioAuthoringCoordinator::tr("Scenario preparation cancelled."));
         const auto role = it.key();
         if (!QStringList{"topobathymetry","roughness","structures"}.contains(role) || !it.value().isObject())
-            return Fail(error, QStringLiteral("Unknown or malformed raster source role."));
+            return Fail(error, ScenarioAuthoringCoordinator::tr("Unknown or malformed raster source role."));
         if (!ScenarioConfigurationView::value(config, "coastal_data." + role).isObject() &&
             !(role=="topobathymetry" && config.value("bathymetry").isObject()))
-            return Fail(error, QStringLiteral("Remove a disabled raster's pending binding before applying."));
+            return Fail(error, ScenarioAuthoringCoordinator::tr("Remove a disabled raster's pending binding before applying."));
         const auto slot = it.value().toObject();
         const auto path = slot.value("path").toString();
         if (path.isEmpty()) continue; // Unfinished authoring is valid; Run is stricter.
         if (!WorkspaceScenarioJson::Text(path, 4096, false) || !QDir::isAbsolutePath(path))
-            return Fail(error, QStringLiteral("Raster source must be an absolute, bounded locator."));
+            return Fail(error, ScenarioAuthoringCoordinator::tr("Raster source must be an absolute, bounded locator."));
         RasterImportOptions options;
         if (!slot.value("import_options").isObject() ||
             !RasterImportOptions::fromJson(slot.value("import_options").toObject(), options, error)) return false;
         if (role != "topobathymetry" && options != RasterImportOptions{})
-            return Fail(error, QStringLiteral("Auxiliary assets cannot have terrain normalization options."));
+            return Fail(error, ScenarioAuthoringCoordinator::tr("Auxiliary assets cannot have terrain normalization options."));
         const auto oldSlot = oldSlots.value(role).toObject();
         const auto layerId = oldSlot.value("layer_id").toString();
         if (!slot.value("layer_id").toString().isEmpty() && slot.value("layer_id").toString() != layerId)
-            return Fail(error, QStringLiteral("Pending source cannot substitute an unrelated layer identity."));
+            return Fail(error, ScenarioAuthoringCoordinator::tr("Pending source cannot substitute an unrelated layer identity."));
         const auto* existing = layerId.isEmpty() ? nullptr : accepted.layer(layerId);
         // First shared import should adopt the existing exact source layer,
         // rather than duplicate the legacy terrain and disable map editing.
@@ -143,7 +157,7 @@ bool ResolveSources(const WorkspaceDocument& accepted, const QJsonObject& envelo
             const bool compatible=role=="topobathymetry" ? candidate.kind==WorkspaceLayerKind::Bathymetry
                 : candidate.kind==WorkspaceLayerKind::InputRaster && candidate.rasterSource && candidate.rasterSource->acceptsRole(role);
             if(!compatible || candidate.sourcePath.isEmpty() || Clean(candidate.sourcePath)!=Clean(path))continue;
-            if(existing)return Fail(error,QStringLiteral("Several layers reference this exact source; resolve the primary input before importing."));
+            if(existing)return Fail(error,ScenarioAuthoringCoordinator::tr("Several layers reference this exact source; resolve the primary input before importing."));
             existing=&candidate;
         }
         WorkspaceLayerData layer;
@@ -155,7 +169,7 @@ bool ResolveSources(const WorkspaceDocument& accepted, const QJsonObject& envelo
             if (!ProjectAssetPromotion::validatePath(path,false,error)) return false;
             WorkspaceSourceBinding binding;
             const auto before = QFileInfo(path).size();
-            if (before <= 0) return Fail(error, QStringLiteral("Raster source is missing or empty."));
+            if (before <= 0) return Fail(error, ScenarioAuthoringCoordinator::tr("Raster source is missing or empty."));
             binding.encodedBytes = static_cast<quint64>(before);
             const auto declaration=ScenarioConfigurationView::value(config, "coastal_data." + role);
             const auto format = declaration.isObject() ? declaration.toObject().value("format").toString()
@@ -165,13 +179,13 @@ bool ResolveSources(const WorkspaceDocument& accepted, const QJsonObject& envelo
                 const auto semantics=declaration.toObject().value("value_semantics").toObject();
                 if(declaration.isObject() && (semantics.value("quantity").toString()!=binding.quantityId() ||
                     semantics.value("units").toString()!=binding.units()))
-                    return Fail(error,QStringLiteral("Terrain requires the explicit bed-elevation quantity in metres."));
+                    return Fail(error,ScenarioAuthoringCoordinator::tr("Terrain requires the explicit bed-elevation quantity in metres."));
                 WorkspaceTerrainSource terrain;
                 const auto decoder = format == "esri_ascii_grid" ? RasterSource::Format::Asc
                     : format == "hdf5" ? RasterSource::Format::Hdf5
                     : format == "z" ? RasterSource::Format::Z : RasterSource::Format::Auto;
                 if (format != "esri_ascii_grid" && format != "hdf5" && format != "z")
-                    return Fail(error, QStringLiteral("This UI terrain reader does not support the declared format."));
+                    return Fail(error, ScenarioAuthoringCoordinator::tr("This UI terrain reader does not support the declared format."));
                 if (!RasterSource::inspect(path, terrain.metadata, error, options, control, {}, decoder)) return false;
                 binding.sourceSha256 = terrain.metadata.sourceSha256; binding.format = terrain.metadata.format;
                 terrain.horizontalCrs = ScenarioConfigurationView::value(config, "coastal_data.horizontal_crs").toString();
@@ -185,22 +199,22 @@ bool ResolveSources(const WorkspaceDocument& accepted, const QJsonObject& envelo
                     : quantity == "fluid_plan_area_porosity" ? WorkspaceInputQuantity::FluidPlanAreaPorosity
                     : WorkspaceInputQuantity::BedElevation;
                 if (binding.quantity == WorkspaceInputQuantity::BedElevation)
-                    return Fail(error, QStringLiteral("Unsupported auxiliary scalar quantity."));
+                    return Fail(error, ScenarioAuthoringCoordinator::tr("Unsupported auxiliary scalar quantity."));
                 if(semantics.value("quantity").toString()!=binding.quantityId() || semantics.value("units").toString()!=binding.units())
-                    return Fail(error,QStringLiteral("Auxiliary quantity/units do not match the typed input role."));
+                    return Fail(error,ScenarioAuthoringCoordinator::tr("Auxiliary quantity/units do not match the typed input role."));
                 binding.format = format;
                 if (binding.encodedBytes > 16ULL * 1024 * 1024 * 1024)
-                    return Fail(error, QStringLiteral("Opaque input exceeds the existing 16 GiB input budget."));
+                    return Fail(error, ScenarioAuthoringCoordinator::tr("Opaque input exceeds the existing 16 GiB input budget."));
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) return Fail(error, file.errorString());
                 binding.sourceSha256 = LoadIo::HashFile(file, control, "scenario_input_original_sha256");
                 if (binding.sourceSha256.isEmpty() || file.size() != before || file.pos() != before)
-                    return Fail(error, QStringLiteral("Opaque input changed or could not be read completely."));
+                    return Fail(error, ScenarioAuthoringCoordinator::tr("Opaque input changed or could not be read completely."));
             }
             const auto expected = slot.value("expected_sha256").toString();
             if ((!expected.isEmpty() && expected != binding.sourceSha256) || QFileInfo(path).size() != before ||
                 !ProjectAssetPromotion::validatePath(path,false,error))
-                return Fail(error, QStringLiteral("Original source identity differs from the pending expected bytes."));
+                return Fail(error, ScenarioAuthoringCoordinator::tr("Original source identity differs from the pending expected bytes."));
             if (!binding.validate(error)) return false;
             layer.sourcePath = Clean(path); layer.rasterSource = binding;
             output.sourceUpdates.append(layer);
@@ -245,6 +259,7 @@ struct ScenarioAuthoringCoordinator::Pending {
     QVector<QPair<QPointer<ScenarioEditor>,quint64>> views;
     QVector<QPair<std::shared_ptr<ModelParticipant>,quint64>> models;
     quint64 epoch = 0;
+    ScenarioModelEdit::Terrain terrain = ScenarioModelEdit::Terrain::Independent;
 };
 struct ScenarioAuthoringCoordinator::WorkerResult {
     std::shared_ptr<const ProjectScenarioCandidate> candidate;
@@ -257,7 +272,7 @@ struct ScenarioAuthoringCoordinator::WorkerThread final : QThread {
         auto captured=std::move(work);
         try { result=captured(); }
         catch(const std::exception& error) { result.error=QString::fromUtf8(error.what()); }
-        catch(...) { result.error=QStringLiteral("Scenario worker failed without publishing a candidate."); }
+        catch(...) { result.error=ScenarioAuthoringCoordinator::tr("Scenario worker failed without publishing a candidate."); }
         captured={}; // Release immutable captures on this native worker before TLS teardown.
     }
 };
@@ -271,10 +286,10 @@ bool ScenarioAuthoringCoordinator::attachRetirement(ApplicationRetirementCoordin
     const RetirementProjectToken& project, QString* error)
 {
     if (retirement_) return retirement_==owner && workerOwner_ && workerOwner_->projectOwner()==project_;
-    if (!owner || owner->thread()!=thread()) return Fail(error,QStringLiteral("An explicit owner-thread retirement registry is required."));
+    if (!owner || owner->thread()!=thread()) return Fail(error,ScenarioAuthoringCoordinator::tr("An explicit owner-thread retirement registry is required."));
     QSharedPointer<QtThreadRetirementGroup> group;
     if(!QtThreadRetirementGroup::attach(*owner,project,group,error) || group->projectOwner()!=project_)
-        return Fail(error,error && !error->isEmpty()?*error:QStringLiteral("The native worker owner belongs to another Project."));
+        return Fail(error,error && !error->isEmpty()?*error:ScenarioAuthoringCoordinator::tr("The native worker owner belongs to another Project."));
     workerOwner_=std::move(group);retirement_=owner;projectToken_=project;return true;
 }
 ScenarioAuthoringCoordinator* ScenarioAuthoringCoordinator::forProject(Project* project)
@@ -304,8 +319,8 @@ void ScenarioAuthoringCoordinator::detach(ScenarioEditor* editor)
 bool ScenarioAuthoringCoordinator::registerModelView(QObject* lifetime, CaptureModel capture, ModelGeneration generation, AcceptModel accept, QString* error)
 {
     if (!lifetime || lifetime->thread() != thread() || !capture || !generation || !accept)
-        return Fail(error, QStringLiteral("A model participant requires owner-thread lifetime and capture/generation/accept callbacks."));
-    for (const auto& entry : models_) if (entry->lifetime == lifetime) return Fail(error, QStringLiteral("Model participant already registered."));
+        return Fail(error, ScenarioAuthoringCoordinator::tr("A model participant requires owner-thread lifetime and capture/generation/accept callbacks."));
+    for (const auto& entry : models_) if (entry->lifetime == lifetime) return Fail(error, ScenarioAuthoringCoordinator::tr("Model participant already registered."));
     models_.append(std::make_shared<ModelParticipant>(ModelParticipant{lifetime,std::move(capture),std::move(generation),std::move(accept)}));
     connect(lifetime,&QObject::destroyed,this,[this,lifetime]{unregisterModelView(lifetime);});
     noteViewEdit(); return true;
@@ -321,7 +336,7 @@ void ScenarioAuthoringCoordinator::noteViewEdit()
 }
 bool ScenarioAuthoringCoordinator::collect(Pending& out, QString* error, bool allowTransientModel) const
 {
-    if (!project_ || thread() != QThread::currentThread()) return Fail(error, QStringLiteral("Scenario capture requires the Project owner thread."));
+    if (!project_ || thread() != QThread::currentThread()) return Fail(error, ScenarioAuthoringCoordinator::tr("Scenario capture requires the Project owner thread."));
     out.capture = project_->captureScenarioEdit(error); if (!out.capture) return false;
     QVector<ScenarioDraftEdit> edits, modelEdits;
     const auto capturedViews=views_;
@@ -335,18 +350,22 @@ bool ScenarioAuthoringCoordinator::collect(Pending& out, QString* error, bool al
     for (const auto& participant : capturedModels) if (participant->lifetime) {
         ScenarioModelEdit edit;
         if (!participant->capture(edit,error)) return false;
-        if(edit.generation==std::numeric_limits<quint64>::max())return Fail(error,QStringLiteral("Model edit generation is exhausted."));
+        if(edit.generation==std::numeric_limits<quint64>::max())return Fail(error,ScenarioAuthoringCoordinator::tr("Model edit generation is exhausted."));
         if (!WorkspaceScenarioJson::Shape(edit.base.domainPreparation,60,error) ||
             !WorkspaceScenarioJson::Shape(edit.proposed.domainPreparation,60,error)) return false;
         const auto base = edit.base.toAuthoringJson(error), proposed = edit.proposed.toAuthoringJson(error);
         if(base.isEmpty() || proposed.isEmpty())return false;
         if (!ModelShape(base,error) || !ModelShape(proposed,error)) return false;
-        if (base != proposed) modelEdits.append({base,proposed});
+        if (base != proposed) {
+            modelEdits.append({base,proposed});
+            out.terrain = std::max(out.terrain, edit.terrain);
+        }
         out.models.append({participant,edit.generation});
     }
     QStringList conflicts;
     if (!ScenarioDraftMerge::merge(envelope(out.capture->document()), edits, out.envelope, &conflicts, error) ||
-        !ScenarioDraftMerge::merge(out.capture->document().modelDraft().toJson(), modelEdits, out.model, &conflicts, error)) {
+        !ScenarioDraftMerge::merge(out.capture->document().modelDraft().toJson(), modelEdits, out.model,
+                                  &conflicts, error, ScenarioDraftMerge::Scope::ModelDraft)) {
         if (error && !conflicts.isEmpty()) *error += "\n" + conflicts.join("\n");
         return false;
     }
@@ -354,11 +373,19 @@ bool ScenarioAuthoringCoordinator::collect(Pending& out, QString* error, bool al
     if (!config.isEmpty()) { const auto invalid=ScenarioDocument::validateStructure(config); if (!invalid.isEmpty()) return Fail(error,invalid); }
     if (!ModelShape(out.model,error)) return false;
     if(!TerrainIntent(out.capture->document(),out.envelope,out.model,error))return false;
+    const auto& acceptedDomain = out.capture->document().modelDraft().domainPreparation;
+    const auto source = acceptedDomain.value("source_path").toString();
+    if (out.terrain == ScenarioModelEdit::Terrain::SourceOrPrepared &&
+        !source.isEmpty() && Clean(source) == Clean(project_->bathymetryPath())) {
+        out.terrain = ScenarioModelEdit::Terrain::Source;
+    }
+    if (!ValidateMapTerrain(out.terrain, acceptedDomain,
+                            out.model.value("domain_preparation").toObject(), error)) return false;
     ModelDraft typed;
     if(!ModelDraft::fromAuthoringJson(out.model,typed,error))return false;
     if (!allowTransientModel && !typed.validate(error)) return false;
     if(capturedViews!=views_ || capturedModels!=models_)
-        return Fail(error,QStringLiteral("The pending view set changed during capture; retry without publishing."));
+        return Fail(error,ScenarioAuthoringCoordinator::tr("The pending view set changed during capture; retry without publishing."));
     out.epoch = viewEpoch_;
     return true;
 }
@@ -410,11 +437,11 @@ Project* ScenarioAuthoringCoordinator::project() const { return project_; }
 void ScenarioAuthoringCoordinator::cancel() { if (cancellation_) cancellation_->store(true); }
 ScenarioAuthoringCoordinator::StartResult ScenarioAuthoringCoordinator::settle(QString* error, WorkerTransform transform, AsyncCompletion completed)
 {
-    if (isBusy()) { Fail(error,QStringLiteral("Scenario settlement is already running.")); return StartResult::Rejected; }
+    if (isBusy()) { Fail(error,ScenarioAuthoringCoordinator::tr("Scenario settlement is already running.")); return StartResult::Rejected; }
     Pending pending;
     if (!collect(pending,error,bool(transform))) return StartResult::Rejected;
     if(project_->authoringRevision()!=pending.capture->revision() || !sameViews(pending)) {
-        Fail(error,QStringLiteral("Project or views changed during pending capture; no edit was published."));return StartResult::Rejected;
+        Fail(error,ScenarioAuthoringCoordinator::tr("Project or views changed during pending capture; no edit was published."));return StartResult::Rejected;
     }
     // Reuse only B's private source-retention proof. Equal locators alone do
     // not manufacture proof after cold-open. A failed pure fastpath falls back
@@ -423,7 +450,7 @@ ScenarioAuthoringCoordinator::StartResult ScenarioAuthoringCoordinator::settle(Q
     const bool unchanged=pending.envelope==currentEnvelope && pending.model==pending.capture->document().modelDraft().toJson();
     if (workerOwner_ && !workerOwner_->isAdmissionOpen()) {
         if (!transform && unchanged) { acceptViews(); if(error)error->clear(); emit settled(true,{}); return StartResult::Completed; }
-        Fail(error,QStringLiteral("Project authoring is retiring; no edits or source operation can be admitted."));
+        Fail(error,ScenarioAuthoringCoordinator::tr("Project authoring is retiring; no edits or source operation can be admitted."));
         return StartResult::Rejected;
     }
     if (!transform && !pending.capture->document().scenarioDraft() && unchanged) {
@@ -451,22 +478,23 @@ ScenarioAuthoringCoordinator::StartResult ScenarioAuthoringCoordinator::settle(Q
         }
     }
     if (!retirement_ || !workerOwner_ || !workerOwner_->isAdmissionOpen()) {
-        Fail(error,QStringLiteral("Source preparation needs an explicit active application retirement owner; no worker was started."));
+        Fail(error,ScenarioAuthoringCoordinator::tr("Source preparation needs an explicit active application retirement owner; no worker was started."));
         return StartResult::Rejected;
     }
-    if(operation_==std::numeric_limits<quint64>::max()) { Fail(error,QStringLiteral("Scenario operation generation is exhausted."));return StartResult::Rejected; }
+    if(operation_==std::numeric_limits<quint64>::max()) { Fail(error,ScenarioAuthoringCoordinator::tr("Scenario operation generation is exhausted."));return StartResult::Rejected; }
     cancellation_=std::make_shared<std::atomic_bool>(false);
     const auto flag=cancellation_; const auto operation=++operation_;
     const auto owner=workerOwner_;
     const auto retainedProject=retirement_->projectOwner(projectToken_);
     if(retainedProject.data()!=project_) {
-        cancellation_.reset();Fail(error,QStringLiteral("The authoring worker registry lost its exact Project owner."));return StartResult::Rejected;
+        cancellation_.reset();Fail(error,ScenarioAuthoringCoordinator::tr("The authoring worker registry lost its exact Project owner."));return StartResult::Rejected;
     }
     auto* worker=new WorkerThread;
     const auto authoringCapture=pending.capture;
     const auto scenarioValues=pending.envelope;
     const auto modelValues=pending.model;
-    worker->work=[authoringCapture,scenarioValues,modelValues,flag,transform=std::move(transform)] {
+    const auto terrain=pending.terrain;
+    worker->work=[authoringCapture,scenarioValues,modelValues,terrain,flag,transform=std::move(transform)] {
         WorkerResult result; LoadControl control; control.cancelled=[flag]{return flag->load();};
         ScenarioAuthoringWorkerValues values; values.model=modelValues;
         if (!ResolveSources(authoringCapture->document(),scenarioValues,values,&result.error,control)) return result;
@@ -476,6 +504,9 @@ ScenarioAuthoringCoordinator::StartResult ScenarioAuthoringCoordinator::settle(Q
             !ModelDraft::fromJson(values.model,model,&result.error) ||
             (values.scenario && !values.scenario->validate(&result.error))) return result;
         result.candidate=ProjectScenarioAdmission::prepare(authoringCapture,values.scenario,values.sourceUpdates,model,&result.error,control);
+        if (result.candidate && !ValidateMapTerrain(terrain, authoringCapture->document().modelDraft().domainPreparation,
+                                                   result.candidate->document().modelDraft().domainPreparation, &result.error))
+            result.candidate.reset();
         return result;
     };
     if(!owner->adoptBeforeStart(worker,QtThreadRetirementGroup::Kind::Authoring,[flag]{flag->store(true);},error)) {
@@ -491,8 +522,8 @@ ScenarioAuthoringCoordinator::StartResult ScenarioAuthoringCoordinator::settle(Q
         if(!owner->afterNativeExit(worker,[self,worker,owner,pending,operation,flag,completion] {
             completion->seen=true;completion->problem=worker->result.error;
             if(self && operation==self->operation_) {
-                if(flag->load())completion->problem=QStringLiteral("Scenario settlement cancelled; pending edits were retained.");
-                else if(!self->project_ || !self->sameViews(pending))completion->problem=QStringLiteral("Pending views changed while preparing sources; no draft was published.");
+                if(flag->load())completion->problem=ScenarioAuthoringCoordinator::tr("Scenario settlement cancelled; pending edits were retained.");
+                else if(!self->project_ || !self->sameViews(pending))completion->problem=ScenarioAuthoringCoordinator::tr("Pending views changed while preparing sources; no draft was published.");
                 else if(worker->result.candidate){
                     self->publishing_=true;
                     completion->accepted=self->project_->applyScenarioEdit(worker->result.candidate,&completion->problem);
@@ -506,7 +537,7 @@ ScenarioAuthoringCoordinator::StartResult ScenarioAuthoringCoordinator::settle(Q
     connect(worker,&QObject::destroyed,this,[this,operation,completion,retainedProject,completed=std::move(completed)] {
         (void)retainedProject; // Keep the owner alive through terminal callback reentrancy.
         if(operation!=operation_)return;
-        if(!completion->seen && completion->problem.isEmpty())completion->problem=QStringLiteral("Queued scenario preparation was cancelled before native admission.");
+        if(!completion->seen && completion->problem.isEmpty())completion->problem=ScenarioAuthoringCoordinator::tr("Queued scenario preparation was cancelled before native admission.");
         cancellation_.reset();finishing_=true;
         if(completed)completed(completion->accepted,completion->problem);
         emit settled(completion->accepted,completion->problem); // Observation only; never an operation capability.
@@ -533,13 +564,13 @@ bool ScenarioAuthoringCoordinator::settleAndWait(QWidget* parent, QString* error
 bool ScenarioAuthoringCoordinator::importCanonical(const QString& path, QWidget* parent, QString* error)
 {
     if (!QDir::isAbsolutePath(path) || !WorkspaceScenarioJson::Text(path,4096,false))
-        return Fail(error,QStringLiteral("Import requires an explicit absolute RunConfig locator."));
+        return Fail(error,ScenarioAuthoringCoordinator::tr("Import requires an explicit absolute RunConfig locator."));
     Pending pending;
     if (!collect(pending,error) || pending.envelope != envelope(pending.capture->document()))
         return Fail(error, error && !error->isEmpty() ? *error :
-            QStringLiteral("Apply or discard all pending scenario views before explicitly replacing the scenario by import."));
+            ScenarioAuthoringCoordinator::tr("Apply or discard all pending scenario views before explicitly replacing the scenario by import."));
     return settleAndWait(parent,error,[path](const WorkspaceDocument& accepted,ScenarioAuthoringWorkerValues& values,QString* problem,const LoadControl& control) {
-        if (control.isCancelled()) return Fail(problem,QStringLiteral("Import cancelled."));
+        if (control.isCancelled()) return Fail(problem,ScenarioAuthoringCoordinator::tr("Import cancelled."));
         ScenarioDocument imported;
         if (!imported.load(path,problem)) return false;
         values.temporaryLifetime = imported.sourceLifetime();
@@ -552,13 +583,13 @@ bool ScenarioAuthoringCoordinator::importCanonical(const QString& path, QWidget*
                 (QLatin1String(role)==QLatin1String("topobathymetry") && value.toObject().value("role").toString()==QLatin1String("bathymetry"))) {
                 const auto input=value.toObject();
                 if (!locator.isEmpty() && (locator != input.value("path").toString() || sha != input.value("sha256").toString()))
-                    return Fail(problem,QStringLiteral("Imported raster aliases disagree."));
+                    return Fail(problem,ScenarioAuthoringCoordinator::tr("Imported raster aliases disagree."));
                 locator=input.value("path").toString();sha=input.value("sha256").toString();
             }
             const auto alias=ScenarioConfigurationView::value(configuration,QStringLiteral("coastal_data.%1.asset").arg(role)).toObject();
             if (!alias.value("path").toString().isEmpty()) {
                 if (!locator.isEmpty() && (locator != alias.value("path").toString() || sha != alias.value("sha256").toString()))
-                    return Fail(problem,QStringLiteral("Imported raster aliases disagree."));
+                    return Fail(problem,ScenarioAuthoringCoordinator::tr("Imported raster aliases disagree."));
                 locator=alias.value("path").toString();sha=alias.value("sha256").toString();
             }
             if (!locator.isEmpty()) sources.insert(role,QJsonObject{{"path",locator},{"expected_sha256",sha},{"import_options",RasterImportOptions{}.toJson()}});

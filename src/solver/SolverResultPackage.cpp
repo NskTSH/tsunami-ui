@@ -662,15 +662,12 @@ bool SolverResultPackage::finish(const QJsonObject& settings, QString* error)
     if (manifestBytes.size() > TerminalRunManifest::MaximumDocumentBytes)
         return Fail(error, QStringLiteral("Solver result manifest exceeds the metadata limit."));
     if (!value.document(QStringLiteral("run_manifest.json"), manifestBytes, error)) return false;
-    const auto manifest = TerminalRunManifest::load(value.staging->path(), value.runId, ManifestVerification::VerifyArtifacts, value.control);
-    if (!manifest.isValid() || !manifest.succeeded()) return Fail(error, manifest.error());
-    const auto indexCheck = TerminalResultIndex::load(manifest, value.control);
-    if (!indexCheck.isValid()) return Fail(error, indexCheck.error());
+    // Dataset admission also verifies the manifest, artifacts and result index.
     ResultDataset admitted;
     admitted.setCacheCapacity(1);
     admitted.setCacheByteBudget(qMin(value.maximumFrameBytes, 8ULL * 1024 * 1024));
     admitted.setMaximumFrameBytes(value.maximumFrameBytes);
-    if (!admitted.loadRunPackage(value.staging->path(), value.runId, error, value.control)) return false;
+    if (!admitted.loadRunPackage(value.staging->path(), value.runId, error, value.control, Sha(manifestBytes))) return false;
     if (value.control.isCancelled()) return Fail(error, QStringLiteral("Solver run cancelled."));
     if (!SafePath(value.destination) || QFileInfo::exists(value.destination) ||
         !QDir().rename(value.staging->path(), value.destination))

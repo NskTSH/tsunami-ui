@@ -1,4 +1,5 @@
 #include "DataSourceInspector.h"
+#include "PropertyGrid.h"
 
 #include "model/GridDataset.h"
 #include "model/PreparedDomain.h"
@@ -14,7 +15,6 @@
 #include <QFileSystemWatcher>
 #include <QThread>
 #include <QGridLayout>
-#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,7 +22,6 @@
 #include <QListWidget>
 #include <QMap>
 #include <QPushButton>
-#include <QTreeWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 #include "model/QtThreadRetirementGroup.h"
@@ -102,28 +101,70 @@ bool PreparedBudget(const QString& path, QString* error, const LoadControl& cont
 }
 QString Label(const QString& key)
 {
-    static const QMap<QString, QString> labels{
-        {"path", QObject::tr("Selected terrain")}, {"availability", QObject::tr("File availability")},
-        {"format", QObject::tr("Format")}, {"file_size_bytes", QObject::tr("File size [bytes]")},
-        {"source_sha256", QObject::tr("Current source SHA-256")}, {"rows", QObject::tr("Rows")},
-        {"columns", QObject::tr("Columns")}, {"total_cells", QObject::tr("Cells")},
-        {"valid_cells", QObject::tr("Valid cells")}, {"nodata_cells", QObject::tr("NODATA cells")},
-        {"valid_percent", QObject::tr("Valid coverage [%]")}, {"registration", QObject::tr("Registration")},
-        {"xll_corner", QObject::tr("Lower-left X (source units)")}, {"yll_corner", QObject::tr("Lower-left Y (source units)")},
-        {"cell_size", QObject::tr("Square cell size (source units)")}, {"extent", QObject::tr("Coverage bounds")},
-        {"horizontal_units", QObject::tr("Horizontal coordinate units")},
-        {"valid_area_m2", QObject::tr("Valid covered area [m²]")}, {"horizontal_crs", QObject::tr("Declared CRS")},
-        {"vertical_datum", QObject::tr("Declared vertical datum")}, {"units", QObject::tr("Vertical units")},
-        {"source_convention", QObject::tr("Source vertical sign")}, {"normalized_convention", QObject::tr("Prepared elevation sign")},
-        {"orientation", QObject::tr("Row orientation")}, {"has_nodata", QObject::tr("NODATA declared")},
-        {"nodata_elevation", QObject::tr("NODATA in elevation representation")},
-        {"elevation_min", QObject::tr("Minimum valid elevation [m]")}, {"elevation_max", QObject::tr("Maximum valid elevation [m]")},
-        {"binding", QObject::tr("Source binding")}, {"declared_source_path", QObject::tr("Domain source")},
-        {"prepared_manifest_path", QObject::tr("Prepared-root manifest")}, {"loaded_matches_source", QObject::tr("Loaded preview matches source")},
-        {"import_matches_preview", QObject::tr("Import settings match preview")},
-        {"import_options", QObject::tr("Requested import settings")}, {"loaded_normalization", QObject::tr("Loaded preview normalization")},
-        {"loaded_rows", QObject::tr("Loaded preview rows")}, {"loaded_columns", QObject::tr("Loaded preview columns")}};
-    return labels.value(key, key);
+    static const QMap<QString, const char*> labels{
+        {"path", QT_TRANSLATE_NOOP("QObject", "Selected terrain")}, {"availability", QT_TRANSLATE_NOOP("QObject", "File availability")},
+        {"format", QT_TRANSLATE_NOOP("QObject", "Format")}, {"file_size_bytes", QT_TRANSLATE_NOOP("QObject", "File size [bytes]")},
+        {"source_sha256", QT_TRANSLATE_NOOP("QObject", "Current source SHA-256")}, {"rows", QT_TRANSLATE_NOOP("QObject", "Rows")},
+        {"columns", QT_TRANSLATE_NOOP("QObject", "Columns")}, {"total_cells", QT_TRANSLATE_NOOP("QObject", "Cells")},
+        {"valid_cells", QT_TRANSLATE_NOOP("QObject", "Valid cells")}, {"nodata_cells", QT_TRANSLATE_NOOP("QObject", "NODATA cells")},
+        {"valid_percent", QT_TRANSLATE_NOOP("QObject", "Valid coverage [%]")}, {"registration", QT_TRANSLATE_NOOP("QObject", "Registration")},
+        {"xll_corner", QT_TRANSLATE_NOOP("QObject", "Lower-left X (source units)")}, {"yll_corner", QT_TRANSLATE_NOOP("QObject", "Lower-left Y (source units)")},
+        {"cell_size", QT_TRANSLATE_NOOP("QObject", "Square cell size (source units)")}, {"extent", QT_TRANSLATE_NOOP("QObject", "Coverage bounds")},
+        {"horizontal_units", QT_TRANSLATE_NOOP("QObject", "Horizontal coordinate units")},
+        {"valid_area_m2", QT_TRANSLATE_NOOP("QObject", "Valid covered area [m²]")}, {"horizontal_crs", QT_TRANSLATE_NOOP("QObject", "Declared CRS")},
+        {"vertical_datum", QT_TRANSLATE_NOOP("QObject", "Declared vertical datum")}, {"units", QT_TRANSLATE_NOOP("QObject", "Vertical units")},
+        {"source_convention", QT_TRANSLATE_NOOP("QObject", "Source vertical sign")}, {"normalized_convention", QT_TRANSLATE_NOOP("QObject", "Prepared elevation sign")},
+        {"orientation", QT_TRANSLATE_NOOP("QObject", "Row orientation")}, {"has_nodata", QT_TRANSLATE_NOOP("QObject", "NODATA declared")},
+        {"nodata_elevation", QT_TRANSLATE_NOOP("QObject", "NODATA in elevation representation")},
+        {"elevation_min", QT_TRANSLATE_NOOP("QObject", "Minimum valid elevation [m]")}, {"elevation_max", QT_TRANSLATE_NOOP("QObject", "Maximum valid elevation [m]")},
+        {"binding", QT_TRANSLATE_NOOP("QObject", "Source binding")}, {"declared_source_path", QT_TRANSLATE_NOOP("QObject", "Domain source")},
+        {"prepared_manifest_path", QT_TRANSLATE_NOOP("QObject", "Prepared-root manifest")}, {"loaded_matches_source", QT_TRANSLATE_NOOP("QObject", "Loaded preview matches source")},
+        {"import_matches_preview", QT_TRANSLATE_NOOP("QObject", "Import settings match preview")},
+        {"import_options", QT_TRANSLATE_NOOP("QObject", "Requested import settings")}, {"loaded_normalization", QT_TRANSLATE_NOOP("QObject", "Loaded preview normalization")},
+        {"loaded_rows", QT_TRANSLATE_NOOP("QObject", "Loaded preview rows")}, {"loaded_columns", QT_TRANSLATE_NOOP("QObject", "Loaded preview columns")}};
+    const auto source = labels.value(key, nullptr);
+    return source ? QObject::tr(source) : key;
+}
+
+QString ReportValue(const QString& key, const QJsonValue& value)
+{
+    if (!value.isString()) return Text(value);
+    const QString text = value.toString();
+    if (key == QLatin1String("availability")) {
+        if (text == QLatin1String("unavailable")) return DataSourceInspector::tr("unavailable");
+        if (text == QLatin1String("available")) return DataSourceInspector::tr("available");
+        if (text == QLatin1String("checking")) return DataSourceInspector::tr("checking");
+        if (text == QLatin1String("rechecking")) return DataSourceInspector::tr("rechecking");
+        if (text == QLatin1String("loading_preview")) return DataSourceInspector::tr("loading_preview");
+    }
+    if (key == QLatin1String("registration")) {
+        if (text == QLatin1String("registered")) return DataSourceInspector::tr("registered");
+        if (text == QLatin1String("unregistered (cell coordinates)")) return DataSourceInspector::tr("unregistered (cell coordinates)");
+    }
+    if (key == QLatin1String("orientation")) {
+        if (text == QLatin1String("north_first")) return DataSourceInspector::tr("north_first");
+    }
+    if (key == QLatin1String("source_convention") || key == QLatin1String("normalized_convention")) {
+        if (text == QLatin1String("positive_up")) return DataSourceInspector::tr("positive_up");
+        if (text == QLatin1String("positive_down")) return DataSourceInspector::tr("positive_down");
+    }
+    if (key == QLatin1String("binding")) {
+        if (text == QLatin1String("declared_source")) return DataSourceInspector::tr("declared_source");
+        if (text == QLatin1String("prepared_root")) return DataSourceInspector::tr("prepared_root");
+        if (text == QLatin1String("unresolved")) return DataSourceInspector::tr("unresolved");
+    }
+    if (key == QLatin1String("loaded_matches_source") || key == QLatin1String("import_matches_preview")) {
+        if (text == QLatin1String("not_loaded")) return DataSourceInspector::tr("not_loaded");
+        if (text == QLatin1String("yes")) return DataSourceInspector::tr("yes");
+        if (text == QLatin1String("no")) return DataSourceInspector::tr("no");
+    }
+    if (key == QLatin1String("horizontal_crs") || key == QLatin1String("vertical_datum")) {
+        if (text == QLatin1String("Unknown (not declared for this source)")) return DataSourceInspector::tr("Unknown (not declared for this source)");
+    }
+    if (key == QLatin1String("horizontal_units")) {
+        if (text == QLatin1String("cell")) return DataSourceInspector::tr("cell");
+    }
+    return text;
 }
 }
 
@@ -157,12 +198,12 @@ DataSourceInspector::DataSourceInspector(QWidget* parent) : QWidget(parent)
     auto* layout = new QVBoxLayout(this);
     auto* description = new QLabel(tr("Inspect the selected terrain before model preparation. CRS and datum are declarations; this panel does not transform coordinates."));
     description->setWordWrap(true); layout->addWidget(description);
-    metadata_ = new QTreeWidget;
-    metadata_->setObjectName("dataSourceMetadata"); metadata_->setHeaderLabels({tr("Property"), tr("Value")});
-    metadata_->setRootIsDecorated(false); metadata_->setAlternatingRowColors(true);
-    metadata_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
-    metadata_->header()->resizeSection(0, 100);
-    metadata_->header()->setStretchLastSection(true); layout->addWidget(metadata_, 1);
+    metadata_ = new PropertyGrid;
+    metadata_->setObjectName("dataSourceMetadata");
+    metadata_->setRootIsDecorated(false);
+    metadata_->setSelectionMode(QAbstractItemView::SingleSelection);
+    metadata_->setFocusPolicy(Qt::StrongFocus);
+    layout->addWidget(metadata_, 1);
     layout->addWidget(new QLabel(tr("Problems and required actions")));
     issues_ = new QListWidget; issues_->setObjectName("dataSourceProblems");
     issues_->setWordWrap(true); issues_->setMaximumHeight(160); layout->addWidget(issues_);
@@ -175,7 +216,8 @@ DataSourceInspector::DataSourceInspector(QWidget* parent) : QWidget(parent)
     refresh_ = button(tr("Recheck"), "dataSourceRefresh"); cancel_ = button(tr("Cancel inspection"), "dataSourceCancel");
     preview_ = button(tr("Preview source"), "dataSourcePreview"); repair_ = button(tr("Repair source link…"), "dataSourceRepair");
     actions->addWidget(refresh_, 0, 0); actions->addWidget(cancel_, 0, 1);
-    actions->addWidget(preview_, 1, 0); actions->addWidget(repair_, 1, 1);
+    actions->addWidget(preview_, 1, 0, 1, 2);
+    actions->addWidget(repair_, 2, 0, 1, 2);
     layout->addLayout(actions);
     connect(refresh_, &QPushButton::clicked, this, &DataSourceInspector::refresh);
     connect(cancel_, &QPushButton::clicked, this, &DataSourceInspector::cancelInspection);
@@ -215,6 +257,12 @@ void DataSourceInspector::invalidate()
 {
     ++generation_; queued_.reset();
     if (cancellation_) cancellation_->store(true);
+    // A withdrawn start has no finished signal to advance the inspection queue.
+    if (inspection_ && inspectionGroup_ && !inspectionGroup_->hasStarted(inspection_)) {
+        inspectionGroup_->releaseAfterExit(inspection_);
+        inspection_.clear();
+        inspectionGroup_.clear();
+    }
     if (verifiedDisplayedSource_ || !contextKey_.isEmpty()) {
         verifiedDisplayedSource_ = false; contextKey_.clear(); emit sourceContextChanged(false, {});
     }
@@ -384,8 +432,12 @@ void DataSourceInspector::render()
 {
     metadata_->clear();
     for (auto item = report_.constBegin(); item != report_.constEnd(); ++item) {
-        auto* row = new QTreeWidgetItem(metadata_, QStringList{Label(item.key()), Text(item.value())});
-        row->setData(0, Qt::UserRole, item.key()); row->setToolTip(0, Label(item.key())); row->setToolTip(1, Text(item.value()));
+        const QString label = Label(item.key());
+        const QString text = ReportValue(item.key(), item.value());
+        auto* row = new QTreeWidgetItem(metadata_, QStringList{label, text});
+        row->setData(0, Qt::UserRole, item.key());
+        row->setToolTip(0, label);
+        row->setToolTip(1, text);
     }
     issues_->clear(); issues_->addItems(problems_);
     refresh_->setEnabled(project_ && !externalLoading_);

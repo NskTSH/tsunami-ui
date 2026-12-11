@@ -1,4 +1,5 @@
 #include "WorkspaceDocument.h"
+#include "PaletteReference.h"
 #include "ParameterSnapshot.h"
 #include "WorkspaceScenarioJson_p.h"
 
@@ -121,19 +122,25 @@ QJsonObject EncodeLayerState(const WorkspaceLayerState& state)
         QStringLiteral("range_maximum"),
         state.rangeMaximum ? QJsonValue(*state.rangeMaximum) : QJsonValue(QJsonValue::Null));
     object.insert(QStringLiteral("blend_mode"), state.blendMode);
+    object.insert(QStringLiteral("style"), state.style);
     return object;
 }
 
+// withStyle: schema 7 and later carry the per-view drawing style.
 bool DecodeLayerState(const QJsonObject& object, const QString& context,
-                      WorkspaceLayerState* state, QString* error)
+                      WorkspaceLayerState* state, bool withStyle, QString* error)
 {
-    if (!ExactKeys(
-            object,
-            {QStringLiteral("layer_id"), QStringLiteral("visible"),
-             QStringLiteral("opacity"), QStringLiteral("palette"),
-             QStringLiteral("range_minimum"), QStringLiteral("range_maximum"),
-             QStringLiteral("blend_mode")},
-            context, error)) return false;
+    QSet<QString> keys{QStringLiteral("layer_id"), QStringLiteral("visible"),
+        QStringLiteral("opacity"), QStringLiteral("palette"),
+        QStringLiteral("range_minimum"), QStringLiteral("range_maximum"),
+        QStringLiteral("blend_mode")};
+    if (withStyle) keys.insert(QStringLiteral("style"));
+    if (!ExactKeys(object, keys, context, error)) return false;
+    if (withStyle) {
+        if (!object.value(QStringLiteral("style")).isObject())
+            return Fail(error, context + QStringLiteral(".style must be an object"));
+        state->style = object.value(QStringLiteral("style")).toObject();
+    }
     if (!ReadString(object, QStringLiteral("layer_id"), &state->layerId,
                     context, error, false) ||
         !ReadFinite(object, QStringLiteral("opacity"), &state->opacity,
@@ -163,7 +170,7 @@ bool DecodeLayerState(const QJsonObject& object, const QString& context,
 }
 
 bool DecodeLayer(const QJsonObject& object, const QString& context,
-                 WorkspaceLayerData* layer, bool legacyScenario, QString* error)
+                 WorkspaceLayerData* layer, bool legacyScenario, bool legacyOverlays, QString* error)
 {
     QSet<QString> keys{QStringLiteral("id"), QStringLiteral("parent_id"),
         QStringLiteral("kind"), QStringLiteral("name"),
@@ -180,7 +187,8 @@ bool DecodeLayer(const QJsonObject& object, const QString& context,
         return false;
     }
     if (!WorkspaceLayerKindFromString(kind, &layer->kind) ||
-        (legacyScenario && layer->kind == WorkspaceLayerKind::InputRaster)) {
+        (legacyScenario && layer->kind == WorkspaceLayerKind::InputRaster) ||
+        (legacyOverlays && layer->kind == WorkspaceLayerKind::MapOverlay)) {
         return Fail(error, context + QStringLiteral(".kind is unsupported"));
     }
     if (!legacyScenario && !object.value(QStringLiteral("raster_source")).isNull()) {
@@ -212,8 +220,52 @@ QString WorkspaceLayerKindToString(const WorkspaceLayerKind kind)
     case WorkspaceLayerKind::Annotation: return QStringLiteral("annotation");
     case WorkspaceLayerKind::Parameters: return QStringLiteral("parameters");
     case WorkspaceLayerKind::InputRaster: return QStringLiteral("input_raster");
+    case WorkspaceLayerKind::MapOverlay: return QStringLiteral("map_overlay");
     }
     return {};
+}
+
+const QString WorkspaceDocument::ShorelineLayerId = QStringLiteral("overlay-shoreline");
+const QString WorkspaceDocument::SourcesLayerId = QStringLiteral("overlay-sources");
+const QString WorkspaceDocument::ComputationMaskLayerId = QStringLiteral("overlay-mask");
+const QString WorkspaceDocument::ComputationalGridLayerId = QStringLiteral("overlay-grid");
+
+bool MapOverlayRole::IsKnown(const QString& role)
+{
+    return role == Shoreline || role == Sources || role == ComputationMask ||
+        role == ComputationalGrid || IsHybrid(role);
+}
+
+bool MapOverlayRole::IsHybrid(const QString& role)
+{
+    return role == HybridLines || role == HybridField || role == HybridMesh || role == HybridGrid;
+}
+
+bool WorkspaceLayerStyle::Validate(const QJsonObject& style, QString* error)
+{
+    if (style.size() > MaximumKeys)
+        return Fail(error, QStringLiteral("layer style has too many entries"));
+    const auto colour = [](const QJsonValue& value) {
+        static const QRegularExpression pattern(QStringLiteral("^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"));
+        return value.isString() && pattern.match(value.toString()).hasMatch();
+    };
+    for (auto it = style.constBegin(); it != style.constEnd(); ++it) {
+        const QString& key = it.key();
+        const QJsonValue& value = it.value();
+        bool valid = false;
+        if (key == Legend || key == Isolines) valid = value.isBool();
+        else if (key == LegendCorner)
+            valid = value.isString() && QStringList{QStringLiteral("top_left"), QStringLiteral("top_right"),
+                QStringLiteral("bottom_left"), QStringLiteral("bottom_right")}.contains(value.toString());
+        else if (key == LineColor || key == IsolineColor) valid = colour(value);
+        else if (key == LineWidth)
+            valid = value.isDouble() && std::isfinite(value.toDouble()) && value.toDouble() >= 0.5 && value.toDouble() <= 10.0;
+        else if (key == IsolineCount)
+            valid = value.isDouble() && value.toDouble() == std::floor(value.toDouble()) &&
+                value.toDouble() >= 2 && value.toDouble() <= 50;
+        if (!valid) return Fail(error, QStringLiteral("layer style entry is unknown or invalid: %1").arg(key));
+    }
+    return true;
 }
 
 bool WorkspaceLayerKindFromString(const QString& value, WorkspaceLayerKind* kind)
@@ -228,6 +280,7 @@ bool WorkspaceLayerKindFromString(const QString& value, WorkspaceLayerKind* kind
         {"annotation", WorkspaceLayerKind::Annotation},
         {"parameters", WorkspaceLayerKind::Parameters},
         {"input_raster", WorkspaceLayerKind::InputRaster},
+        {"map_overlay", WorkspaceLayerKind::MapOverlay},
     };
     for (const auto& candidate : values) {
         if (value == QLatin1String(candidate.name)) {
@@ -444,6 +497,7 @@ bool WorkspaceDocument::applyScenarioInputs(const std::optional<WorkspaceScenari
         }
         candidate.ensureLayerStates(input);
     }
+    candidate.syncDerivedOverlays();
     candidate.scenarioDraft_ = draft;
     // encode also enforces the AGGREGATE16MiB cap; legacy unresolved parameter
     // snapshots must be resolved before adopting a new scenario transaction.
@@ -519,9 +573,55 @@ void WorkspaceDocument::ensureLayerStates(const WorkspaceLayerData& layerValue)
         if (!exists) {
             WorkspaceLayerState state;
             state.layerId = layerValue.id;
+            // Bathymetry layers show water depth (positive down): blues.
             state.palette = layerValue.kind == WorkspaceLayerKind::Bathymetry
-                ? QStringLiteral("terrain") : QStringLiteral("ocean");
-            viewValue.layers.push_back(state);
+                ? QStringLiteral("ocean_blue") : QStringLiteral("ocean");
+            // Overlays shown at first: shoreline, sources, MC/DG lines and the DG field.
+            if (layerValue.kind == WorkspaceLayerKind::MapOverlay) {
+                const QString& role = layerValue.datasetId;
+                state.visible = role == MapOverlayRole::Shoreline || role == MapOverlayRole::Sources ||
+                    role == MapOverlayRole::HybridLines || role == MapOverlayRole::HybridField;
+                viewValue.layers.push_back(state);
+                continue;
+            }
+            // A new field or terrain goes under the overlays (shoreline, lines,
+            // meshes): they stay readable over it until the user reorders.
+            const auto overlay = std::find_if(viewValue.layers.begin(), viewValue.layers.end(),
+                [this](const WorkspaceLayerState& existing) {
+                    const WorkspaceLayerData* other = layer(existing.layerId);
+                    return other && other->kind == WorkspaceLayerKind::MapOverlay;
+                });
+            viewValue.layers.insert(overlay, state);
+        }
+    }
+}
+
+void WorkspaceDocument::syncDerivedOverlays()
+{
+    const auto has = [this](WorkspaceLayerKind kind) {
+        return std::any_of(layers_.cbegin(), layers_.cend(),
+            [kind](const WorkspaceLayerData& value) { return value.kind == kind; });
+    };
+    const struct { const QString& id; const QString& role; const char* name; bool wanted; } derived[] = {
+        {ShorelineLayerId, MapOverlayRole::Shoreline, "Shoreline", has(WorkspaceLayerKind::Bathymetry)},
+        {SourcesLayerId, MapOverlayRole::Sources, "Sources", has(WorkspaceLayerKind::Parameters)},
+        {ComputationMaskLayerId, MapOverlayRole::ComputationMask, "Computation mask", has(WorkspaceLayerKind::Parameters)},
+        {ComputationalGridLayerId, MapOverlayRole::ComputationalGrid, "Computational grid", has(WorkspaceLayerKind::Parameters)},
+    };
+    for (const auto& overlay : derived) {
+        const WorkspaceLayerData* existing = layer(overlay.id);
+        if (overlay.wanted && !existing) {
+            const WorkspaceLayerData added{overlay.id, {}, WorkspaceLayerKind::MapOverlay,
+                QString::fromLatin1(overlay.name), {}, overlay.role, {}};
+            layers_.push_back(added);
+            ensureLayerStates(added);
+        } else if (!overlay.wanted && existing && existing->kind == WorkspaceLayerKind::MapOverlay) {
+            const QString id = overlay.id;
+            layers_.erase(std::remove_if(layers_.begin(), layers_.end(),
+                [&id](const WorkspaceLayerData& value) { return value.id == id; }), layers_.end());
+            for (WorkspaceViewState& viewValue : views_)
+                viewValue.layers.erase(std::remove_if(viewValue.layers.begin(), viewValue.layers.end(),
+                    [&id](const WorkspaceLayerState& state) { return state.layerId == id; }), viewValue.layers.end());
         }
     }
 }
@@ -535,6 +635,7 @@ bool WorkspaceDocument::upsertLayer(const WorkspaceLayerData& layerValue, QStrin
     if (found == candidate.layers_.end()) candidate.layers_.push_back(layerValue);
     else *found = layerValue;
     candidate.ensureLayerStates(layerValue);
+    candidate.syncDerivedOverlays();
     if (!candidate.validate(error)) return false;
     *this = std::move(candidate);
     return true;
@@ -577,6 +678,7 @@ bool WorkspaceDocument::removeLayer(const QString& id, QString* error)
             viewValue.resultSelection = {};
         }
     }
+    candidate.syncDerivedOverlays();
     if (!candidate.validate(error)) return false;
     *this = std::move(candidate);
     return true;
@@ -601,6 +703,30 @@ bool WorkspaceDocument::moveLayerInView(const QString& viewId, const QString& la
     const int sourceIndex = static_cast<int>(std::distance(viewIt->layers.begin(), layerIt));
     viewIt->layers.removeAt(sourceIndex);
     viewIt->layers.insert(destinationIndex, state);
+    if (!candidate.validate(error)) return false;
+    *this = std::move(candidate);
+    return true;
+}
+
+bool WorkspaceDocument::setLayerOrderInView(const QString& viewId, const QStringList& order, QString* error)
+{
+    auto candidate = *this;
+    auto viewIt = std::find_if(candidate.views_.begin(), candidate.views_.end(),
+        [&viewId](const WorkspaceViewState& value) { return value.id == viewId; });
+    if (viewIt == candidate.views_.end()) return Fail(error, QStringLiteral("view does not exist"));
+    if (order.size() != viewIt->layers.size())
+        return Fail(error, QStringLiteral("the layer order must name every layer of the view once"));
+    QVector<WorkspaceLayerState> reordered;
+    reordered.reserve(order.size());
+    for (const QString& id : order) {
+        const auto found = std::find_if(viewIt->layers.cbegin(), viewIt->layers.cend(),
+            [&id](const WorkspaceLayerState& state) { return state.layerId == id; });
+        if (found == viewIt->layers.cend() || std::any_of(reordered.cbegin(), reordered.cend(),
+                [&id](const WorkspaceLayerState& state) { return state.layerId == id; }))
+            return Fail(error, QStringLiteral("the layer order must name every layer of the view once"));
+        reordered.push_back(*found);
+    }
+    viewIt->layers = std::move(reordered);
     if (!candidate.validate(error)) return false;
     *this = std::move(candidate);
     return true;
@@ -842,6 +968,12 @@ bool WorkspaceDocument::validate(QString* error) const
         if (layerValue.name.trimmed().isEmpty() || layerValue.name.size() > 256) {
             return Fail(error, QStringLiteral("layer name must contain 1..256 characters"));
         }
+        if (layerValue.kind == WorkspaceLayerKind::MapOverlay &&
+            (!MapOverlayRole::IsKnown(layerValue.datasetId) ||
+             MapOverlayRole::IsHybrid(layerValue.datasetId) == layerValue.sourcePath.isEmpty() ||
+             layerValue.rasterSource)) {
+            return Fail(error, QStringLiteral("map overlay layer has an unknown role or a wrong source: %1").arg(layerValue.id));
+        }
         if (layerValue.rasterSource) {
             const auto& binding = *layerValue.rasterSource;
             const bool terrain = binding.quantity == WorkspaceInputQuantity::BedElevation;
@@ -916,12 +1048,11 @@ bool WorkspaceDocument::validate(QString* error) const
             if (!std::isfinite(state.opacity) || state.opacity < 0.0 || state.opacity > 1.0) {
                 return Fail(error, QStringLiteral("layer opacity must be in [0,1]"));
             }
-            if (state.palette != QStringLiteral("ocean") &&
-                state.palette != QStringLiteral("terrain") &&
-                state.palette != QStringLiteral("diverging") &&
-                state.palette != QStringLiteral("hot")) {
+            // A standard scheme name or an inline scheme saved with the layer.
+            if (!PaletteReference::Validate(state.palette)) {
                 return Fail(error, QStringLiteral("layer palette is unsupported"));
             }
+            if (!WorkspaceLayerStyle::Validate(state.style, error)) return false;
             if (state.blendMode != QStringLiteral("normal") &&
                 state.blendMode != QStringLiteral("multiply") &&
                 state.blendMode != QStringLiteral("screen")) {
@@ -1087,10 +1218,12 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
     if (!version.isDouble() ||
         (version.toDouble() != 1.0 && version.toDouble() != 2.0 &&
          version.toDouble() != 3.0 && version.toDouble() != 4.0 &&
-         version.toDouble() != 5.0 && version.toDouble() != CurrentSchemaVersion)) {
+         version.toDouble() != 5.0 && version.toDouble() != 6.0 &&
+         version.toDouble() != CurrentSchemaVersion)) {
         return Fail(error, QStringLiteral("workspace schema_version is unsupported"));
     }
     const bool legacyV1 = version.toInt() == 1;
+    const bool legacyOverlays = version.toInt() < 7;
     const bool legacySelection = version.toInt() < 3;
     const bool legacyTools = version.toInt() < 4;
     const bool legacyModelDraft = version.toInt() < 5;
@@ -1187,7 +1320,7 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
         if (!DecodeLayer(
                 layers.at(index).toObject(),
                 QStringLiteral("workspace.layers[%1]").arg(index),
-                &layerValue, legacyScenario, error)) return false;
+                &layerValue, legacyScenario, legacyOverlays, error)) return false;
         decoded.layers_.push_back(layerValue);
     }
 
@@ -1297,11 +1430,13 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
             if (!DecodeLayerState(
                     states.at(stateIndex).toObject(),
                     context + QStringLiteral(".layer_states[%1]").arg(stateIndex),
-                    &state, error)) return false;
+                    &state, !legacyOverlays, error)) return false;
             viewValue.layers.push_back(state);
         }
         decoded.views_.push_back(viewValue);
     }
+    // Older documents gain the overlays derived from their terrain/parameters.
+    decoded.syncDerivedOverlays();
     if (!decoded.validate(error)) return false;
     *output = std::move(decoded);
     if (migratedLegacy) *migratedLegacy = legacyTools || legacyRunProfile || legacyModelDraft || legacyScenario;

@@ -5,6 +5,7 @@
 #include "ui/BuildingMapTools.h"
 #include "ui/DataSourceInspector.h"
 #include "ui/DomainBuilderWidget.h"
+#include "ui/DomainHierarchyEditor.h"
 #include "ui/DomainMapController.h"
 #include "ui/DomainMapTools.h"
 #include "ui/GridViewerWidget.h"
@@ -12,6 +13,7 @@
 #include "UiRetirementTestOwner.h"
 
 #include <QAction>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
@@ -19,7 +21,13 @@
 #include <QGraphicsScene>
 #include <QJsonArray>
 #include <QLineEdit>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QTabWidget>
 #include <QTemporaryDir>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QtTest>
 #include <limits>
 
@@ -87,6 +95,8 @@ private slots:
     void activationVetoPreservesOtherGesture();
     void childContainmentAndSiblingOverlapAreNotSilentlyClamped();
     void overflowingSavedCropCanBeRepairedWithoutIntegerEdges();
+    void hierarchyAndMapShareSelectionAndOnlyMapRevealsPanel();
+    void pendingRoiKeepsBothSelectorsAndHierarchyEdits();
 };
 
 void DomainMapWorkflowTests::rootDrawIsOneSharedUndoTransactionAndInvalidatesPreparedArtifact()
@@ -110,12 +120,20 @@ void DomainMapWorkflowTests::mouseDragUsesToolbarAndPublishesRootCrop()
 {
     Fixture fixture; QString error; QVERIFY2(fixture.create(&error), qPrintable(error));
     MainWindow window(fixture.project, {}, nullptr, retirement_.coordinator()); window.resize(1000, 750);
+    auto* build = window.findChild<QAction*>("workflowBuild");
+    QVERIFY(build);
+    build->trigger();
     for (auto* dock : window.findChildren<QDockWidget*>()) dock->hide();
     window.show(); QCoreApplication::processEvents();
     auto* controller = Controller(window); QVERIFY(controller); QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
     auto* viewer = window.findChild<GridViewerWidget*>(); auto* view = viewer->findChild<QGraphicsView*>(); QVERIFY(view);
     view->fitInView(view->scene()->sceneRect(), Qt::KeepAspectRatio);
-    auto* draw = viewer->findChild<QAction*>("domainMapDraw"); QVERIFY(draw && draw->isEnabled()); draw->trigger();
+    auto* toolbar = viewer->findChild<QToolBar*>("domainMapTools");
+    auto* draw = viewer->findChild<QAction*>("domainMapDraw");
+    QVERIFY(toolbar && draw && draw->isEnabled());
+    auto* button = qobject_cast<QToolButton*>(toolbar->widgetForAction(draw));
+    QVERIFY(button && button->isVisible());
+    QTest::mouseClick(button, Qt::LeftButton);
     QCOMPARE(Tools(window)->mode(), DomainMapTools::Mode::Draw);
     const auto start = view->mapFromScene(QPointF(3, 4)), finish = view->mapFromScene(QPointF(15, 17));
     QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, start);
@@ -186,13 +204,42 @@ void DomainMapWorkflowTests::pendingPeerBuilderFormRejectsStaleRectangle()
     QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
     auto* tools = Tools(first); QVERIFY(tools->setMode(DomainMapTools::Mode::Draw, &error));
     QVERIFY(tools->beginInteraction({2, 2}, &error)); QVERIFY(tools->updateInteraction({10, 10}, &error));
-    auto* builder = peer.findChild<DomainBuilderWidget*>(); auto* version = builder->findChild<QLineEdit*>("domainSourceVersion");
-    QVERIFY(version); version->setText("peer-pending-v2"); QVERIFY(builder->hasPendingDraft());
+    const auto rectangle = tools->pendingRectangle();
+    QVERIFY(rectangle.has_value());
+    const auto original = fixture.project->modelDraft().domainPreparation;
+    auto* builder = peer.findChild<DomainBuilderWidget*>(); QVERIFY(builder);
+    auto conflicting = builder->draftState();
+    conflicting.insert("crop_enabled", true);
+    conflicting.insert("crop_row", 5);
+    conflicting.insert("crop_column", 6);
+    conflicting.insert("crop_rows", 4);
+    conflicting.insert("crop_columns", 4);
+    QVERIFY2(builder->setDraftState(conflicting, &error), qPrintable(error));
+    QVERIFY(builder->hasPendingDraft());
+    QSignalSpy history(fixture.project.data(), &Project::historyChanged);
     QVERIFY(!tools->finishInteraction(&error)); QVERIFY(controller->hasPendingEdits());
+    QVERIFY2(error.contains("/domain_preparation/crop_"), qPrintable(error));
+    QVERIFY(tools->pendingRectangle() == rectangle);
+    QVERIFY(builder->hasPendingDraft());
+    QCOMPARE(builder->draftState(), conflicting);
+    QCOMPARE(fixture.project->modelDraft().domainPreparation, original);
+    QCOMPARE(history.count(), 0);
+
+    builder->discardPendingDraft();
+    auto* version = builder->findChild<QLineEdit*>("domainSourceVersion");
+    QVERIFY(version); version->setText("peer-pending-v2"); QVERIFY(builder->hasPendingDraft());
+    QVERIFY2(tools->finishInteraction(&error), qPrintable(error));
+    QVERIFY(!controller->hasPendingEdits()); QVERIFY(!builder->hasPendingDraft());
     const auto current = fixture.project->modelDraft().domainPreparation;
     QCOMPARE(current.value("runup").toObject().value("source_version").toString(), QString("peer-pending-v2"));
-    QVERIFY(!current.value("crop_enabled").toBool());
-    controller->discardPendingEdits();
+    QVERIFY(current.value("crop_enabled").toBool());
+    QCOMPARE(current.value("crop_column").toInt(), rectangle->x());
+    QCOMPARE(current.value("crop_row").toInt(), rectangle->y());
+    QCOMPARE(current.value("crop_columns").toInt(), rectangle->width());
+    QCOMPARE(current.value("crop_rows").toInt(), rectangle->height());
+    QCOMPARE(history.count(), 1);
+    QVERIFY(fixture.project->undo());
+    QCOMPARE(fixture.project->modelDraft().domainPreparation, original);
 }
 void DomainMapWorkflowTests::sourceContextSuspendsAndCancelRecovers()
 {
@@ -311,6 +358,111 @@ void DomainMapWorkflowTests::overflowingSavedCropCanBeRepairedWithoutIntegerEdge
     QVERIFY2(Draw(Tools(window), {2, 2}, {10, 10}, &error), qPrintable(error));
     const auto repaired = fixture.project->modelDraft().domainPreparation;
     QCOMPARE(repaired.value("crop_column").toInt(), 2); QCOMPARE(repaired.value("crop_columns").toInt(), 8);
+}
+
+void DomainMapWorkflowTests::hierarchyAndMapShareSelectionAndOnlyMapRevealsPanel()
+{
+    Fixture fixture; QString error; QVERIFY2(fixture.create(&error, false, true), qPrintable(error));
+    MainWindow window(fixture.project, {}, nullptr, retirement_.coordinator());
+    window.resize(1150, 850);
+    window.show();
+    auto* controller = Controller(window);
+    auto* tools = Tools(window);
+    auto* builder = window.findChild<DomainBuilderWidget*>();
+    auto* hierarchy = builder->hierarchyEditor();
+    auto* tree = hierarchy->findChild<QTreeWidget*>("domainHierarchyTree");
+    auto* target = tools->toolsWidget()->findChild<QComboBox*>("domainMapTarget");
+    auto* dock = window.findChild<QDockWidget*>("propertiesDock");
+    auto* tabs = builder->findChild<QTabWidget*>("domainBuilderTabs");
+    QVERIFY(controller && tree && target && dock && tabs);
+    QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
+    auto* build = window.findChild<QAction*>("workflowBuild");
+    QVERIFY(build);
+    build->trigger();
+    QSignalSpy reveal(controller, &DomainMapController::showHierarchyRequested);
+    QSignalSpy history(fixture.project.data(), &Project::historyChanged);
+    builder->showHierarchyPage();
+    // The domain builder is the Domain page of the Properties panel.
+    window.showProperties(MainWindow::PropertiesPage::Domain);
+    QTRY_VERIFY(tree->isVisible());
+    auto* shore = tree->topLevelItem(0)->child(0);
+    QVERIFY(shore && tree->visualItemRect(shore).isValid());
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualItemRect(shore).center());
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("shore"));
+    QCOMPARE(tools->selectedId(), hierarchy->selectedId());
+    QCOMPARE(target->currentData().toString(), hierarchy->selectedId());
+    QCOMPARE(reveal.count(), 0);
+
+    dock->hide();
+    tabs->setCurrentIndex(0);
+    const int inner = target->findData("inner");
+    QVERIFY(inner >= 0);
+    target->setCurrentIndex(inner);
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("inner"));
+    QCOMPARE(tools->selectedId(), hierarchy->selectedId());
+    QTRY_VERIFY(dock->isVisible());
+    QVERIFY(tabs->currentWidget()->isAncestorOf(hierarchy));
+    QCOMPARE(reveal.count(), 1);
+    QCOMPARE(history.count(), 0);
+
+    dock->hide();
+    tabs->setCurrentIndex(0);
+    auto* draw = tools->toolsWidget()->findChild<QAction*>("domainMapDraw");
+    QVERIFY(draw && draw->isEnabled());
+    draw->trigger();
+    QCOMPARE(tools->mode(), DomainMapTools::Mode::Draw);
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("inner"));
+    QTRY_VERIFY(dock->isVisible());
+    QVERIFY(tabs->currentWidget()->isAncestorOf(hierarchy));
+    QCOMPARE(reveal.count(), 2);
+}
+
+void DomainMapWorkflowTests::pendingRoiKeepsBothSelectorsAndHierarchyEdits()
+{
+    Fixture fixture; QString error; QVERIFY2(fixture.create(&error, false, true), qPrintable(error));
+    MainWindow window(fixture.project, {}, nullptr, retirement_.coordinator());
+    auto* controller = Controller(window);
+    auto* tools = Tools(window);
+    auto* hierarchy = window.findChild<DomainHierarchyEditor*>();
+    auto* tree = hierarchy->findChild<QTreeWidget*>("domainHierarchyTree");
+    auto* ratio = hierarchy->findChild<QSpinBox*>("domainRegionRatio");
+    auto* target = tools->toolsWidget()->findChild<QComboBox*>("domainMapTarget");
+    QVERIFY(controller && tree && ratio && target);
+    QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
+    QVERIFY2(tools->setSelectedId("shore", &error), qPrintable(error));
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("shore"));
+    ratio->setValue(3);
+    QVERIFY(hierarchy->hasPendingEdits());
+    QVERIFY(tools->setMode(DomainMapTools::Mode::Move, &error));
+    QVERIFY(tools->beginInteraction({6, 6}, &error));
+    QVERIFY(tools->updateInteraction({7, 7}, &error));
+    const auto rectangle = tools->pendingRectangle();
+    QVERIFY(rectangle.has_value());
+    auto* shore = tree->currentItem();
+    QVERIFY(shore && shore->childCount() == 1);
+    tree->setCurrentItem(shore->child(0));
+    QCOMPARE(tree->selectedItems().size(), 1);
+    QCOMPARE(tree->selectedItems().front(), shore);
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("shore"));
+    QCOMPARE(target->currentData().toString(), QStringLiteral("shore"));
+    QVERIFY(tools->statusText().contains("pending ROI before changing its target"));
+    QVERIFY(hierarchy->hasPendingEdits());
+    QCOMPARE(ratio->value(), 3);
+
+    const int root = target->findData("root");
+    QVERIFY(root >= 0);
+    target->setCurrentIndex(root);
+    QCOMPARE(target->currentData().toString(), QStringLiteral("shore"));
+    QCOMPARE(tools->selectedId(), QStringLiteral("shore"));
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("shore"));
+    QVERIFY(tools->pendingRectangle() == rectangle);
+    QCOMPARE(tools->mode(), DomainMapTools::Mode::Move);
+
+    tools->cancelInteraction();
+    target->setCurrentIndex(root);
+    QCOMPARE(tools->selectedId(), QStringLiteral("root"));
+    QCOMPARE(hierarchy->selectedId(), QStringLiteral("root"));
+    QCOMPARE(Child(QJsonObject{{"definition", hierarchy->definition()}}, "shore").value("ratio").toInt(), 3);
 }
 
 QTEST_MAIN(DomainMapWorkflowTests)

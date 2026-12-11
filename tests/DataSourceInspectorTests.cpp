@@ -15,9 +15,11 @@
 #include <QHeaderView>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QUuid>
@@ -458,7 +460,15 @@ void DataSourceInspectorTests::narrowPanelKeepsPropertyAndValueVisibleWithFullTo
     QVERIFY(table);
     QCOMPARE(table->header()->sectionResizeMode(0), QHeaderView::Interactive);
     QVERIFY(table->header()->stretchLastSection());
-    QCOMPARE(table->columnWidth(0), 100);
+    const auto automaticNameWidth = [table] {
+        const int margin = table->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, table) + 1;
+        int width = table->header()->sectionSizeHint(0);
+        for (int row = 0; row < table->topLevelItemCount(); ++row)
+            width = qMax(width, table->fontMetrics().horizontalAdvance(table->topLevelItem(row)->text(0)) + 2 * margin + 1);
+        return qMin(width, table->viewport()->visibleRegion().boundingRect().width() * 3 / 5);
+    };
+    QTRY_COMPARE(table->columnWidth(0), automaticNameWidth());
+    QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
     QTreeWidgetItem* sourceRow = nullptr;
     for (int row = 0; row < table->topLevelItemCount(); ++row)
         if (table->topLevelItem(row)->data(0, Qt::UserRole).toString() == "path") sourceRow = table->topLevelItem(row);

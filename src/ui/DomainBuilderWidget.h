@@ -28,7 +28,9 @@ class QPushButton;
 class QSpinBox;
 class QTabWidget;
 class QTimer;
+class QTreeWidgetItem;
 class QTemporaryFile;
+class DomainFormNote;
 class DomainGeometryPreview;
 class DomainHierarchyEditor;
 class Project;
@@ -57,6 +59,8 @@ public:
     bool rasterImportOptions(RasterImportOptions& output, QString* error = nullptr) const;
     QJsonObject preparationDefinition() const;
     bool setPreparationDefinition(const QJsonObject&, QString* error = nullptr);
+    DomainHierarchyEditor* hierarchyEditor() const { return hierarchy_; }
+    void showHierarchyPage();
     void setProject(Project* project);
     // Pure snapshots for the shared scenario/model transaction. No source I/O.
     void setSharedAuthoringCommit(std::function<bool(QString*)> callback);
@@ -98,6 +102,7 @@ private:
     void refreshPreview();
     void refreshProfile();
     void refreshRootGeometry();
+    void setCropEditorsEnabled(bool enabled);
     void scheduleScenarioValidation();
     void refreshScenarioValidation();
     RunupScenarioOptions scenarioOptions() const;
@@ -152,16 +157,17 @@ private:
     QTimer* timeout_ = nullptr;
     QTimer* scenarioValidationTimer_ = nullptr;
     QTabWidget* tabs_ = nullptr;
+    QWidget* hierarchyPage_ = nullptr;
     QWidget* preparationForm_ = nullptr;
     QWidget* runupForm_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* geometrySummary_ = nullptr;
-    QLabel* preparationQuality_ = nullptr;
+    DomainFormNote* preparationQuality_ = nullptr;
     QPushButton* inspect_ = nullptr;
     PreparedDomainInspector* inspector_ = nullptr;
     bool previewDomainShown_ = false;
-    QLabel* profileNote_ = nullptr;
-    QLabel* scenarioValidation_ = nullptr;
+    DomainFormNote* profileNote_ = nullptr;
+    DomainFormNote* scenarioValidation_ = nullptr;
     DomainGeometryPreview* preview_ = nullptr;
     DomainHierarchyEditor* hierarchy_ = nullptr;
     QCheckBox* definitionEnabled_ = nullptr;
@@ -178,7 +184,6 @@ private:
     QLineEdit* sourceNoDataValue_ = nullptr;
     QPushButton* sourcePreview_ = nullptr;
     QCheckBox* crop_ = nullptr;
-    QWidget* cropForm_ = nullptr;
     QSpinBox* column_ = nullptr;
     QSpinBox* row_ = nullptr;
     QSpinBox* columns_ = nullptr;
@@ -186,12 +191,11 @@ private:
     QSpinBox* refinement_ = nullptr;
     QCheckBox* mesh_ = nullptr;
     QComboBox* solver_ = nullptr;
-    QWidget* localTimeForm_ = nullptr;
+    QTreeWidgetItem* hierarchyTimeGroup_ = nullptr;
     QComboBox* timeStepping_ = nullptr;
-    QWidget* dynamicMeshForm_ = nullptr;
+    QTreeWidgetItem* dynamicMeshGroup_ = nullptr;
     QDoubleSpinBox* dryDepth_ = nullptr;
     QCheckBox* dynamicAdaptation_ = nullptr;
-    QWidget* adaptationControls_ = nullptr;
     QSpinBox* adaptationInterval_ = nullptr;
     QSpinBox* adaptationLevels_ = nullptr;
     QSpinBox* adaptationElements_ = nullptr;

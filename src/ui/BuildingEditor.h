@@ -80,6 +80,7 @@ private:
     QPlainTextEdit* buildingNotes_ = nullptr;
     QComboBox* representation_ = nullptr;
     QHash<QString, QLineEdit*> rfText_;
+    QComboBox* rfObjectKind_ = nullptr;
     QPlainTextEdit* rfBasis_ = nullptr;
     QPlainTextEdit* rfNotes_ = nullptr;
     QTableWidget* references_ = nullptr;

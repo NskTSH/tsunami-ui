@@ -1,8 +1,11 @@
 #include "io/AsyncProjectStorage.h"
+#include "model/GridDataset.h"
 #include "model/Project.h"
 #include "model/ParameterSet.h"
 #include "ui/MainWindow.h"
 #include "UiRetirementTestOwner.h"
+#include "ui/GridViewerWidget.h"
+#include "ui/HybridOverlay.h"
 #include "ui/ProjectStorageDialog.h"
 #include "ui/ScenarioEditor.h"
 #include "ui/SimulationRunnerWidget.h"
@@ -10,10 +13,13 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsTextItem>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -21,11 +27,13 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUuid>
 #include <QtTest>
 
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -67,6 +75,8 @@ private slots:
     void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
 private slots:
     void storageChoiceOnlyExposesDataContents();
+    void embeddedHybridOverlaySurvivesRelocation_data();
+    void embeddedHybridOverlaySurvivesRelocation();
     void workerSaveAndOpenPublishOnOwnerThread_data();
     void workerSaveAndOpenPublishOnOwnerThread();
     void cancellationPreservesExistingFile();
@@ -112,25 +122,44 @@ void ProjectStorageWorkflowTests::canonicalLaunchSettlesPendingScenarioEdits()
     QVERIFY(project->setRunProfile(profile, &error));
     auto* rows = second.scenarioEditor_->findChild<QLineEdit*>("grid.rows");
     QVERIFY(rows);
-    // Direct launch must commit pending text, including a draft in another view.
+    const auto acceptedRows = [&project] {
+        return project->document().scenarioDraft()->configuration.value("grid").toObject().value("rows");
+    };
+    const QJsonValue rowsBefore = acceptedRows();
+    // Direct launch settles pending text of every view of the project into its
+    // accepted scenario draft (no Save question: the imported file is only the
+    // origin and is never rewritten); invalid text vetoes the launch and stays.
     if (invalidDisk) QVERIFY(Write(path, "{}"));
     else rows->setText(invalid ? "unfinished-number" : "7");
     const QByteArray original = Read(path);
-    int questions = 0;
+    first.statusBar()->clearMessage();
+    auto* runnerStatus = first.simRunner_->findChild<QLabel*>(QStringLiteral("simulationStatus"));
+    QVERIFY(runnerStatus);
+    const QString statusBefore = runnerStatus->text();
+    // The external tool chain of the CLI rows is missing: its refusal is a message box.
+    int messages = 0;
     QTimer respond;
-    connect(&respond, &QTimer::timeout, &first, [&] {
+    connect(&respond, &QTimer::timeout, &first, [&messages] {
         if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-            ++questions;
-            if (auto* button = message->button(QMessageBox::Cancel)) button->click();
-            else message->accept();
+            ++messages;
+            message->accept();
         }
     });
     respond.start(1);
     QSignalSpy completion(first.simRunner_, &SimulationRunnerWidget::simulationFinished);
     first.simRunner_->launch();
-    QVERIFY(questions > 0);
-    QCOMPARE(second.scenarioEditor_->isDirty(), !invalidDisk);
-    QCOMPARE(second.scenarioEditor_->hasValidEdits(), !invalid);
+    respond.stop();
+    if (invalid) {
+        QVERIFY(second.scenarioEditor_->isDirty());
+        QVERIFY(!second.scenarioEditor_->hasValidEdits());
+        QCOMPARE(acceptedRows(), rowsBefore);
+    } else {
+        QVERIFY(!second.scenarioEditor_->isDirty());
+        QVERIFY(second.scenarioEditor_->hasValidEdits());
+        QCOMPARE(acceptedRows(), invalidDisk ? rowsBefore : QJsonValue(7));
+    }
+    // Nothing started here (no solver is installed), and the user is told why.
+    QVERIFY(messages > 0 || !first.statusBar()->currentMessage().isEmpty() || runnerStatus->text() != statusBefore);
     QCOMPARE(Read(path), original);
     QCOMPARE(completion.count(), 0);
     QVERIFY(!first.simRunner_->hasActiveRun());
@@ -209,6 +238,166 @@ void ProjectStorageWorkflowTests::storageChoiceOnlyExposesDataContents()
     QSignalSpy accepted(&dialog, &QDialog::accepted);
     dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
     QCOMPARE(accepted.count(), 1);
+}
+
+void ProjectStorageWorkflowTests::embeddedHybridOverlaySurvivesRelocation_data()
+{
+    QTest::addColumn<ProjectStorageMode>("storageMode");
+    QTest::newRow("hdf5-all") << ProjectStorageMode::Hdf5EmbeddedAll;
+    QTest::newRow("zip-inputs") << ProjectStorageMode::EmbeddedInputs;
+}
+
+void ProjectStorageWorkflowTests::embeddedHybridOverlaySurvivesRelocation()
+{
+    QFETCH(ProjectStorageMode, storageMode);
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QDir directory(root.path());
+    QVERIFY(directory.mkpath(QStringLiteral("source/overlay/mesh")));
+    QVERIFY(directory.mkdir(QStringLiteral("project")));
+    const QString bathymetry = root.filePath(QStringLiteral("source/grid.asc"));
+    const QString description = root.filePath(QStringLiteral("source/overlay/mcdg.json"));
+    const auto nodeFile = QStringLiteral("mesh/nodes.txt");
+    const auto triangleFile = QStringLiteral("mesh/triangles.txt");
+    const auto valueFile = QStringLiteral("../description");
+    const QDir overlayDir = QFileInfo(description).absoluteDir();
+    const QStringList dependencies{nodeFile, triangleFile, valueFile};
+    QVERIFY(Write(bathymetry, Grid));
+    QVERIFY(Write(overlayDir.filePath(nodeFile), "1 0\n1 1\n0 0\n"));
+    QVERIFY(Write(overlayDir.filePath(triangleFile), "0 1 2\n"));
+    QVERIFY(Write(overlayDir.filePath(valueFile), "3.25\n"));
+    QVERIFY(Write(description, R"json({
+        "format": "nsktsh-hybrid-overlay", "version": 1,
+        "grid": {"rows": 2, "columns": 2, "dx_m": 1, "dy_m": 1},
+        "strips": [{"begin": 0, "end": 1, "method": "MC"},
+                   {"begin": 1, "end": 2, "method": "DG"}],
+        "mesh": {"node_registration": "cell_center_y_from_south",
+                 "nodes": "mesh/nodes.txt", "triangles": "mesh/triangles.txt",
+                 "element_values": "../description"}
+    })json"));
+
+    QString error;
+    const auto originalOverlay = LoadHybridOverlay(description, &error);
+    QVERIFY2(originalOverlay, qPrintable(error));
+    Project project;
+    project.setBathymetryPath(bathymetry);
+    QVERIFY2(project.gridDataset()->loadFile(bathymetry, &error), qPrintable(error));
+    const QString group = project.addMapOverlayLayers(description, QStringLiteral("MC/DG"), &error);
+    QVERIFY2(!group.isEmpty(), qPrintable(error));
+    QCOMPARE(ProjectStorage::externalHybridOverlayLinks(project.document(), {}, ProjectStorageMode::ExternalLinks),
+             QStringList{description});
+    QVERIFY(ProjectStorage::externalHybridOverlayLinks(project.document(), {}, storageMode).isEmpty());
+    const auto checkSources = [&group](const WorkspaceDocument& document, const QString& expected) {
+        qsizetype hybridLayers = 0;
+        qsizetype derivedLayers = 0;
+        for (const auto& layer : document.layers()) {
+            if (layer.kind != WorkspaceLayerKind::MapOverlay) continue;
+            if (MapOverlayRole::IsHybrid(layer.datasetId)) {
+                QCOMPARE(layer.parentId, group);
+                QCOMPARE(layer.sourcePath, expected);
+                ++hybridLayers;
+            } else {
+                QVERIFY(layer.sourcePath.isEmpty());
+                ++derivedLayers;
+            }
+        }
+        QCOMPARE(hybridLayers, qsizetype(4));
+        QVERIFY(derivedLayers > 0);
+    };
+    {
+        const QString linked = root.filePath(QStringLiteral("external.tsunamiproj"));
+        QVERIFY2(project.saveProject(linked, ProjectStorageMode::ExternalLinks, &error), qPrintable(error));
+        ProjectStorageDocument external;
+        QVERIFY2(ProjectStorage::read(linked, external, &error), qPrintable(error));
+        checkSources(external.document, description);
+    }
+    const QString target = root.filePath(QStringLiteral("project/embedded.tsunamiproj"));
+    QVERIFY2(project.saveProject(target, storageMode, &error), qPrintable(error));
+    QVERIFY(directory.rename(QStringLiteral("project"), QStringLiteral("moved")));
+    QVERIFY(directory.rename(QStringLiteral("source"), QStringLiteral("originals")));
+    QVERIFY(!QFileInfo::exists(description));
+
+    const QString moved = root.filePath(QStringLiteral("moved/embedded.tsunamiproj"));
+    ProjectStorageDocument opened;
+    QVERIFY2(ProjectStorage::read(moved, opened, &error, {}, root.filePath(QStringLiteral("cache"))), qPrintable(error));
+    const auto layers = opened.document.layers();
+    const auto firstPart = std::find_if(layers.cbegin(), layers.cend(), [&group](const WorkspaceLayerData& layer) {
+        return layer.parentId == group && layer.kind == WorkspaceLayerKind::MapOverlay;
+    });
+    QVERIFY(firstPart != layers.cend());
+    const QString embedded = firstPart->sourcePath;
+    QVERIFY2(embedded.startsWith(opened.assetDirectory + QLatin1Char('/')), qPrintable(embedded));
+    checkSources(opened.document, embedded);
+    QCOMPARE(Read(embedded), Read(root.filePath(QStringLiteral("originals/overlay/mcdg.json"))));
+    for (const auto& dependency : dependencies) {
+        const auto original = QDir(root.filePath(QStringLiteral("originals/overlay"))).absoluteFilePath(dependency);
+        const auto copy = QFileInfo(embedded).absoluteDir().absoluteFilePath(dependency);
+        QVERIFY(QFileInfo(copy).isFile());
+        QCOMPARE(Read(copy), Read(original));
+    }
+    {
+        const QString tamperedPath = root.filePath(QStringLiteral("changed-table.tsunamiproj"));
+        ProjectStoragePlan plan;
+        QVERIFY2(ProjectStorage::prepare(opened.document, moved, tamperedPath, storageMode, plan, &error),
+                 qPrintable(error));
+        const auto table = QDir::cleanPath(QFileInfo(embedded).absoluteDir().absoluteFilePath(valueFile));
+        const auto asset = std::find_if(plan.files.cbegin(), plan.files.cend(), [&table](const ProjectArchiveFile& file) {
+            return ProjectStorage::sameFilePath(file.sourcePath, table);
+        });
+        QVERIFY(asset != plan.files.cend());
+        QCOMPARE(asset->expectedSha256.size(), qsizetype(64));
+        const QByteArray originalValues = Read(table);
+        QVERIFY(Write(table, "4.25\n"));
+        QVERIFY(!ProjectStorage::write(plan, tamperedPath, &error));
+        QVERIFY2(error.contains(QStringLiteral("SHA-256")), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(tamperedPath));
+        QVERIFY(Write(table, originalValues));
+
+        const QString incompletePath = root.filePath(QStringLiteral("missing-table.tsunamiproj"));
+        QVERIFY2(ProjectStorage::prepare(opened.document, moved, incompletePath, storageMode, plan, &error),
+                 qPrintable(error));
+        QCOMPARE(plan.files.removeIf([&table](const ProjectArchiveFile& file) {
+            return ProjectStorage::sameFilePath(file.sourcePath, table);
+        }), qsizetype(1));
+        QVERIFY2(ProjectStorage::write(plan, incompletePath, &error), qPrintable(error));
+        ProjectStorageDocument incomplete;
+        QVERIFY(!ProjectStorage::read(incompletePath, incomplete, &error, {}, root.filePath(QStringLiteral("cache"))));
+        QVERIFY2(error.contains(QFileInfo(valueFile).fileName()), qPrintable(error));
+    }
+    auto reopened = QSharedPointer<Project>::create();
+    MainWindow window(reopened, {}, nullptr, retirement_.coordinator());
+    auto* tiles = window.findChild<TileProvider*>();
+    QVERIFY(tiles);
+    tiles->setDownloadsEnabled(false);
+    tiles->setCacheDir(root.filePath(QStringLiteral("tiles")));
+    QVERIFY2(reopened->adoptProjectStorage(moved, std::move(opened), &error), qPrintable(error));
+    QVERIFY(reopened->gridDataset()->isLoaded());
+    auto* viewer = window.findChild<GridViewerWidget*>();
+    QVERIFY(viewer);
+    QTRY_COMPARE(viewer->hybridOverlayPath(), embedded);
+    const auto overlay = viewer->scene()->hybridOverlay();
+    QVERIFY(overlay);
+    QCOMPARE(overlay->strips.size(), originalOverlay->strips.size());
+    QCOMPARE(overlay->nodes.size(), originalOverlay->nodes.size());
+    QCOMPARE(overlay->triangles.size(), originalOverlay->triangles.size());
+    QCOMPARE(overlay->elementValues, originalOverlay->elementValues);
+    const auto sceneItems = viewer->scene()->items();
+    QVERIFY(std::any_of(sceneItems.cbegin(), sceneItems.cend(), [](QGraphicsItem* item) {
+        const auto* label = qgraphicsitem_cast<QGraphicsTextItem*>(item);
+        return label && label->toPlainText().contains(QStringLiteral("DG"));
+    }));
+    {
+        const QString linked = root.filePath(QStringLiteral("exported-links.tsunamiproj"));
+        QVERIFY2(reopened->saveProject(linked, ProjectStorageMode::ExternalLinks, &error), qPrintable(error));
+        ProjectStorageDocument exported;
+        QVERIFY2(ProjectStorage::read(linked, exported, &error), qPrintable(error));
+        const auto links = ProjectStorage::externalHybridOverlayLinks(exported.document, linked, exported.mode);
+        QCOMPARE(links.size(), qsizetype(1));
+        QVERIFY(!ProjectStorage::sameFilePath(links.front(), embedded));
+        const auto copiedOverlay = LoadHybridOverlay(links.front(), &error);
+        QVERIFY2(copiedOverlay, qPrintable(error));
+        QCOMPARE(copiedOverlay->elementValues, originalOverlay->elementValues);
+    }
 }
 
 void ProjectStorageWorkflowTests::workerSaveAndOpenPublishOnOwnerThread_data()

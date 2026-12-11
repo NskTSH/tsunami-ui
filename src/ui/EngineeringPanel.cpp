@@ -87,6 +87,18 @@ bool finite(const QString& text, double& output, QString* error, const QString& 
 bool nullable(const QString& text, std::optional<double>& value, QString* error, const QString& field)
 { if (text.trimmed().isEmpty()) { value.reset(); return true; } double parsed = 0; if (!finite(text, parsed, error, field)) return false; value = parsed; return true; }
 QStringList propertyIds() { return {"mass_kg", "centre_of_mass_xyz_m", "friction_coefficient", "bearing_limit_pa", "tie_down_capacity_n"}; }
+
+QString displayedCheckStatus(EngineeringCheckStatus status)
+{
+    switch (status) {
+    case EngineeringCheckStatus::Pass: return EngineeringPanel::tr("PASS");
+    case EngineeringCheckStatus::Fail: return EngineeringPanel::tr("FAIL");
+    case EngineeringCheckStatus::NeedsInput: return EngineeringPanel::tr("NEEDS_INPUT");
+    case EngineeringCheckStatus::NotExecuted: return EngineeringPanel::tr("NOT_EXECUTED");
+    case EngineeringCheckStatus::NotApplicable: return EngineeringPanel::tr("NOT_APPLICABLE");
+    }
+    return {};
+}
 }
 
 EngineeringPanel::EngineeringPanel(QWidget* parent) : QWidget(parent)
@@ -146,19 +158,19 @@ EngineeringPanel::EngineeringPanel(QWidget* parent) : QWidget(parent)
     button(bindingActions, tr("Add explicit static action"), "engineeringAddStatic", [this] { addStatic(); });
     button(bindingActions, tr("Remove selected case"), "engineeringRemoveCase", [this] { if (cases_->currentRow() >= 0) { cases_->removeRow(cases_->currentRow()); markEdited(false); } });
     casesLayout->addLayout(bindingActions);
-    cases_ = table("engineeringCases", {"Case ID", "RF case ID", "Action ID", "Basis", "Kind", "Source", "Fx [N]", "Fy [N]", "Fz [N]", "Mx [N*m]", "My [N*m]", "Mz [N*m]", "Reference X [m]", "Reference Y [m]", "Reference Z [m]"});
+    cases_ = table("engineeringCases", {tr("Case ID"), tr("RF case ID"), tr("Action ID"), tr("Basis"), tr("Kind"), tr("Source"), "Fx [N]", "Fy [N]", "Fz [N]", "Mx [N*m]", "My [N*m]", "Mz [N*m]", tr("Reference X [m]"), tr("Reference Y [m]"), tr("Reference Z [m]")});
     connect(cases_, &QTableWidget::cellChanged, this, [this] { markEdited(false); }); casesLayout->addWidget(cases_, 1);
     casesLayout->addWidget(label("engineeringStaticHelp", tr("Static actions are whole declared vectors on the building, in the displayed world frame. Enter all six components and the exact reference point. No self-weight or moment transfer is calculated.")));
     tabs->addTab(casesPage, tr("Recorded and static actions"));
 
     auto* checksPage = new QWidget; auto* checksLayout = new QVBoxLayout(checksPage);
     checksLayout->addWidget(label("engineeringCombinationHelp", tr("Each combination needs exactly one recorded history. Every term requires an explicit coefficient and purpose. Clauses and ID lists use semicolons; no coefficient or method is supplied implicitly.")));
-    combinations_ = table("engineeringCombinations", {"Combination ID", "Name", "Case ID", "Coefficient", "Purpose", "RF reference ID", "Clauses"});
+    combinations_ = table("engineeringCombinations", {tr("Combination ID"), tr("Name"), tr("Case ID"), tr("Coefficient"), tr("Purpose"), tr("RF reference ID"), tr("Clauses")});
     connect(combinations_, &QTableWidget::cellChanged, this, [this] { markEdited(false); }); checksLayout->addWidget(combinations_, 1);
     auto* combinationActions = new QHBoxLayout;
     button(combinationActions, tr("Add combination term"), "engineeringAddTerm", [this] { addCombination(); });
     button(combinationActions, tr("Remove term"), "engineeringRemoveTerm", [this] { if (combinations_->currentRow() >= 0) { combinations_->removeRow(combinations_->currentRow()); markEdited(false); } }); checksLayout->addLayout(combinationActions);
-    checks_ = table("engineeringChecks", {"Check ID", "Combination IDs", "Method ID", "Method version", "Basis kind", "Applicability", "RF reference ID", "Clauses", "Required properties", "Justification"});
+    checks_ = table("engineeringChecks", {tr("Check ID"), tr("Combination IDs"), tr("Method ID"), tr("Method version"), tr("Basis kind"), tr("Applicability"), tr("RF reference ID"), tr("Clauses"), tr("Required properties"), tr("Justification")});
     checks_->setItemDelegateForColumn(4, new ChoiceDelegate(basisIds(), basisLabels(), checks_));
     checks_->setItemDelegateForColumn(5, new ChoiceDelegate(applicabilityIds(), applicabilityLabels(), checks_));
     connect(checks_, &QTableWidget::cellChanged, this, [this] { markEdited(false); }); checksLayout->addWidget(checks_, 1);
@@ -175,7 +187,7 @@ EngineeringPanel::EngineeringPanel(QWidget* parent) : QWidget(parent)
     button(exchangeActions, tr("Open exact request…"), "engineeringOpenRequest", [this] { const QPointer<EngineeringPanel> alive(this); const auto path = QFileDialog::getExistingDirectory(this, tr("Exact request package")); if (alive && !path.isEmpty() && controller_) { QString error; if (!controller_->openExactRequest(path, &error)) showStatus(error); } });
     button(exchangeActions, tr("Import response…"), "engineeringImportResponse", [this] { const QPointer<EngineeringPanel> alive(this); const auto path = QFileDialog::getExistingDirectory(this, tr("Response package")); if (alive && !path.isEmpty() && controller_) { QString error; if (!controller_->importResponse(path, &error)) showStatus(error); } });
     resultsLayout->addLayout(exchangeActions);
-    results_ = table("engineeringResults", {"Object", "Combination", "Check", "Status", "Demand", "Resistance", "Reported utilization", "Governing sample", "Missing inputs", "Reason / limitations", "Evidence IDs"});
+    results_ = table("engineeringResults", {tr("Object"), tr("Combination"), tr("Check"), tr("Status"), tr("Demand"), tr("Resistance"), tr("Reported utilization"), tr("Governing sample"), tr("Missing inputs"), tr("Reason / limitations"), tr("Evidence IDs")});
     results_->setEditTriggers(QAbstractItemView::NoEditTriggers); resultsLayout->addWidget(results_, 1);
     resultsLayout->addWidget(label("engineeringAssessmentScope", tr("Results are read-only provider declarations bound to the exact request. Completeness and failures are independent. This view does not establish execution by a DLL or overall RF compliance.")));
     tabs->addTab(resultsPage, tr("Request and response"));
@@ -279,7 +291,7 @@ void EngineeringPanel::refreshFromModel(const ModelDraft& model)
         const auto& value = loadedCases_[row]; put(cases_, row, 0, value.id); cases_->item(row, 0)->setData(Qt::UserRole, row);
         put(cases_, row, 1, value.rfCaseId); put(cases_, row, 2, value.actionId); put(cases_, row, 3, value.basis); choiceCell(cases_, row, 4, value.kind, kindIds(), kindLabels(), false);
         put(cases_, row, 5, value.recorded ? tr("Run %1; object %2; %3 exact samples; SHA %4").arg(value.recorded->runId, value.recorded->objectId).arg(value.recorded->sampleCount).arg(value.loadSnapshot->expectedSha256) : tr("Declared static resultant"), false);
-        for (int component = 0; component < 6; ++component) put(cases_, row, component + 6, value.staticResultant ? number(value.staticResultant->values[static_cast<std::size_t>(component)]) : QStringLiteral("recorded"), bool(value.staticResultant));
+        for (int component = 0; component < 6; ++component) put(cases_, row, component + 6, value.staticResultant ? number(value.staticResultant->values[static_cast<std::size_t>(component)]) : tr("recorded"), bool(value.staticResultant));
         for (int axis = 0; axis < 3; ++axis) put(cases_, row, axis + 12, value.staticResultant ? number(value.staticResultant->referenceXyzM[static_cast<std::size_t>(axis)]) : number(value.recorded->referenceXyzM[static_cast<std::size_t>(axis)]), bool(value.staticResultant));
     }
     if (selectedPlan) {
@@ -516,19 +528,21 @@ void EngineeringPanel::refreshResults()
     const auto& request = *controller_->request(); requestInfo_->setText(tr("Request %1; exact manifest SHA %2; captured object %3; CRS %4; datum %5; directory %6. Later project edits do not retarget this request.").arg(request.requestId, controller_->requestManifestSha256(), request.building.id, request.building.horizontalCrs, request.building.verticalDatum, controller_->requestDirectory()));
     if (!controller_->response()) { completenessInfo_->setText(tr("No response admitted. Requested checks have not been executed by this UI.")); return; }
     const auto& response = *controller_->response(); const auto& summary = controller_->completeness();
-    completenessInfo_->setText(tr("Declared provider %1 version %2; row coverage %3. Complete: %4; failures: %5; PASS %6, FAIL %7, NEEDS_INPUT %8, NOT_EXECUTED %9, NOT_APPLICABLE %10. No overall RF compliance conclusion.").arg(response.providerName, response.providerVersion, response.coverageStatus, summary.isComplete ? tr("yes") : tr("no"), summary.hasFailures ? tr("yes") : tr("no")).arg(summary.passed.count(true)).arg(summary.failed.count(true)).arg(summary.needsInput.count(true)).arg(summary.notExecuted.count(true)).arg(summary.notApplicable.count(true)));
+    const auto coverageLabel = response.coverageStatus == "complete" ? tr("complete") : tr("partial");
+    completenessInfo_->setText(tr("Declared provider %1 version %2; row coverage %3. Complete: %4; failures: %5; PASS %6, FAIL %7, NEEDS_INPUT %8, NOT_EXECUTED %9, NOT_APPLICABLE %10. No overall RF compliance conclusion.").arg(response.providerName, response.providerVersion, coverageLabel, summary.isComplete ? tr("yes") : tr("no"), summary.hasFailures ? tr("yes") : tr("no")).arg(summary.passed.count(true)).arg(summary.failed.count(true)).arg(summary.needsInput.count(true)).arg(summary.notExecuted.count(true)).arg(summary.notApplicable.count(true)));
     results_->setRowCount(static_cast<int>(summary.rowKeys.size()));
     for (int row = 0; row < results_->rowCount(); ++row) {
         const auto key = summary.rowKeys[row]; const auto slash = key.indexOf('/'); const auto combination = key.first(slash), check = key.mid(slash + 1);
         const EngineeringResultRow* supplied = nullptr; for (const auto& value : response.rows) if (value.combinationId == combination && value.checkId == check) supplied = &value;
         put(results_, row, 0, request.building.id, false); put(results_, row, 1, combination, false); put(results_, row, 2, check, false);
-        const auto status = supplied ? engineeringStatusName(supplied->status) : QStringLiteral("NOT_EXECUTED"); put(results_, row, 3, status, false);
+        const auto status = supplied ? supplied->status : EngineeringCheckStatus::NotExecuted;
+        put(results_, row, 3, displayedCheckStatus(status), false);
         const auto quantity = [](const std::optional<EngineeringQuantity>& value) { return value ? number(value->value) + ' ' + value->units : QStringLiteral("—"); };
         put(results_, row, 4, supplied ? quantity(supplied->demand) : QStringLiteral("—"), false); put(results_, row, 5, supplied ? quantity(supplied->resistance) : QStringLiteral("—"), false);
         put(results_, row, 6, supplied && supplied->reportedUtilization ? number(*supplied->reportedUtilization) : QStringLiteral("—"), false);
         QString governing; if (supplied && supplied->governing) { const auto& g = *supplied->governing; governing = tr("%1; index %2; step %3; t=%4 s").arg(g.caseBindingId).arg(g.index).arg(g.completedStep).arg(number(g.timeS)); }
         put(results_, row, 7, governing, false); put(results_, row, 8, supplied ? supplied->missingInputIds.join("; ") : QString(), false);
         put(results_, row, 9, supplied ? supplied->reason + (supplied->limitations.isEmpty() ? QString() : " | " + supplied->limitations.join("; ")) : tr("No response row supplied; assessment remains incomplete."), false); put(results_, row, 10, supplied ? supplied->evidenceArtifactIds.join("; ") : QString(), false);
-        results_->item(row, 3)->setBackground(status == "FAIL" ? QColor(255, 215, 215) : status == "PASS" ? QColor(215, 245, 220) : status == "NEEDS_INPUT" ? QColor(255, 238, 190) : QColor(230, 235, 240));
+        results_->item(row, 3)->setBackground(status == EngineeringCheckStatus::Fail ? QColor(255, 215, 215) : status == EngineeringCheckStatus::Pass ? QColor(215, 245, 220) : status == EngineeringCheckStatus::NeedsInput ? QColor(255, 238, 190) : QColor(230, 235, 240));
     }
 }

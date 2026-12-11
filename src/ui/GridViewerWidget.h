@@ -1,26 +1,38 @@
 #pragma once
 
 #include <QWidget>
+#include <QColor>
 #include <QFuture>
+#include <QHash>
+#include <QJsonObject>
 #include <QPointF>
 #include <QPointer>
+#include <QPolygonF>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "model/ResultDataset.h"
+#include "ui/LayerPropertiesWidget.h"
 
 class QGraphicsView;
 class QAction;
-class QToolBar;
+class QMouseEvent;
 class QLabel;
 class QCheckBox;
 class QComboBox;
+class QFrame;
+class QPushButton;
+class QTimer;
 class QSplitter;
 class QTreeWidget;
 class QTreeWidgetItem;
 class GridScene;
 class GradientEditor;
+class LayerPropertiesWidget;
+class MapLegend;
+class MapToolBox;
 class GridDataset;
 class ParameterSet;
 class TileProvider;
@@ -75,6 +87,62 @@ public:
     std::shared_ptr<FrameData> activeFrame() const { return activeFrame_; }
     // Layer tree is hosted by MainWindow in a dock; expose it for re-parenting.
     QTreeWidget* layerTreeWidget() const { return layerTree_; }
+    // The property grid of the layer selected in the tree (hosted under it).
+    LayerPropertiesWidget* layerPropertiesWidget() const { return layerProperties_; }
+    // The layer shown in the property grid (object tree / layer list selection).
+    void inspectLayer(const QString& layerId);
+    QString inspectedLayerId() const { return inspectedLayerId_; }
+
+    // What the map overlay layers of this window ask for (MainWindow reads the
+    // view's MapOverlay layers and the terrain layer style).
+    struct MapOverlayPresentation
+    {
+        bool shoreline = false;
+        bool sources = false;
+        bool mask = false;
+        bool grid = false;
+        QJsonObject shorelineStyle;
+        QJsonObject gridStyle;
+        QJsonObject bathymetryStyle;
+        // The MC/DG overlay description shown (empty - none) and its parts.
+        QString hybridPath;
+        bool lines = false;
+        bool field = false;
+        bool mesh = false;
+        bool cells = false;
+        QJsonObject linesStyle;
+        QJsonObject meshStyle;
+        QJsonObject cellsStyle;
+        // The drawing order (z) of each overlay among the layers of the view.
+        QHash<QString, double> order;
+    };
+    // False with the reason when the MC/DG description cannot be shown.
+    bool presentMapOverlays(const MapOverlayPresentation& overlays, QString* error = nullptr);
+    QString hybridOverlayPath() const { return hybridOverlayPath_; }
+    // The colour and width a line overlay (MapOverlayRole) has by default.
+    std::pair<QColor, double> defaultLineStyle(const QString& role) const;
+
+    // Legends drawn over the map, one per corner (a later request in the same
+    // corner - a layer drawn above - wins). Switched on per layer (its style).
+    struct LegendRequest
+    {
+        QString layerId;
+        QString title;
+        QString unit;
+        QString palette;
+        double minimum = 0.0;
+        double maximum = 1.0;
+        QString corner;   // WorkspaceLayerStyle::LegendCorner value; empty = bottom right
+    };
+    void presentLegends(const QVector<LegendRequest>& legends);
+    // The legend shown in a corner, if any (tests).
+    MapLegend* legendAt(const QString& corner) const { return legends_.value(corner); }
+
+    // File > Open Result Package... (a run folder with run_manifest.json, added as
+    // document layers) and File > Open Result File... (one text matrix shown as
+    // an unsaved preview).
+    void openResultPackageDialog();
+    void openResultFileDialog();
 
     QPointF viewCenter() const;
     double viewZoom() const;
@@ -106,6 +174,25 @@ public:
     void clearOverlay();
     void clearResults();
 
+    // The palette window for a document layer (empty - the selected result, or
+    // the legend of a standalone preview).
+    void openPaletteWindow(const QString& layerId = {});
+    // Without a selected result the legend shows the bathymetry layer's palette.
+    void showBathymetryLegend(const QString& palette, std::optional<double> minimum,
+                              std::optional<double> maximum);
+    // Combined MC/DG computation overlay (lines, DG mesh, MC grid, native field),
+    // shown as layers of the "Map overlays" group; File > Open MC/DG Overlay...
+    bool loadHybridOverlay(const QString& path, QString* error = nullptr);
+    void openHybridOverlayDialog();
+    void removeHybridOverlay();
+
+    // The model section of the map toolbox follows the workflow step.
+    enum class MapToolGroup { Analysis, Domain, Buildings };
+    void setToolGroup(MapToolGroup group);
+    MapToolGroup toolGroup() const { return toolGroup_; }
+    // Every map has navigation and analysis. Model tools belong to the main map.
+    void setStepToolsAvailable(bool available);
+
     // Dynamic layer tree management
     void addBathymetryLayer(const QString& filename);
     void removeBathymetryLayer();
@@ -122,12 +209,38 @@ signals:
     void resultPackageOpenRequested(const QString& path, const QString& runId);
     void cameraChanged(const QPointF& center, double zoom);
     void terrainContextChanged();
+    void coastAnalysisRequested();
     void prepareBuildingInteractionChange(bool* allowed);
     void prepareDomainInteractionChange(bool* allowed);
+    // The property grid moved to another layer (a new result selection).
+    void inspectedLayerChanged(const QString& layerId);
+    // An unsaved preview file shown in this window (empty - closed).
+    void previewChanged(const QString& title);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void setupUI();
+    // Tells the scene what the map shows (OSM tiles at the matching zoom).
+    void reportMapViewport();
     void setupToolbar();
+    void setupToolHint();
+    void refreshToolHint();
+    void placeToolHint();
+    enum class CanvasTool { Pan, ZoomRectangle, CoastPolygon, Measure };
+    void activateCanvasTool(CanvasTool tool);
+    void setCanvasTool(CanvasTool tool);
+    void syncToolState();
+    bool domainToolActive() const;
+    bool buildingToolActive() const;
+    void cancelActiveTool();
+    void finishCanvasTool();
+    bool handleCanvasMouse(QMouseEvent* event);
+    void updateAnalysisOutlines();
+    QString measurementText() const;
+    QString terrainCoordinateReference() const;
+    void setResultContext(const QString& text, const QString& explanation = {});
     void setupLayerTree();
     void updateStatusLabel(QPointF scenePos);
     void onFrameChanged(int timestep, quint64 generation = 0);
@@ -137,29 +250,58 @@ private:
     void onLayerItemChanged(QTreeWidgetItem* item, int column);
     void onLayerItemDoubleClicked(QTreeWidgetItem* item, int column);
     void syncWorkspaceLayerTree();
+    void parkLegacyItems();
+    void rehostLegacyItems();
     void persistWorkspaceLayerOrder();
 
     void clearSelection();
-    void startRegionScan(int rowMin, int rowMax, int colMin, int colMax);
+    void startRegionScan();
     void removeBathymetryLayerItem();
     void removeResultLayerItem();
 
     QIcon colorIcon(const QColor& c) const;
+    std::optional<WorkspaceLayerState> workspaceLayerState(const QString& layerId) const;
+    QString paletteTargetLayerId() const;
+    void setupHybridActions();
 
     QGraphicsView* view_ = nullptr;
     GridScene* scene_ = nullptr;
     GradientEditor* gradient_ = nullptr;
-    QToolBar* toolbar_ = nullptr;
+    MapToolBox* toolBox_ = nullptr;
+    QAction* panAction_ = nullptr;
+    QAction* zoomRectangleAction_ = nullptr;
+    QAction* measureAction_ = nullptr;
     QAction* computationalMeshAction_ = nullptr;
+    QAction* hybridStripsAction_ = nullptr;
+    QAction* hybridMeshAction_ = nullptr;
+    QAction* hybridGridAction_ = nullptr;
+    QAction* hybridFieldAction_ = nullptr;
+    QAction* regionAction_ = nullptr;
+    QFrame* toolHint_ = nullptr;
+    QLabel* toolHintText_ = nullptr;
+    QPushButton* toolHintFinish_ = nullptr;
+    QPushButton* toolHintRemove_ = nullptr;
+    QPushButton* toolHintCancel_ = nullptr;
+    QTimer* toolHintTimer_ = nullptr;
+    QString dismissedToolHint_;
+    MapToolGroup toolGroup_ = MapToolGroup::Analysis;
+    bool stepToolsAvailable_ = true;
     QLabel* coordLabel_ = nullptr;
-    QComboBox* presetCombo_ = nullptr;
     QTreeWidget* layerTree_ = nullptr;
+    QPointer<LayerPropertiesWidget> layerProperties_;
+    // The layer shown in the properties, and the result selection last seen.
+    QString inspectedLayerId_;
+    QString syncedSelection_;
 
     // Category items (always present)
     QTreeWidgetItem* catBathymetry_ = nullptr;
     QTreeWidgetItem* catResults_ = nullptr;
     QTreeWidgetItem* catParameters_ = nullptr;
     QTreeWidgetItem* catDocument_ = nullptr;
+    QTreeWidgetItem* catOverlays_ = nullptr;
+    QTreeWidgetItem* shorelineItem_ = nullptr;
+    QTreeWidgetItem* hybridItem_ = nullptr;
+    QHash<QTreeWidgetItem*, QAction*> overlayItems_;
 
     // Dynamic items (created on load, removed on clear)
     QTreeWidgetItem* bathItem_ = nullptr;      // e.g. "JapanSea.asc"
@@ -183,16 +325,13 @@ private:
     std::unique_ptr<ResultDataset> standaloneResults_;
     GridDataset* grid_ = nullptr;
 
-    // Rubber-band endpoints in scene coordinates. The flag is the only valid
-    // "unset" marker: (0,0) is the grid origin, a perfectly legal endpoint.
-    bool hasRubberBand_ = false;
-    QPointF lastRubberFrom_;
-    QPointF lastRubberTo_;
-
-    // Last selected region, kept so the scan can be re-armed when the result
-    // set underneath it is replaced.
-    bool hasSelection_ = false;
-    int selRowMin_ = 0, selRowMax_ = 0, selColMin_ = 0, selColMax_ = 0;
+    QPointer<ParameterSet> mapParameters_;
+    CanvasTool canvasTool_ = CanvasTool::Pan;
+    QPolygonF gestureVertices_;
+    std::optional<QPointF> gestureCursor_;
+    std::optional<QPointF> rectangleStart_;
+    bool consumeGestureRelease_ = false;
+    QString gestureMessage_;
 
     // Background scan of every frame over the selected region. The flag is
     // polled by the worker so a cancel does not have to wait out the whole scan.
@@ -221,4 +360,14 @@ private:
     bool terrainPresentationAllowed_ = true;
     bool restoringCamera_ = false;
     bool regionScanPending_ = false;
+    // Map overlays as last applied (presentMapOverlays).
+    QString hybridOverlayPath_;
+    QString failedHybridPath_, failedHybridReason_;
+    QHash<QString, std::pair<QColor, double>> lineDefaults_;
+    QHash<QString, MapLegend*> legends_;
+    QHash<QString, QString> legendLayers_;   // corner -> layer id
+    QColor appliedIsolineColour_{40, 40, 40};
+    int isolineCount_ = 0;
+    bool isolinesShown_ = false;
+    bool maskShown_ = false;
 };

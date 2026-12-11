@@ -35,6 +35,7 @@ struct BuildingModel
     QString geometrySource;
     QString notes;
 
+    QString displayType() const;
     bool validate(QString* error = nullptr) const;
     QJsonObject toJson() const;
     static bool fromJson(const QJsonValue& value, BuildingModel& output,

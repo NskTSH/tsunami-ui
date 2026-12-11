@@ -5,6 +5,7 @@
 #include "ui/GaugePanel.h"
 #include "ui/GridViewerWidget.h"
 #include "ui/MainWindow.h"
+#include "ui/ObjectTreeWidget.h"
 #include "UiRetirementTestOwner.h"
 #include "ui/RunProfileEditor.h"
 #include "ui/SimulationRunnerWidget.h"
@@ -29,6 +30,8 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QUuid>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QtTest>
 
 namespace {
@@ -281,6 +284,26 @@ void WorkspaceWorkflowTests::historyRestoreLoadsRequestedInputsAndGauges()
     QCOMPARE(project->parameterSet()->timesteps(), 123);
     QCOMPARE(project->parameterSet()->deltaT(), 0.125);
     QCOMPARE(project->parFilePath(), par);
+    // The object tree: the terrain with its shoreline, the parameters with their
+    // sources, computation mask and calculation grid.
+    auto* tree = window.findChild<ObjectTreeWidget*>(QStringLiteral("objectTree"));
+    QVERIFY(tree);
+    const auto findLayer = [tree](const QString& id) -> QTreeWidgetItem* {
+        for (QTreeWidgetItemIterator it(tree); *it; ++it)
+            if ((*it)->data(0, Qt::UserRole).toString() == id) return *it;
+        return nullptr;
+    };
+    const auto parentId = [&findLayer](const QString& id) {
+        const QTreeWidgetItem* item = findLayer(id);
+        return item && item->parent() ? item->parent()->data(0, Qt::UserRole).toString() : QString();
+    };
+    QTRY_COMPARE(parentId(WorkspaceDocument::ShorelineLayerId), QStringLiteral("bathymetry"));
+    QTRY_COMPARE(parentId(WorkspaceDocument::SourcesLayerId), QStringLiteral("parameters"));
+    QCOMPARE(parentId(WorkspaceDocument::ComputationMaskLayerId), QStringLiteral("parameters"));
+    QCOMPARE(parentId(WorkspaceDocument::ComputationalGridLayerId), QStringLiteral("parameters"));
+    // Shown at first: the shoreline and the sources; the mask and the grid are off.
+    QCOMPARE(findLayer(WorkspaceDocument::ShorelineLayerId)->checkState(0), Qt::Checked);
+    QCOMPARE(findLayer(WorkspaceDocument::ComputationalGridLayerId)->checkState(0), Qt::Unchecked);
     const QList<GaugeDefinition> points{{QStringLiteral("history-point"), 0.5, 1.5}};
     runner->restoreRunGaugesRequested(points);
     QCOMPARE(project->gauges(), points);
@@ -289,6 +312,15 @@ void WorkspaceWorkflowTests::historyRestoreLoadsRequestedInputsAndGauges()
     QCOMPARE(project->gauges().size(), qsizetype(2));
     QCOMPARE(project->gauges().last().x, 1.0);
     QCOMPARE(project->gauges().last().y, 2.0);
+
+    // Repeat with changes: the run's profile and gauges arrive with its inputs.
+    RunProfile repeated = project->document().runProfile();
+    repeated.gaugeSampleIntervalSteps += 3;
+    const QList<GaugeDefinition> repeatedGauges{{QStringLiteral("repeated-point"), 0.5, 0.5}};
+    runner->restoreRunRequested(repeated, repeatedGauges, par, bath);
+    QTRY_VERIFY_WITH_TIMEOUT(project->gauges() == repeatedGauges, 5000);
+    QCOMPARE(project->document().runProfile().gaugeSampleIntervalSteps, repeated.gaugeSampleIntervalSteps);
+    QVERIFY(runner->projectInputsAvailable());
 }
 
 void WorkspaceWorkflowTests::failedHistoryRestorePreservesInputAvailability_data()
@@ -379,6 +411,19 @@ void WorkspaceWorkflowTests::failedHistoryRestorePreservesInputAvailability()
     QCOMPARE(project->bathymetryPath(), oldBath);
     QCOMPARE(project->parFilePath(), previousParPath);
     QCOMPARE(project->parameterSet()->toSnapshot(), previous);
+
+    // Repeat with changes of another run whose inputs cannot be restored: its
+    // profile and gauges are not taken over, the runner shows the project's own again.
+    const RunProfile ownProfile = project->document().runProfile();
+    const auto ownGauges = project->gauges();
+    RunProfile otherProfile = ownProfile;
+    otherProfile.gaugeSampleIntervalSteps = ownProfile.gaugeSampleIntervalSteps + 7;
+    const QList<GaugeDefinition> otherGauges{{QStringLiteral("other-run"), 0.5, 0.5}};
+    runner->setRunProfile(otherProfile);   // what Repeat with changes shows at once
+    runner->restoreRunRequested(otherProfile, otherGauges, root.filePath(QStringLiteral("missing.par")), oldBath);
+    QCOMPARE(project->document().runProfile().gaugeSampleIntervalSteps, ownProfile.gaugeSampleIntervalSteps);
+    QCOMPARE(project->gauges(), ownGauges);
+    QCOMPARE(runner->runProfile().gaugeSampleIntervalSteps, ownProfile.gaugeSampleIntervalSteps);
 }
 
 void WorkspaceWorkflowTests::selectedMapFieldDrivesAnalysisAndExportedProvenance()

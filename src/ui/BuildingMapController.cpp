@@ -231,7 +231,7 @@ void BuildingMapController::refreshContext()
     if (!hasPendingEdits() && editor_) tools_->setSelectedId(editor_->selectedBuildingId());
     if (contextReady_) tools_->setContext(project_->gridDataset(), pending_.crs, pending_.datum, true, hasPendingEdits());
     else tools_->setContext(nullptr, {}, {}, false, hasPendingEdits());
-    setStatus(contextReady_ ? tr("Displayed terrain preview: checking the changed building mappingâ€¦") : tr("Verifying displayed terrain source, registration and CRS/datumâ€¦"));
+    setStatus(contextReady_ ? tr("Displayed terrain preview: checking the changed building mapping…") : tr("Verifying displayed terrain source, registration and CRS/datum…"));
     debounce_->start();
 }
 
@@ -303,13 +303,13 @@ try
 catch (const std::exception& exception)
 {
     Outcome outcome;
-    outcome.error = tr("Building terrain preview failed: %1").arg(QString::fromUtf8(exception.what()));
+    outcome.error = BuildingMapController::tr("Building terrain preview failed: %1").arg(QString::fromUtf8(exception.what()));
     return outcome;
 }
 catch (...)
 {
     Outcome outcome;
-    outcome.error = tr("Building terrain preview failed unexpectedly.");
+    outcome.error = BuildingMapController::tr("Building terrain preview failed unexpectedly.");
     return outcome;
 }
 

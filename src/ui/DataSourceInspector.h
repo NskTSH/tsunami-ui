@@ -15,7 +15,7 @@ class GridDataset;
 class QLabel;
 class QListWidget;
 class QPushButton;
-class QTreeWidget;
+class PropertyGrid;
 class QFileSystemWatcher;
 class QTimer;
 class QtThreadRetirementGroup;
@@ -87,7 +87,7 @@ private:
     QString selectedPath_;
     RasterImportOptions selectedImport_;
     QLabel* status_ = nullptr;
-    QTreeWidget* metadata_ = nullptr;
+    PropertyGrid* metadata_ = nullptr;
     QListWidget* issues_ = nullptr;
     QPushButton* refresh_ = nullptr;
     QPushButton* cancel_ = nullptr;

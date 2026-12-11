@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QThreadPool>
 #include <QThread>
 #include <algorithm>
@@ -24,7 +25,36 @@
 
 using namespace NskTshSolverQueueStorage;
 namespace {
+constexpr char HostStorageContext[] = "NSKTSH_SOLVER_STORAGE_CONTEXT_V1";
+
 bool Fail(QString* error, const QString& message) { if(error)*error=message;return false; }
+
+bool AdoptHostStorageContext(QString* error)
+{
+    const QByteArray context = qgetenv(HostStorageContext);
+    if (context.isEmpty()) return true; // Older launchers do not provide a context.
+    const auto fields = QJsonDocument::fromJson(
+        QByteArray::fromBase64(context, QByteArray::AbortOnBase64DecodingErrors)).object();
+    const auto application = fields.value(QStringLiteral("application"));
+    const auto organization = fields.value(QStringLiteral("organization"));
+    const auto testMode = fields.value(QStringLiteral("test_mode"));
+    const auto component = [](const QString& name) {
+        return name.size() <= 255 && name != QStringLiteral(".") && name != QStringLiteral("..") &&
+            !name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('\\')) &&
+            !name.contains(QLatin1Char(':')) && !name.contains(QChar::Null);
+    };
+    if (fields.size() != 3 || !application.isString() || application.toString().isEmpty() ||
+        !component(application.toString()) || !organization.isString() || !component(organization.toString()) ||
+        !testMode.isBool())
+        return Fail(error, QCoreApplication::translate(
+            "SolverDispatcher", "Solver host received an invalid application storage context."));
+    QCoreApplication::setApplicationName(application.toString());
+    QCoreApplication::setOrganizationName(organization.toString());
+    QStandardPaths::setTestModeEnabled(testMode.toBool());
+    qunsetenv(HostStorageContext);
+    return true;
+}
+
 QString Now() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); }
 QString Root(const QString& directory) { return QFileInfo(QFileInfo(directory).absolutePath()).absolutePath(); }
 bool Directory(const QString& path) { return Safe(path,true)&&QDir().mkpath(path)&&Safe(path,true)&&QFileInfo(path).isDir(); }
@@ -367,8 +397,8 @@ std::shared_ptr<SolverDispatchAttempt> SolverDispatcher::create(const std::share
         (!queueOrigin.isEmpty()&&(!Keys(queueOrigin,{"request_sha256","ready_sha256"})||!Digest(queueOrigin.value("request_sha256").toString())||!Digest(queueOrigin.value("ready_sha256").toString())))){
         Fail(error,admission.isEmpty()?QStringLiteral("Run-start identity, host or queued origin is invalid."):admission);return {};}
     const auto parent=RunnerProcessControl::inspectProcess(static_cast<quint64>(QCoreApplication::applicationPid()),QCoreApplication::applicationFilePath(),error);if(!parent)return {};
-    const auto scan=SolverDispatcherIndex::scan(options.applicationDataDirectory);
-    if(!scan.complete||scan.records.size()>=SolverDispatcherIndex::MaximumEntries){Fail(error,scan.complete?QStringLiteral("Run-start registry reached 4096 records; archive verified old history before another calculation."):scan.error);return {};}
+    const auto scan=SolverDispatcherIndex::scan(options.applicationDataDirectory,SolverDispatcherIndex::ScanPurpose::NewAttempt);
+    if(!scan.complete){Fail(error,scan.error);return {};}
     const QString directory=File(options.applicationDataDirectory,"dispatcher-attempts/"+options.runId);
     if(QFileInfo::exists(File(options.applicationDataDirectory,"solver-jobs/"+options.runId))||QFileInfo::exists(File(options.applicationDataDirectory,"runs/"+options.runId))||
         QFileInfo::exists(File(options.applicationDataDirectory,"requests/"+options.runId))||(queueOrigin.isEmpty()&&QFileInfo::exists(File(options.applicationDataDirectory,"solver-queue/"+options.runId)))){
@@ -396,6 +426,13 @@ std::shared_ptr<SolverDispatchAttempt> SolverDispatcher::create(const std::share
 }
 void SolverDispatcher::bindOptions(SolverRunOptions& options,const std::shared_ptr<SolverDispatchAttempt>& attempt)
 {
+    // The launcher inherits the process environment. Carry the Qt namespace
+    // shared by this application's dispatches, including test-mode storage.
+    // The authenticated host applies it before reading mounted inputs.
+    const QJsonObject storage{{QStringLiteral("application"), QCoreApplication::applicationName()},
+        {QStringLiteral("organization"), QCoreApplication::organizationName()},
+        {QStringLiteral("test_mode"), QStandardPaths::isTestModeEnabled()}};
+    qputenv(HostStorageContext, QJsonDocument(storage).toJson(QJsonDocument::Compact).toBase64());
     options.dispatcherAttemptDirectory=attempt->record().directory;options.dispatcherIntentSha256=attempt->record().intentSha256;
     const std::weak_ptr<SolverDispatchAttempt> weak=attempt;
     options.onHostStarted=[weak](const RunnerProcessIdentity& host,QString* error){const auto current=weak.lock();return current?current->bindHost(host,error):Fail(error,QStringLiteral("Dispatcher coordinator expired before host startup."));};
@@ -440,6 +477,7 @@ bool SolverDispatcher::verifyAdmission(const SolverRunOptions& options,const Run
     }
     const auto self=RunnerProcessControl::inspectProcess(static_cast<quint64>(QCoreApplication::applicationPid()),record.intent.value("host_executable").toString(),error);
     if(!self||!record.host||!SameOwner(*record.host,*self)||record.hostReceipt.isEmpty())return Fail(error,QStringLiteral("The application has not authenticated this exact solver host."));
+    if (!AdoptHostStorageContext(error)) return false;
     if(!record.admission.isEmpty())return true;
     auto marker=Marker(record,"host_admitted");marker.insert("host",Owner(*self));return Publish(expected,"admission.json",marker,error);
 }

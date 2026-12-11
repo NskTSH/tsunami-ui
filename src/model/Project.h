@@ -85,6 +85,28 @@ public:
                        QString* error = nullptr);
     bool moveLayerInView(const QString& viewId, const QString& layerId,
                          int destinationIndex, QString* error = nullptr);
+    // Several layer states of one view as one undoable change (a group check box).
+    bool setLayerStates(const QString& viewId, const QVector<WorkspaceLayerState>& states,
+                        QString* error = nullptr);
+    // One undoable change of a view's drawing order (first = bottom).
+    bool setLayerOrderInView(const QString& viewId, const QStringList& order,
+                             QString* error = nullptr);
+    // Shows or hides objects in a map window as one undoable change, by the
+    // rules of the object tree: a group stands for its parts (a result package
+    // switched on shows only its first field when none is shown yet); a map
+    // shows one MC/DG overlay, so showing a part of one hides the others.
+    // With an anchor, the shown layers are drawn right above (or below) it;
+    // with selectResult, the first shown result field becomes the selected one.
+    struct ShowObjects {
+        QString anchorLayerId;
+        bool aboveAnchor = true;
+        bool selectResult = false;
+    };
+    bool showObjectsInView(const QString& viewId, const QStringList& ids, bool visible,
+                           const ShowObjects& options, QString* error = nullptr);
+    bool showObjectsInView(const QString& viewId, const QStringList& ids, bool visible,
+                           QString* error = nullptr)
+    { return showObjectsInView(viewId, ids, visible, ShowObjects{}, error); }
     bool setLayerState(const QString& viewId, const WorkspaceLayerState& state,
                        QString* error = nullptr);
     bool setResultSelection(const QString& viewId,
@@ -121,9 +143,16 @@ public:
     bool removeLayer(const QString& id, QString* error = nullptr);
     QString addResultLayer(const QString& runId, const QString& packagePath,
                            const QString& datasetId = QStringLiteral("state_eta_max"));
+    // A new package's first field is shown in targetViewId only (every view
+    // when it is empty); its other fields and the other views keep it hidden.
     QStringList addResultPackageLayers(const QString& runId,
                                        const QString& packagePath,
-                                       QString* error = nullptr);
+                                       QString* error = nullptr,
+                                       const QString& targetViewId = {});
+    // An MC/DG overlay description (.json): a group with its lines, DG field,
+    // DG mesh and MC grid layers, as one undoable change. Returns the group id.
+    QString addMapOverlayLayers(const QString& overlayPath, const QString& name,
+                                QString* error = nullptr);
 
     void registerViewWindow() { ++openViewWindows_; }
     void unregisterViewWindow() { if (openViewWindows_ > 0) --openViewWindows_; }
@@ -188,7 +217,8 @@ public:
     bool requestResultPackage(const QString& packagePath,
                                const QString& expectedRunId = {},
                                bool addLayers = false, QString* error = nullptr,
-                               const QString& expectedManifestSha256 = {});
+                               const QString& expectedManifestSha256 = {},
+                               const QString& targetViewId = {});
     bool resultPackageLoading(const QString& packagePath) const;
     QString resultPackageError(const QString& packagePath) const;
     void clearResultPackageError(const QString& packagePath);
@@ -251,7 +281,10 @@ private:
                                          QStringList& changedViews, QString* error);
     bool applyLegendSynchronization(WorkspaceDocument& candidate, const QString& viewId,
                                      QStringList& changedViews, QString* error);
-    void publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews);
+    // False when nothing changed.
+    bool publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews, bool record = true);
+    // The view whose camera the last Undo step moved, while nothing else was edited since.
+    QString cameraEditView_;
 
     ParameterSet* params_ = nullptr;
     GridDataset* grid_ = nullptr;
@@ -264,6 +297,7 @@ private:
         quint64 epoch = 0;
         bool started = false;
         QString expectedManifestSha256;
+        QString targetViewId;   // the map window the package was opened from
     };
     QHash<QString, PendingResultPackage> pendingResultPackages_;
     QHash<QString, QString> resultPackageErrors_;

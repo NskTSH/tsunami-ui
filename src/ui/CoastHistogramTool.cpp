@@ -1,9 +1,13 @@
 #include "CoastHistogramTool.h"
+#include "WorkspaceMapTools.h"
 #include "model/GridDataset.h"
 
 #include <QPainter>
 #include <QVBoxLayout>
 #include <QLabel>
+#include <QLineF>
+#include <QLocale>
+#include <QFontMetrics>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -68,12 +72,12 @@ CoastHistogramTool::CoastHistogramTool(QWidget* parent)
     layout->addLayout(controls);
     connect(showCoastlineCheckBox_, &QCheckBox::toggled, this, &CoastHistogramTool::onShowCoastlineToggled);
 
-    infoLabel_ = new QLabel(tr("Select a region on the grid to see coastline wave heights."));
+    infoLabel_ = new QLabel(tr("Draw a polygon on the grid to see coastal maximum heights."));
     infoLabel_->setObjectName(QStringLiteral("coastInfoLabel"));
     infoLabel_->setWordWrap(true);
     layout->addWidget(infoLabel_);
     layout->addStretch();
-    setMinimumHeight(200);
+    setMinimumHeight(220);
 }
 
 void CoastHistogramTool::setGridDataset(GridDataset* grid)
@@ -109,8 +113,11 @@ void CoastHistogramTool::setAnalysisContext(const AnalysisContext& context)
 AnalysisContext CoastHistogramTool::analysisContext() const
 {
     auto context = ExplicitUnknowns(analysisContext_);
-    context.operation = QStringLiteral("coast display; absolute elevation graph; depth threshold %1 m; rows %2..%3 columns %4..%5; grid samples; repeated walk nodes retained")
-        .arg(Number(minDepth_)).arg(regionRowMin_).arg(regionRowMax_).arg(regionColMin_).arg(regionColMax_);
+    QStringList vertices;
+    for (const QPointF& point : polygon_)
+        vertices.append(QStringLiteral("(%1,%2)").arg(Number(point.x()), Number(point.y())));
+    context.operation = QStringLiteral("coast display; absolute elevation graph; depth threshold %1 m; polygon scene vertices %2; repeated walk nodes retained")
+        .arg(Number(minDepth_), vertices.join(QLatin1Char(' ')));
     return context;
 }
 
@@ -191,7 +198,7 @@ bool CoastHistogramTool::exportGraph(const QString& path, QString* error) const
 void CoastHistogramTool::chooseExport(const QString& format)
 {
     const auto path = QFileDialog::getSaveFileName(this, tr("Export displayed coastline"),
-        QStringLiteral("coastline.") + format, format.toUpper() + QStringLiteral(" (*.") + format + QLatin1Char(')'));
+        QStringLiteral("coastline.") + format, tr("%1 (*.%2)").arg(format.toUpper(), format));
     if (path.isEmpty()) return;
     QString error;
     const bool success = format == QStringLiteral("csv") ? exportCsv(path, &error) : exportGraph(path, &error);
@@ -201,18 +208,23 @@ void CoastHistogramTool::chooseExport(const QString& format)
 void CoastHistogramTool::updateInfoLabel()
 {
     exportButton_->setEnabled(resultSupported_ && !coastNodes_.empty());
-    const QString context = resultContext_.isEmpty() ? tr("Water-surface elevation") : resultContext_;
+    QString context = resultContext_.isEmpty() ? tr("Water-surface elevation") : resultContext_;
+    if (hasRegion()) {
+        const QString length = coastLengthKm_ ? tr("%L1 km of coast").arg(*coastLengthKm_, 0, 'f', 2)
+            : tr("%L1 grid intervals of coast").arg(coastLengthCells_, 0, 'f', 1);
+        context = tr("Coastal polygon (%1 nodes, %2)").arg(displayedNodeCount_).arg(length)
+            + QLatin1Char('\n') + context;
+    }
     if (!resultSupported_) {
         infoLabel_->setText(tr("%1 | Coastal elevation analysis is unavailable for this field.").arg(context));
     } else if (etaMaxData_.empty()) {
         infoLabel_->setText(tr("%1 | No selected elevation data.").arg(context));
-    } else if (!hasRegion_) {
-        infoLabel_->setText(tr("%1 | Select a region on the grid.").arg(context));
+    } else if (!hasRegion()) {
+        infoLabel_->setText(tr("%1 | Draw a polygon on the grid.").arg(context));
     } else if (droppedComponentCount_ > 0) {
-        infoLabel_->setText(tr("%1 | Coast nodes: %2 (%3 tiny components filtered)")
-                                .arg(context).arg(displayedNodeCount_).arg(droppedComponentCount_));
+        infoLabel_->setText(tr("%1 | %2 small components filtered").arg(context).arg(droppedComponentCount_));
     } else {
-        infoLabel_->setText(tr("%1 | Coast nodes found: %2").arg(context).arg(displayedNodeCount_));
+        infoLabel_->setText(context);
     }
 }
 
@@ -229,32 +241,94 @@ void CoastHistogramTool::setMinDepth(double d)
     minDepth_ = d;
     coastNodesComputed_ = false;
 
-    if (hasRegion_ && grid_ && grid_->isLoaded() && !etaMaxData_.empty()) {
+    if (hasRegion() && grid_ && grid_->isLoaded() && !etaMaxData_.empty()) {
         recompute();
     }
 }
 
 void CoastHistogramTool::setRegion(int rowMin, int rowMax, int colMin, int colMax)
 {
+    if (rowMin > rowMax || colMin > colMax) { clearRegion(); return; }
+    setRegion(QRectF(colMin, rowMin, static_cast<double>(colMax) - colMin + 1.0,
+                    static_cast<double>(rowMax) - rowMin + 1.0));
+}
+
+void CoastHistogramTool::setRegion(const QRectF& rect)
+{
+    if (rect.isEmpty()) { clearRegion(); return; }
+    setPolygon({rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()});
+}
+
+void CoastHistogramTool::setPolygon(const QPolygonF& polygon)
+{
+    if (polygon.size() < 3 || std::any_of(polygon.cbegin(), polygon.cend(), [](const QPointF& p) {
+            return !std::isfinite(p.x()) || !std::isfinite(p.y());
+        })) {
+        clearRegion();
+        return;
+    }
     selectionId_++;
     globalMaxEta_ = 0;
     globalMaxFromScan_ = false;
     droppedComponentCount_ = 0;
-    regionRowMin_ = rowMin;
-    regionRowMax_ = rowMax;
-    regionColMin_ = colMin;
-    regionColMax_ = colMax;
-    hasRegion_ = true;
+    polygon_ = polygon;
     recompute();
+    emit outlineChanged();
+}
+
+void CoastHistogramTool::setCoordinateReference(const QString& crs, bool spherical)
+{
+    if (horizontalCrs_ == crs && spherical_ == spherical) return;
+    horizontalCrs_ = crs;
+    spherical_ = spherical;
+    if (hasRegion()) recompute();
+}
+
+void CoastHistogramTool::setDockVisible(bool visible)
+{
+    dockVisible_ = visible;
+    emit outlineChanged();
+}
+
+bool CoastHistogramTool::containsCell(const QPolygonF& polygon, int row, int column)
+{
+    if (polygon.isEmpty()) return false;
+    const QPointF point(column + 0.5, row + 0.5);
+    bool inside = false;
+    QPointF a = polygon.constLast();
+    for (const QPointF& b : polygon) {
+        const QPointF ab = b - a;
+        const QPointF ap = point - a;
+        const double cross = ab.x() * ap.y() - ab.y() * ap.x();
+        if (std::abs(cross) <= 1e-9 &&
+            point.x() >= std::min(a.x(), b.x()) && point.x() <= std::max(a.x(), b.x()) &&
+            point.y() >= std::min(a.y(), b.y()) && point.y() <= std::max(a.y(), b.y()))
+            return true;
+        if ((a.y() > point.y()) != (b.y() > point.y()) &&
+            point.x() < a.x() + ap.y() * ab.x() / ab.y())
+            inside = !inside;
+        a = b;
+    }
+    return inside;
+}
+
+QRect CoastHistogramTool::cellBounds(const QRectF& bounds, int rows, int columns)
+{
+    const int top = static_cast<int>(std::clamp(std::ceil(bounds.top() - 0.5), 0.0, double(rows)));
+    const int bottom = static_cast<int>(std::clamp(std::floor(bounds.bottom() - 0.5), -1.0, double(rows - 1)));
+    const int left = static_cast<int>(std::clamp(std::ceil(bounds.left() - 0.5), 0.0, double(columns)));
+    const int right = static_cast<int>(std::clamp(std::floor(bounds.right() - 0.5), -1.0, double(columns - 1)));
+    return QRect(QPoint(left, top), QPoint(right, bottom));
 }
 
 void CoastHistogramTool::clearRegion() {
     selectionId_++;
     globalMaxEta_ = 0;
     globalMaxFromScan_ = false;
-    hasRegion_ = false;
+    polygon_.clear();
     droppedComponentCount_ = 0;
     recompute();
+    emit outlineChanged();
 }
 
 // Drops the eta samples along with the result set they came from. Without this
@@ -271,7 +345,7 @@ void CoastHistogramTool::clearEtaMaxData() {
 }
 
 bool CoastHistogramTool::hasRegion() const {
-    return hasRegion_;
+    return !polygon_.isEmpty();
 }
 
 void CoastHistogramTool::setEtaMaxData(const std::vector<double>& etaMax, int rows, int cols)
@@ -303,7 +377,7 @@ void CoastHistogramTool::updateEtaMaxData() {
     // Driven by the memo rather than by whether the coast came out empty: gating
     // on emptiness would freeze a partial coast found against a smaller frame,
     // and would equally defeat the invalidation done by setMinDepth().
-    if (!coastNodesComputed_ && hasRegion_ && grid_ && grid_->isLoaded()) {
+    if (!coastNodesComputed_ && hasRegion() && grid_ && grid_->isLoaded()) {
         recompute();
         return;
     }
@@ -353,25 +427,41 @@ void CoastHistogramTool::recompute()
     // the same shape -- it would give the same answer -- and setEtaMaxData drops
     // the memo when the shape changes, which is the only way the answer can
     // improve.
-    coastNodesComputed_ = hasRegion_ && grid_ && grid_->isLoaded() && !etaMaxData_.empty();
+    coastNodesComputed_ = hasRegion() && grid_ && grid_->isLoaded() && !etaMaxData_.empty();
 
     // The walk retraces out of dead ends, so one cell can appear several times
     // in the series. The map overlay and the cell count describe the coast
     // itself, so they take each cell once.
     QVector<QPointF> points;
     std::unordered_set<long long> uniqueCells;
+    coastLengthCells_ = 0.0;
+    coastLengthKm_ = WorkspaceMapTools::sceneDistanceKm(grid_, horizontalCrs_, spherical_, {}, {});
+    std::optional<QPointF> previous;
     for (const auto& node : coastNodes_) {
         if (node.isSeparator) {
+            previous.reset();
             continue;
         }
 
         const long long cellKey =
             (static_cast<long long>(node.row) << 32) | static_cast<unsigned int>(node.col);
-        if (!uniqueCells.insert(cellKey).second) {
-            continue;
+        const QPointF sample(node.col, node.row);
+        const auto center = WorkspaceMapTools::sampleToScene(sample);
+        if (uniqueCells.insert(cellKey).second) {
+            points.append(sample);
+            // Count the step that first reaches the node. Retracing a branch
+            // to reach another part of the coast adds no coastline length.
+            if (previous) {
+                coastLengthCells_ += QLineF(*previous, center).length();
+                if (coastLengthKm_) {
+                    if (const auto km = WorkspaceMapTools::sceneDistanceKm(grid_, horizontalCrs_, spherical_, *previous, center))
+                        *coastLengthKm_ += *km;
+                    else
+                        coastLengthKm_.reset();
+                }
+            }
         }
-
-        points.append(QPointF(node.col, node.row));
+        previous = center;
     }
     emit coastlineCellsCalculated(points);
 
@@ -658,23 +748,19 @@ std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::orderCoastNodes(c
 std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::findCoastNodes()
 {
     std::vector<CoastNode> nodes;
-    if (!resultSupported_ || !hasRegion_ || !grid_ || !grid_->isLoaded() || etaMaxData_.empty())
+    if (!resultSupported_ || !hasRegion() || !grid_ || !grid_->isLoaded() || etaMaxData_.empty())
         return nodes;
 
     int rows = grid_->rows();
     int cols = grid_->cols();
 
-    // Clamp region
-    int rMin = std::max(0, regionRowMin_);
-    int rMax = std::min(rows - 1, regionRowMax_);
-    int cMin = std::max(0, regionColMin_);
-    int cMax = std::min(cols - 1, regionColMax_);
+    const QRect cells = cellBounds(polygon_.boundingRect(), rows, cols);
 
     static const int dr[] = {-1, -1, -1, 0, 0, 1, 1, 1};
     static const int dc[] = {-1, 0, 1, -1, 1, -1, 0, 1};
 
-    for (int r = rMin; r <= rMax; ++r) {
-        for (int c = cMin; c <= cMax; ++c) {
+    for (int r = cells.top(); r <= cells.bottom(); ++r) {
+        for (int c = cells.left(); c <= cells.right(); ++c) {
             double depth = grid_->value(r, c);
             // Coastal water node: depth >= minDepth (water) adjacent to land
             if (depth < minDepth_) continue;
@@ -693,7 +779,7 @@ std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::findCoastNodes()
                 }
             }
 
-            if (!adjacentToLand) {
+            if (!adjacentToLand || !containsCell(polygon_, r, c)) {
                 continue;
             }
 
@@ -717,45 +803,72 @@ std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::findCoastNodes()
     return orderCoastNodes(nodes);
 }
 
+void CoastHistogramTool::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    emit outlineChanged();
+}
+
+void CoastHistogramTool::hideEvent(QHideEvent* event)
+{
+    QWidget::hideEvent(event);
+    emit outlineChanged();
+}
+
 void CoastHistogramTool::paintEvent(QPaintEvent*)
 {
     QPainter p(this);
     p.fillRect(rect(), Qt::white);
 
     if (!resultSupported_ || coastNodes_.empty()) {
-        p.drawText(rect().adjusted(0, 65, 0, 0), Qt::AlignCenter,
+        p.drawText(rect().adjusted(8, infoLabel_->geometry().bottom() + 8, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
                    resultSupported_ ? tr("No coast data") : tr("Select elevation or maximum elevation"));
         return;
     }
 
-    // Draw bar chart
-    int topOffset = std::max(65, infoLabel_->geometry().bottom() + 10);
-    QRect chartArea = rect().adjusted(0, topOffset, 0, 0);
-
-    const int tickLen    = 5;
-    const int labelGap   = 2;
-    const int titleGap   = 8;
-    const int edgePad    = 5;
-
-    const int axisReserve = tickLen + labelGap + 16 + titleGap + 20 + edgePad;
-
-    QRect chartRect = chartArea.adjusted(axisReserve, 30, -30, -axisReserve);
-    if (chartRect.width() < 10 || chartRect.height() < 10) return;
-
     // A result file may carry an overflowing token (QString::toDouble yields
     // infinity), which would turn every bar height into NaN and hand QRectF
     // non-finite geometry.
-    double scaleMax = (globalMaxEta_ > 0 && std::isfinite(globalMaxEta_)) ? globalMaxEta_ : 1.0;
+    const double scaleMax = (globalMaxEta_ > 0 && std::isfinite(globalMaxEta_)) ? globalMaxEta_ : 1.0;
+    const QFontMetrics metrics(p.font());
+    const int lineHeight = metrics.height();
+    constexpr int tickLen = 5;
+    constexpr int labelGap = 3;
+    constexpr int edgePad = 8;
+    const int titleTop = infoLabel_->geometry().bottom() + 7;
+    const int plotTop = titleTop + 2 * lineHeight + 8;
+    const int plotBottom = height() - 2 * lineHeight - tickLen - labelGap - edgePad;
+    const int plotHeight = plotBottom - plotTop + 1;
+    if (plotHeight < lineHeight + labelGap) return;
 
-    int barCount = static_cast<int>(coastNodes_.size());
-    double barWidth = static_cast<double>(chartRect.width()) / barCount;
+    // Reserve room from the actual font and values. The shortest dock has
+    // fewer Y ticks so their labels remain distinct even at fractional DPI.
+    const int yTickCount = std::clamp(plotHeight / (lineHeight + labelGap), 1, 5);
+    QStringList yLabels;
+    int numberWidth = 0;
+    for (int i = 0; i <= yTickCount; ++i) {
+        const QString label = locale().toString(scaleMax * (i / static_cast<double>(yTickCount)), 'g', 4);
+        numberWidth = std::max(numberWidth, metrics.horizontalAdvance(label));
+        yLabels.append(label);
+    }
+    const int plotLeft = edgePad + numberWidth + labelGap + tickLen;
+    const QRect chartRect(plotLeft, plotTop, width() - plotLeft - 2 * edgePad, plotHeight);
+    if (chartRect.width() < 10) return;
+
+    const int barCount = static_cast<int>(coastNodes_.size());
+    const double barWidth = static_cast<double>(chartRect.width()) / barCount;
 
     p.setPen(Qt::black);
+    const QString yTitle = tr("Absolute elevation (%1)").arg(resultUnits_.isEmpty() ? tr("unknown units") : resultUnits_);
+    p.drawText(QRect(edgePad, titleTop, width() - 2 * edgePad, lineHeight),
+               Qt::AlignLeft | Qt::AlignVCenter,
+               metrics.elidedText(yTitle, Qt::ElideRight, width() - 2 * edgePad));
     p.drawLine(chartRect.bottomLeft(), chartRect.bottomRight());
     p.drawLine(chartRect.bottomLeft(), chartRect.topLeft());
 
     int currentComponentId = -1;
     int visualIdx = 0;
+    double componentLabelEnd = chartRect.left() - labelGap;
     for (int i = 0; i < barCount; ++i) {
         const auto& node = coastNodes_[i];
         double x = chartRect.left() + visualIdx * barWidth;
@@ -776,12 +889,14 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
         if (node.componentId != currentComponentId && node.componentId > 0) {
             currentComponentId = node.componentId;
 
-            QFont font = p.font();
-            font.setPointSize(10);
-            font.setBold(true);
-            p.setFont(font);
-            p.setPen(Qt::black);
-            p.drawText(QPointF(x + barWidth / 2 - 5, chartRect.top() - 5), QString::number(currentComponentId));
+            const QString label = QString::number(currentComponentId);
+            const int w = metrics.horizontalAdvance(label);
+            const double left = x + barWidth * 0.4 - w / 2.0;
+            if (left >= componentLabelEnd + labelGap && left + w <= chartRect.right()) {
+                p.drawText(QRectF(left, chartRect.top() - lineHeight - labelGap, w, lineHeight),
+                           Qt::AlignCenter, label);
+                componentLabelEnd = left + w;
+            }
         }
 
         // Held to the plot area: a sample above the current scale would
@@ -790,8 +905,8 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
         // std::clamp cannot filter a NaN, so non-finite samples are dropped to
         // zero first rather than reaching QRectF.
         const double eta = coastNodes_[i].etaMax;
-        double h = std::isfinite(eta) ? (std::abs(eta) / scaleMax) * chartRect.height() : 0.0;
-        h = std::clamp(h, 0.0, static_cast<double>(chartRect.height()));
+        double h = std::isfinite(eta) ? (std::abs(eta) / scaleMax) * (plotHeight - 1) : 0.0;
+        h = std::clamp(h, 0.0, static_cast<double>(plotHeight - 1));
 
         QRectF bar(x, chartRect.bottom() - h,
                    barWidth * 0.8, h);
@@ -801,42 +916,19 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
         visualIdx++;
     }
 
-    // Axis labels and tick marks
-    QFont axisFont = p.font();
-    axisFont.setPointSize(10);
-    p.setFont(axisFont);
-    p.setPen(Qt::black);
-
-    // Y-axis label
-    p.save();
-    p.translate(edgePad + 10, chartRect.center().y());;
-    p.rotate(-90);
-    p.drawText(QRect(-110, -10, 220, 20), Qt::AlignCenter,
-               tr("Absolute elevation (%1)").arg(resultUnits_.isEmpty() ? tr("unknown units") : resultUnits_));
-    p.restore();
-
     // Y-axis tick marks
     const int yLabelRight = chartRect.left() - tickLen - labelGap;
-    const int yLabelLeft  = yLabelRight - 40;
-    const int Y_TICKS = 5;
-    for (int i = 0; i <= Y_TICKS; ++i) {
-        double value = (i / static_cast<double>(Y_TICKS)) * scaleMax;
-        int y = chartRect.bottom() - (i / static_cast<double>(Y_TICKS)) * chartRect.height();
-
+    for (int i = 0; i <= yTickCount; ++i) {
+        const int y = chartRect.bottom() - qRound((i / static_cast<double>(yTickCount)) * (plotHeight - 1));
         p.drawLine(chartRect.left() - tickLen, y, chartRect.left(), y);
-
-        QString label = QString::number(value, 'f', 1);
-        p.drawText(QRect(yLabelLeft, y - 8, 40, 16),
-                   Qt::AlignRight | Qt::AlignVCenter,
-                   label);
+        p.drawText(QRect(yLabelRight - numberWidth, y - lineHeight / 2, numberWidth, lineHeight),
+                   Qt::AlignRight | Qt::AlignVCenter, yLabels.at(i));
     }
 
     // X-axis label
-    p.drawText(QRect(chartRect.center().x() - 100,
-                     chartRect.bottom() + tickLen + labelGap + 16 + titleGap,
-                     200, 20),
-               Qt::AlignCenter,
-               tr("Point index (per component)"));
+    const int xTicksTop = chartRect.bottom() + tickLen + labelGap;
+    p.drawText(QRect(chartRect.left(), xTicksTop + lineHeight + labelGap, chartRect.width(), lineHeight),
+               Qt::AlignCenter, metrics.elidedText(tr("Point index (per component)"), Qt::ElideRight, chartRect.width()));
 
     // X-axis tick marks
     const int maxTicks = std::max(1, chartRect.width() / 50);
@@ -860,6 +952,7 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
     int tickStep = 1;
     int localIndex = 0;
     int xAxisVisualIdx = 0;
+    double xLabelEnd = 0.0;
 
     for (int i = 0; i < barCount; ++i) {
         const auto& node = coastNodes_[i];
@@ -882,12 +975,15 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
         }
 
         if (localIndex % tickStep == 0) {
-            double x = chartRect.left() + xAxisVisualIdx * barWidth + barWidth * 0.4;
-            p.drawLine(QPointF(x, chartRect.bottom()),
-                       QPointF(x, chartRect.bottom() + tickLen));
-            p.drawText(QRectF(x - 15, chartRect.bottom() + tickLen + labelGap, 30, 16),
-                       Qt::AlignHCenter | Qt::AlignTop,
-                       QString::number(localIndex));
+            const double x = chartRect.left() + (xAxisVisualIdx + 0.4) * barWidth;
+            const QString label = QString::number(localIndex);
+            const int w = metrics.horizontalAdvance(label);
+            const double left = x - w / 2.0;
+            if (left >= xLabelEnd + labelGap && left + w <= width()) {
+                p.drawLine(QPointF(x, chartRect.bottom()), QPointF(x, chartRect.bottom() + tickLen));
+                p.drawText(QRectF(left, xTicksTop, w, lineHeight), Qt::AlignCenter, label);
+                xLabelEnd = left + w;
+            }
         }
 
         localIndex++;

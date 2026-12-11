@@ -8,6 +8,7 @@
 #include <QVector>
 #include <memory>
 #include <optional>
+#include <utility>
 
 class GridDataset;
 class PreparedBuildingGeometry;
@@ -63,7 +64,14 @@ public:
     void cancelInteraction();
     void discardInteraction(); // Explicit user Cancel/Escape, including a pending Delete command.
     void refreshOverlay();
+    // The active tool, as shown by the map's tool hint (Finish/Remove/Cancel).
+    bool toolActive() const;
+    bool canFinishTool() const;
+    bool canRemoveTool() const;
+    void setMapInputPaused(bool paused) { mapInputPaused_ = paused; }
+    bool mapInputPaused() const { return mapInputPaused_; }
 signals:
+    void toolStateChanged();
     void buildingSelected(const QString& id);
     void footprintCreated(const QVector<QPointF>& footprint, const QString& horizontalCrs,
                           const QString& verticalDatum, double baseSuggestion);
@@ -80,6 +88,8 @@ protected:
 private:
     friend class BuildingMapOverlay;
     bool fail(QString* error, const QString& text);
+    void setStatus(const QString& text);
+    void syncModeActions();
     bool registrationAvailable() const;
     bool compatible(const BuildingModel& building) const;
     bool validateFootprint(const QVector<QPointF>& footprint, QString* error);
@@ -96,6 +106,7 @@ private:
     QPointer<QToolBar> toolbar_;
     QPointer<QLabel> status_;
     QVector<QPointer<QAction>> editingActions_;
+    QVector<std::pair<QPointer<QAction>, Mode>> modeActions_;
     QVector<BuildingModel> buildings_;
     QString crs_, datum_, selectedId_;
     bool editable_ = false, destroying_ = false, consumeRelease_ = false, pendingReported_ = false;
@@ -111,6 +122,7 @@ private:
     QVector<QPointF> dragFootprint_;
     qsizetype dragVertex_ = -1;
     bool dragging_ = false;
+    bool mapInputPaused_ = false;
     std::shared_ptr<const PreparedBuildingGeometry> preview_;
     QPainterPath mappedCells_, mappedFaces_;
 };

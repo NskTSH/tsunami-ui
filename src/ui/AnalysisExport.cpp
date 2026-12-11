@@ -1,12 +1,15 @@
 #include "AnalysisExport.h"
+#include "MapLegend.h"
 #include "model/ProjectAssetPromotion.h"
 #include "model/ProjectMountLease.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QCryptographicHash>
 #include <QFileInfo>
 #include <QFont>
 #include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPageLayout>
@@ -54,18 +57,18 @@ struct Bounds {
 std::optional<Bounds> CurveBounds(const QVector<AnalysisCurve>& curves, QString* error)
 {
     if (curves.isEmpty() || curves.size() > 1024) {
-        Fail(error, QStringLiteral("Export requires 1..1024 nonempty curves."));
+        Fail(error, QCoreApplication::translate("AnalysisExport", "Export requires 1..1024 nonempty curves."));
         return std::nullopt;
     }
     Bounds bounds;
     for (const auto& curve : curves) {
         if (curve.points.isEmpty()) {
-            Fail(error, QStringLiteral("Cannot export an empty curve."));
+            Fail(error, QCoreApplication::translate("AnalysisExport", "Cannot export an empty curve."));
             return std::nullopt;
         }
         for (const QPointF& p : curve.points) {
             if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
-                Fail(error, QStringLiteral("Cannot export non-finite graph coordinates."));
+                Fail(error, QCoreApplication::translate("AnalysisExport", "Cannot export non-finite graph coordinates."));
                 return std::nullopt;
             }
             bounds.xMin = std::min(bounds.xMin, p.x());
@@ -85,7 +88,7 @@ std::optional<Bounds> CurveBounds(const QVector<AnalysisCurve>& curves, QString*
         bounds.yMax += pad;
     }
     if (!std::isfinite(bounds.xMax - bounds.xMin) || !std::isfinite(bounds.yMax - bounds.yMin)) {
-        Fail(error, QStringLiteral("Graph range is too large to render."));
+        Fail(error, QCoreApplication::translate("AnalysisExport", "Graph range is too large to render."));
         return std::nullopt;
     }
     return bounds;
@@ -146,19 +149,19 @@ void DrawGraph(QPainter& painter, const QVector<AnalysisCurve>& curves,
     }
     if (curves.size() > 12) {
         painter.setPen(Qt::black);
-        painter.drawText(100, 735, QStringLiteral("+ %1 additional components; all curves are drawn and included in CSV.").arg(curves.size() - 12));
+        painter.drawText(100, 735, QCoreApplication::translate("AnalysisExport", "+ %1 additional components; all curves are drawn and included in CSV.").arg(curves.size() - 12));
     }
     DrawCaption(painter, QRectF(40, 748, 1120, 140), context);
 }
 
 bool WriteImage(const QString& path, QImage image, const AnalysisContext& context, QString* error)
 {
-    if (image.isNull()) return Fail(error, QStringLiteral("Could not allocate export image."));
+    if (image.isNull()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Could not allocate export image."));
     image.setText(QStringLiteral("AnalysisContext"),
                   QString::fromUtf8(QJsonDocument(context.toJson()).toJson(QJsonDocument::Compact)));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return Fail(error, file.errorString());
-    if (!image.save(&file, "PNG")) return Fail(error, QStringLiteral("PNG encoding failed."));
+    if (!image.save(&file, "PNG")) return Fail(error, QCoreApplication::translate("AnalysisExport", "PNG encoding failed."));
     return file.commit() || Fail(error, file.errorString());
 }
 
@@ -170,15 +173,18 @@ bool ValidSource(const QRectF& source)
 }
 
 void DrawMap(QPainter& painter, QGraphicsScene& scene, const QRectF& source,
-             const QSize& size, const QImage& legend, const AnalysisContext& context)
+             const QSize& size, const AnalysisContext& context)
 {
     painter.fillRect(QRect(QPoint(0, 0), size), Qt::white);
-    const int legendWidth = legend.isNull() ? 0 : std::min(220, size.width() / 4);
-    const QRectF target(20, 20, size.width() - 40 - legendWidth, size.height() - 165);
+    const QRectF target(20, 20, size.width() - 40, size.height() - 165);
     scene.render(&painter, target, source, Qt::KeepAspectRatio);
-    if (!legend.isNull()) {
-        const QSize legendSize = legend.size().scaled(legendWidth - 10, size.height() - 165, Qt::KeepAspectRatio);
-        painter.drawImage(QRectF(size.width() - legendWidth, 20, legendSize.width(), legendSize.height()), legend);
+
+    // Each map window owns its scene and view. The legends live on the viewport.
+    const auto views = scene.views();
+    if (views.size() == 1) {
+        const auto legends = views.front()->viewport()->findChildren<MapLegend*>(Qt::FindDirectChildrenOnly);
+        const QRectF mapRect(target.topLeft(), source.size().scaled(target.size(), Qt::KeepAspectRatio));
+        for (const MapLegend* legend : legends) legend->paintOnMap(painter, mapRect);
     }
     DrawCaption(painter, QRectF(20, size.height() - 130, size.width() - 40, 120), context);
 }
@@ -198,11 +204,11 @@ bool WritePdf(const QString& path, const AnalysisContext& context,
             QString::fromUtf8(QJsonDocument(context.toJson()).toJson(QJsonDocument::Compact)));
         writer.setCreator(QStringLiteral("TsunamiSimUI"));
         QPainter painter(&writer);
-        if (!painter.isActive()) return Fail(error, QStringLiteral("PDF painter initialization failed."));
+        if (!painter.isActive()) return Fail(error, QCoreApplication::translate("AnalysisExport", "PDF painter initialization failed."));
         painter.scale(static_cast<double>(writer.width()) / CanvasWidth,
                       static_cast<double>(writer.height()) / CanvasHeight);
         draw(painter);
-        if (!painter.end()) return Fail(error, QStringLiteral("PDF rendering failed."));
+        if (!painter.end()) return Fail(error, QCoreApplication::translate("AnalysisExport", "PDF rendering failed."));
     }
     return file.commit() || Fail(error, file.errorString());
 }
@@ -210,13 +216,13 @@ bool WritePdf(const QString& path, const AnalysisContext& context,
 
 bool AnalysisExport::validateDestination(const QString& path, QString* error)
 {
-    if (path.isEmpty()) return Fail(error, QStringLiteral("Choose an export destination."));
+    if (path.isEmpty()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Choose an export destination."));
     const QString absolute = QFileInfo(path).absoluteFilePath();
     QString root;
     if (!ProjectAssetPromotion::validatePath(absolute, true, error) ||
         !ProjectMountStore::managedRoot(absolute, root, error)) return false;
     if (!root.isEmpty())
-        return Fail(error, QStringLiteral("Choose an export destination outside the project's temporary workspace."));
+        return Fail(error, QCoreApplication::translate("AnalysisExport", "Choose an export destination outside the project's temporary workspace."));
     if (error) error->clear();
     return true;
 }
@@ -226,12 +232,12 @@ bool AnalysisExport::writeComparisonReport(const QString& path, const AnalysisCo
     if (error) error->clear();
     if (context.comparisonNorms.value("schema_version") != QJsonValue(1) ||
         context.comparisonNorms.value("valid_samples").toString().toULongLong() == 0)
-        return Fail(error, QStringLiteral("Calculate an admitted exact-grid comparison before exporting its report."));
+        return Fail(error, QCoreApplication::translate("AnalysisExport", "Calculate an admitted exact-grid comparison before exporting its report."));
     if (!validateDestination(path, error)) return false;
     const QJsonObject report{{"format", "nsktsh-analysis-report"}, {"schema_version", 1},
         {"scope", "exact_grid_raster_comparison"}, {"context", context.toJson()}};
     const auto bytes = QJsonDocument(report).toJson(QJsonDocument::Indented);
-    if (bytes.size() > 1024 * 1024) return Fail(error, QStringLiteral("Analysis report exceeds its metadata budget."));
+    if (bytes.size() > 1024 * 1024) return Fail(error, QCoreApplication::translate("AnalysisExport", "Analysis report exceeds its metadata budget."));
     QSaveFile file(path); file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) return Fail(error, file.errorString());
     return true;
@@ -239,40 +245,40 @@ bool AnalysisExport::writeComparisonReport(const QString& path, const AnalysisCo
 
 bool AnalysisExport::writeMapPng(const QString& path, QGraphicsScene& scene,
                                   const QRectF& source, const QSize& imageSize,
-                                  const QImage& legend, const AnalysisContext& context,
+                                  const QImage&, const AnalysisContext& context,
                                   QString* error)
 {
     if (error) error->clear();
     if (!ValidSource(source) || imageSize.width() < 400 || imageSize.height() < 300 ||
         imageSize.width() > 16384 || imageSize.height() > 16384 ||
         static_cast<qint64>(imageSize.width()) * imageSize.height() > 64000000)
-        return Fail(error, QStringLiteral("Invalid map extent or image size (maximum 64 million pixels)."));
+        return Fail(error, QCoreApplication::translate("AnalysisExport", "Invalid map extent or image size (maximum 64 million pixels)."));
     if (!validateDestination(path, error)) return false;
     QImage image(imageSize, QImage::Format_ARGB32);
-    if (image.isNull()) return Fail(error, QStringLiteral("Could not allocate export image."));
+    if (image.isNull()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Could not allocate export image."));
     QPainter painter(&image);
-    DrawMap(painter, scene, source, imageSize, legend, context);
+    DrawMap(painter, scene, source, imageSize, context);
     painter.end();
     return WriteImage(path, std::move(image), context, error);
 }
 
 bool AnalysisExport::writeMapPdf(const QString& path, QGraphicsScene& scene,
-                                  const QRectF& source, const QImage& legend,
+                                  const QRectF& source, const QImage&,
                                   const AnalysisContext& context, QString* error)
 {
     if (error) error->clear();
-    if (!ValidSource(source)) return Fail(error, QStringLiteral("Invalid map extent."));
+    if (!ValidSource(source)) return Fail(error, QCoreApplication::translate("AnalysisExport", "Invalid map extent."));
     return WritePdf(path, context, [&](QPainter& painter) {
-        DrawMap(painter, scene, source, QSize(CanvasWidth, CanvasHeight), legend, context);
+        DrawMap(painter, scene, source, QSize(CanvasWidth, CanvasHeight), context);
     }, error);
 }
 
 bool AnalysisExport::writeMapSvg(const QString& path, QGraphicsScene& scene,
-                                  const QRectF& source, const QImage& legend,
+                                  const QRectF& source, const QImage&,
                                   const AnalysisContext& context, QString* error)
 {
     if (error) error->clear();
-    if (!ValidSource(source)) return Fail(error, QStringLiteral("Invalid map extent."));
+    if (!ValidSource(source)) return Fail(error, QCoreApplication::translate("AnalysisExport", "Invalid map extent."));
     if (!validateDestination(path, error)) return false;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return Fail(error, file.errorString());
@@ -284,9 +290,9 @@ bool AnalysisExport::writeMapSvg(const QString& path, QGraphicsScene& scene,
         generator.setTitle(context.caption());
         generator.setDescription(QString::fromUtf8(QJsonDocument(context.toJson()).toJson(QJsonDocument::Compact)));
         QPainter painter(&generator);
-        if (!painter.isActive()) return Fail(error, QStringLiteral("SVG painter initialization failed."));
-        DrawMap(painter, scene, source, QSize(CanvasWidth, CanvasHeight), legend, context);
-        if (!painter.end()) return Fail(error, QStringLiteral("SVG map rendering failed."));
+        if (!painter.isActive()) return Fail(error, QCoreApplication::translate("AnalysisExport", "SVG painter initialization failed."));
+        DrawMap(painter, scene, source, QSize(CanvasWidth, CanvasHeight), context);
+        if (!painter.end()) return Fail(error, QCoreApplication::translate("AnalysisExport", "SVG map rendering failed."));
     }
     return file.commit() || Fail(error, file.errorString());
 }
@@ -300,7 +306,7 @@ bool AnalysisExport::writeGraphPng(const QString& path, const QVector<AnalysisCu
     if (!bounds) return false;
     if (!validateDestination(path, error)) return false;
     QImage image(CanvasWidth, CanvasHeight, QImage::Format_ARGB32);
-    if (image.isNull()) return Fail(error, QStringLiteral("Could not allocate export image."));
+    if (image.isNull()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Could not allocate export image."));
     QPainter painter(&image);
     DrawGraph(painter, curves, *bounds, xLabel, xUnits, context);
     painter.end();
@@ -391,16 +397,16 @@ bool AnalysisExport::writeGraphSvg(const QString& path, const QVector<AnalysisCu
                         curve.name.left(30), curve.color.name());
     }
     if (curves.size() > 12)
-        text(100, 735, QStringLiteral("+ %1 additional components; all curves are drawn and included in CSV.").arg(curves.size() - 12));
+        text(100, 735, QCoreApplication::translate("AnalysisExport", "+ %1 additional components; all curves are drawn and included in CSV.").arg(curves.size() - 12));
     // Separate provenance rows avoid an unbounded caption overflowing SVG.
-    text(40, 765, QStringLiteral("Run: %1 | Reference: %2").arg(context.runId, context.referenceRunId));
-    text(40, 790, QStringLiteral("Dataset: %1 | t=%2 s").arg(context.datasetId, Number(context.timeSeconds)));
-    text(40, 815, QStringLiteral("Field: %1 [%2] | %3").arg(context.field, context.units, context.operation));
-    text(40, 840, QStringLiteral("CRS: %1").arg(context.horizontalCrs));
-    text(40, 865, QStringLiteral("Datum: %1").arg(context.verticalDatum));
+    text(40, 765, QCoreApplication::translate("AnalysisExport", "Run: %1 | Reference: %2").arg(context.runId, context.referenceRunId));
+    text(40, 790, QCoreApplication::translate("AnalysisExport", "Dataset: %1 | t=%2 s").arg(context.datasetId, Number(context.timeSeconds)));
+    text(40, 815, QCoreApplication::translate("AnalysisExport", "Field: %1 [%2] | %3").arg(context.field, context.units, context.operation));
+    text(40, 840, QCoreApplication::translate("AnalysisExport", "CRS: %1").arg(context.horizontalCrs));
+    text(40, 865, QCoreApplication::translate("AnalysisExport", "Datum: %1").arg(context.verticalDatum));
     xml.writeEndElement();
     xml.writeEndDocument();
-    if (xml.hasError()) return Fail(error, QStringLiteral("SVG XML writing failed."));
+    if (xml.hasError()) return Fail(error, QCoreApplication::translate("AnalysisExport", "SVG XML writing failed."));
     return file.commit() || Fail(error, file.errorString());
 }
 
@@ -445,31 +451,31 @@ bool AnalysisExport::writeAnimationSequence(
     const QFileInfo destination(directory);
     if (frames.isEmpty() || !renderFrame || destination.exists() ||
         destination.fileName().isEmpty() || !destination.dir().exists())
-        return Fail(error, QStringLiteral("Choose a new sequence directory under an existing parent."));
+        return Fail(error, QCoreApplication::translate("AnalysisExport", "Choose a new sequence directory under an existing parent."));
     if (!validateDestination(directory, error)) return false;
     double previous = -1.0;
     for (const auto& frame : frames) {
         if (frame.datasetId.isEmpty() || !std::isfinite(frame.timeSeconds) || frame.timeSeconds < 0.0 || frame.timeSeconds <= previous)
-            return Fail(error, QStringLiteral("Animation requires strictly increasing indexed physical times."));
+            return Fail(error, QCoreApplication::translate("AnalysisExport", "Animation requires strictly increasing indexed physical times."));
         previous = frame.timeSeconds;
     }
     QTemporaryDir staging(destination.dir().filePath(QStringLiteral(".tsunami-animation-XXXXXX")));
     if (!staging.isValid()) return Fail(error, staging.errorString());
     QJsonArray manifestFrames;
     for (qsizetype i = 0; i < frames.size(); ++i) {
-        if (canceled && canceled()) return Fail(error, QStringLiteral("Animation export canceled."));
+        if (canceled && canceled()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Animation export canceled."));
         QImage rendered;
         QString renderError;
         if (!renderFrame(frames.at(i), &rendered, &renderError) || rendered.isNull())
-            return Fail(error, renderError.isEmpty() ? QStringLiteral("Animation frame rendering failed.") : renderError);
+            return Fail(error, renderError.isEmpty() ? QCoreApplication::translate("AnalysisExport", "Animation frame rendering failed.") : renderError);
         if (rendered.width() > 16384 || rendered.height() > 16244 ||
             static_cast<qint64>(rendered.width()) * (rendered.height() + 140) > 64000000)
-            return Fail(error, QStringLiteral("Animation frame exceeds the 64-million-pixel export limit."));
+            return Fail(error, QCoreApplication::translate("AnalysisExport", "Animation frame exceeds the 64-million-pixel export limit."));
         AnalysisContext frameContext = context;
         frameContext.datasetId = frames.at(i).datasetId;
         frameContext.timeSeconds = frames.at(i).timeSeconds;
         QImage image(rendered.width(), rendered.height() + 140, QImage::Format_ARGB32);
-        if (image.isNull()) return Fail(error, QStringLiteral("Could not allocate animation image."));
+        if (image.isNull()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Could not allocate animation image."));
         image.fill(Qt::white);
         QPainter painter(&image);
         painter.drawImage(0, 0, rendered);
@@ -481,7 +487,7 @@ bool AnalysisExport::writeAnimationSequence(
             {QStringLiteral("dataset_id"), frames.at(i).datasetId},
             {QStringLiteral("time_seconds"), frames.at(i).timeSeconds}});
     }
-    if (canceled && canceled()) return Fail(error, QStringLiteral("Animation export canceled."));
+    if (canceled && canceled()) return Fail(error, QCoreApplication::translate("AnalysisExport", "Animation export canceled."));
     const QJsonObject manifest{{QStringLiteral("schema_version"), 1},
         {QStringLiteral("type"), QStringLiteral("png_sequence")},
         {QStringLiteral("context"), context.toJson()}, {QStringLiteral("frames"), manifestFrames}};
@@ -490,7 +496,7 @@ bool AnalysisExport::writeAnimationSequence(
     const QByteArray bytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
     if (manifestFile.write(bytes) != bytes.size() || !manifestFile.commit()) return Fail(error, manifestFile.errorString());
     if (!QDir().rename(staging.path(), destination.absoluteFilePath()))
-        return Fail(error, QStringLiteral("Could not publish sequence directory; destination may already exist."));
+        return Fail(error, QCoreApplication::translate("AnalysisExport", "Could not publish sequence directory; destination may already exist."));
     staging.setAutoRemove(false);
     return true;
 }

@@ -1,15 +1,21 @@
 #include "model/GridDataset.h"
+#include "ui/AnalysisExport.h"
 #include "ui/CoastHistogramTool.h"
+#include "ui/MapLegend.h"
 #include "ui/ProfileTool.h"
 
 #include <QComboBox>
+#include <QDir>
 #include <QFile>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QImage>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
 #include <QtTest>
 
+#include <cmath>
 #include <limits>
 
 namespace {
@@ -83,6 +89,15 @@ void CoastFixture(GridDataset& grid, CoastHistogramTool& coast)
     coast.setAnalysisContext(Context());
     coast.setRegion(0, 6, 0, 14);
 }
+
+bool ContainsColor(const QImage& image, const QRect& area, QRgb rgb)
+{
+    const QRect clipped = area.intersected(image.rect());
+    for (int y = clipped.top(); y <= clipped.bottom(); ++y)
+        for (int x = clipped.left(); x <= clipped.right(); ++x)
+            if (image.pixel(x, y) == rgb) return true;
+    return false;
+}
 } // namespace
 
 class VisibleGraphExportTests : public QObject
@@ -91,10 +106,13 @@ class VisibleGraphExportTests : public QObject
 private slots:
     void rowAndColumnCsvUseExactDisplayedSamples();
     void localBathymetryDoesNotInheritRunMetadata();
+    void bathymetryProfileLeavesCellsWithoutDataOut();
     void standaloneUnknownMetadataRemainsUnknown();
     void coastCsvRetainsOrderCellsComponentsAndSignedValues();
     void coastGraphKeepsComponentGaps();
     void graphFormatsContainContext();
+    void mapFormatsUseVisibleLegends_data();
+    void mapFormatsUseVisibleLegends();
     void emptyOrNonFiniteExportsPreserveExistingFiles();
 };
 
@@ -164,6 +182,38 @@ void VisibleGraphExportTests::localBathymetryDoesNotInheritRunMetadata()
     QCOMPARE(row.at(5), QStringLiteral("m"));
     QCOMPARE(row.at(6), QStringLiteral("unknown"));
     QCOMPARE(row.at(15).toDouble(), 10.0);
+}
+
+void VisibleGraphExportTests::bathymetryProfileLeavesCellsWithoutDataOut()
+{
+    QTemporaryDir root;
+    const QString asc = root.filePath(QStringLiteral("gap.asc"));
+    {
+        QFile file(asc);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("ncols 3\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n-10 -9999 -20\n");
+    }
+    GridDataset grid;
+    QString error;
+    QVERIFY2(grid.loadASC(asc, &error), qPrintable(error));
+    QVERIFY(!grid.isValidCell(0, 1));
+    ProfileTool profile;
+    profile.setGridDataset(&grid);
+    profile.setAnalysisContext(Context());
+    auto* variables = profile.findChild<QComboBox*>(QStringLiteral("profileVariableCombo"));
+    QVERIFY(variables);
+    variables->setCurrentIndex(0);
+    profile.selectRow(0);
+    const auto path = root.filePath(QStringLiteral("gap.csv"));
+    QVERIFY2(profile.exportCsv(path, &error), qPrintable(error));
+    // The header and the two measured cells, with their true columns: the
+    // cell without data is a gap, not a depth of 9999 m.
+    const auto lines = Read(path).split('\n');
+    QCOMPARE(lines.size(), 4);
+    QCOMPARE(CsvRow(lines.at(1)).at(14), QStringLiteral("0"));
+    QCOMPARE(CsvRow(lines.at(2)).at(14), QStringLiteral("2"));
+    QVERIFY(std::abs(CsvRow(lines.at(1)).at(15).toDouble()) < 100.0);
+    QVERIFY(std::abs(CsvRow(lines.at(2)).at(15).toDouble()) < 100.0);
 }
 
 void VisibleGraphExportTests::standaloneUnknownMetadataRemainsUnknown()
@@ -260,6 +310,88 @@ void VisibleGraphExportTests::graphFormatsContainContext()
     QCOMPARE(context.value(QStringLiteral("time_seconds")).toDouble(), 8.5);
     QVERIFY(Read(root.filePath(QStringLiteral("graph.svg"))).contains("eta-step-17"));
     QVERIFY(Read(root.filePath(QStringLiteral("graph.pdf"))).startsWith("%PDF-"));
+}
+
+void VisibleGraphExportTests::mapFormatsUseVisibleLegends_data()
+{
+    QTest::addColumn<bool>("visible");
+    QTest::newRow("visible-corners") << true;
+    QTest::newRow("disabled") << false;
+}
+
+void VisibleGraphExportTests::mapFormatsUseVisibleLegends()
+{
+    QFETCH(bool, visible);
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString captureDir = qEnvironmentVariable("TSUNAMI_MAP_EXPORT_CAPTURES");
+    QVERIFY(captureDir.isEmpty() || QDir().mkpath(captureDir));
+    const QDir output(captureDir.isEmpty() ? root.path() : captureDir);
+    const QString prefix = visible ? QStringLiteral("map-legends") : QStringLiteral("map-no-legends");
+    const QRectF source(0, 0, 760, 435);
+    const QRgb waterColor = qRgb(30, 75, 120);
+    const QRgb surfaceHigh = qRgb(250, 70, 180);
+    const QRgb surfaceLow = qRgb(100, 25, 115);
+    const QRgb depthColor = qRgb(240, 165, 20);
+    const QRgb oldStripColor = qRgb(3, 244, 4);
+    QGraphicsScene scene;
+    scene.setSceneRect(source);
+    scene.addRect(source, QPen(Qt::NoPen), QBrush(QColor::fromRgb(waterColor)));
+
+    QGraphicsView view(&scene);
+    view.resize(762, 437);
+    MapLegend surface(view.viewport());
+    surface.setCorner(MapLegend::Corner::TopLeft);
+    surface.setTitle(QStringLiteral("Peak elevation"));
+    surface.setUnit(QStringLiteral("metres"));
+    surface.setRange(3.0, 17.0);
+    surface.setScheme(ColorScheme::fromStops({}, {{0.0, surfaceLow}, {1.0, surfaceHigh}}));
+    surface.setVisible(visible);
+    MapLegend depth(view.viewport());
+    depth.setCorner(MapLegend::Corner::BottomRight);
+    depth.setTitle(QStringLiteral("Terrain depth"));
+    depth.setUnit(QStringLiteral("depth units"));
+    depth.setRange(0.0, 40.0);
+    depth.setScheme(ColorScheme::fromStops({}, {{0.0, depthColor}, {1.0, depthColor}}));
+    depth.setVisible(visible);
+    MapLegend hidden(view.viewport());
+    hidden.setCorner(MapLegend::Corner::TopRight);
+    hidden.setTitle(QStringLiteral("Hidden legend"));
+    view.show();
+    QCoreApplication::processEvents();
+    QCOMPARE(surface.isVisible(), visible);
+    QCOMPARE(depth.isVisible(), visible);
+    QVERIFY(hidden.isHidden());
+    if (!captureDir.isEmpty())
+        QVERIFY(view.viewport()->grab().save(output.filePath(prefix + QStringLiteral("-viewport.png"))));
+
+    QImage oldStrip(20, 100, QImage::Format_RGB32);
+    oldStrip.fill(oldStripColor);
+    QString error;
+    const auto context = Context();
+    const auto png = output.filePath(prefix + QStringLiteral(".png"));
+    const auto svg = output.filePath(prefix + QStringLiteral(".svg"));
+    const auto pdf = output.filePath(prefix + QStringLiteral(".pdf"));
+    QVERIFY2(AnalysisExport::writeMapPng(png, scene, source, QSize(800, 600), oldStrip, context, &error),
+             qPrintable(error));
+    QVERIFY2(AnalysisExport::writeMapSvg(svg, scene, source, oldStrip, context, &error), qPrintable(error));
+    QVERIFY2(AnalysisExport::writeMapPdf(pdf, scene, source, oldStrip, context, &error), qPrintable(error));
+
+    const QImage image(png);
+    QVERIFY(!image.isNull());
+    QCOMPARE(ContainsColor(image, QRect(20, 20, 190, 210), surfaceHigh), visible);
+    QCOMPARE(ContainsColor(image, QRect(20, 20, 190, 210), surfaceLow), visible);
+    QCOMPARE(ContainsColor(image, QRect(590, 240, 190, 215), depthColor), visible);
+    QVERIFY(!ContainsColor(image, image.rect(), oldStripColor));
+    QCOMPARE(image.pixel(400, 220), waterColor);
+
+    const QByteArray svgBytes = Read(svg);
+    QCOMPARE(svgBytes.contains("Peak elevation"), visible);
+    QCOMPARE(svgBytes.contains("metres"), visible);
+    QCOMPARE(svgBytes.contains("Terrain depth"), visible);
+    QCOMPARE(svgBytes.contains("depth units"), visible);
+    QVERIFY(!svgBytes.contains("Hidden legend"));
+    QVERIFY(Read(pdf).startsWith("%PDF-"));
 }
 
 void VisibleGraphExportTests::emptyOrNonFiniteExportsPreserveExistingFiles()

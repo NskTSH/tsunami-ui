@@ -4,6 +4,7 @@
 #include "model/WorkspaceDocument.h"
 #include "solver/PreparedBuildingGeometry.h"
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -127,6 +128,8 @@ std::shared_ptr<const NativePreviewData> PreparePreview(const NativeAnalysisSamp
 // labels keep their normal font and no source file or full result is scanned.
 class NativePreviewLabel final : public QLabel
 {
+    Q_DECLARE_TR_FUNCTIONS(NativePreviewLabel)
+
 public:
     void setPreview(std::shared_ptr<const NativePreviewData> plotData) { data_ = std::move(plotData); updateImage(); }
     QSize sizeHint() const override { return {480, 200}; }
@@ -141,8 +144,10 @@ private:
         image.fill(Qt::white); QPainter painter(&image); painter.setFont(font()); painter.setPen(Qt::black);
         const auto metrics = painter.fontMetrics();
         painter.drawText(8, 18, plot.title + " [" + plot.valueUnits + ']');
-        if (!std::isfinite(plot.minimum)) painter.drawText(10, 70, tr("No valid observations; see sample status."));
-        else {
+        if (!std::isfinite(plot.minimum)) {
+            painter.drawText(image.rect().adjusted(10, 40, -10, -5), Qt::TextWordWrap,
+                             tr("No valid observations; see sample status."));
+        } else {
             const double left = std::min(image.width() / 2.0, static_cast<double>(std::max(45,
                 std::max(metrics.horizontalAdvance(DisplayNumber(plot.minimum)), metrics.horizontalAdvance(DisplayNumber(plot.maximum))) + 10)));
             const double right = std::max(left + 1, static_cast<double>(image.width() - 16));
@@ -176,7 +181,7 @@ bool WriteExport(const QString& path, const NativeAnalysisSamples& result,
 {
     if (!AnalysisExport::validateDestination(path, error)) return false;
     const auto context = QJsonDocument(result.context).toJson(QJsonDocument::Compact);
-    if (context.size() > 64 * 1024 * 1024 || result.samples.isEmpty()) return Fail(error, QStringLiteral("Native export is empty or its provenance exceeds 64 MiB."));
+    if (context.size() > 64 * 1024 * 1024 || result.samples.isEmpty()) return Fail(error, NativeAnalysisPanel::tr("Native export is empty or its provenance exceeds 64 MiB."));
     const bool json = QFileInfo(path).suffix().compare("json", Qt::CaseInsensitive) == 0;
     const auto contextSha = QString::fromLatin1(QCryptographicHash::hash(context, QCryptographicHash::Sha256).toHex());
     QSaveFile file(path); file.setDirectWriteFallback(false);
@@ -187,7 +192,7 @@ bool WriteExport(const QString& path, const NativeAnalysisSamples& result,
     } else if (!write("sample_index,status,x,y,distance,distance_units,time_seconds,step,epoch_id,element_index,basis,quantity,value,value_units,boundary_policy,run_id,manifest_sha256,field_artifact_id,field_sha256,mesh_sha256,terrain_mask_sha256,context_sha256,context_json\r\n")) return false;
     const auto frames = result.context.value("frame_bindings").toArray();
     for (qsizetype i = 0; i < result.samples.size(); ++i) {
-        if (cancelled->load(std::memory_order_acquire)) { file.cancelWriting(); return Fail(error, QStringLiteral("Native export cancelled.")); }
+        if (cancelled->load(std::memory_order_acquire)) { file.cancelWriting(); return Fail(error, NativeAnalysisPanel::tr("Native export cancelled.")); }
         const auto& sample = result.samples[i];
         if (json) {
             if (!write((i ? QByteArray(",") : QByteArray()) + QJsonDocument(sample.toJson()).toJson(QJsonDocument::Compact))) return false;
@@ -205,7 +210,7 @@ bool WriteExport(const QString& path, const NativeAnalysisSamples& result,
         }
     }
     if (json && !write("]}")) return false;
-    if (cancelled->load(std::memory_order_acquire)) { file.cancelWriting(); return Fail(error, QStringLiteral("Native export cancelled.")); }
+    if (cancelled->load(std::memory_order_acquire)) { file.cancelWriting(); return Fail(error, NativeAnalysisPanel::tr("Native export cancelled.")); }
     return file.commit() || Fail(error, file.errorString());
 }
 }
@@ -376,7 +381,7 @@ bool NativeAnalysisPanel::calculate(QString* error)
             std::shared_ptr<const NativeResultAnalysis> analysis;
             if (!NativeResultAnalysis::loadRunPackage(directory, run, analysis, &job.error, control, sha)) return job;
             const auto found = std::find_if(analysis->fields().cbegin(), analysis->fields().cend(), [&](const auto& f) { return f.artifactId == selected.artifactId && f.sha256 == selected.sha256; });
-            if (found == analysis->fields().cend()) { job.error = QStringLiteral("Native field identity changed after selection."); return job; }
+            if (found == analysis->fields().cend()) { job.error = NativeAnalysisPanel::tr("Native field identity changed after selection."); return job; }
             const auto index = found - analysis->fields().cbegin();
             if (operation == "profile") job.success = analysis->samplePolyline(index, vertices, samples, query.boundaryPolicy, *job.samples, &job.error, control);
             else if (operation == "time_series") { job.temporal = true; job.success = analysis->pointTimeSeries(selected.quantity, query, *job.samples, &job.error, control); }
@@ -411,7 +416,7 @@ bool NativeAnalysisPanel::calculate(QString* error)
                 for (const auto& sample : job.samples->samples) if (sample.isValid()) ++job.valid;
                 job.preview = PreparePreview(*job.samples, job.temporal);
             } else job.success = false;
-        } catch (...) { job.success = false; job.error = QStringLiteral("Native analysis could not be allocated or completed."); }
+        } catch (...) { job.success = false; job.error = NativeAnalysisPanel::tr("Native analysis could not be allocated or completed."); }
         return job;
     }));
     return true;
@@ -457,7 +462,7 @@ bool NativeAnalysisPanel::exportAsync(const QString& path, QString* error)
     const auto suffix = QFileInfo(path).suffix().toLower(); if (suffix != "csv" && suffix != "json") return Fail(error, tr("Choose a .csv or .json native analysis destination."));
     cancelled_ = std::make_shared<std::atomic_bool>(false); const auto cancelled = cancelled_; const auto samples = result_;
     jobGeneration_ = ++generation_; busy_ = true; updateControls(); status_->setText(tr("Exporting all native samples in the background…"));
-    watcher_->setFuture(QtConcurrent::run([path, samples, cancelled] { Job job; job.exported = true; job.path = path; try { job.success = WriteExport(path, *samples, cancelled, &job.error); } catch (...) { job.error = QStringLiteral("Native export could not be completed."); } return job; }));
+    watcher_->setFuture(QtConcurrent::run([path, samples, cancelled] { Job job; job.exported = true; job.path = path; try { job.success = WriteExport(path, *samples, cancelled, &job.error); } catch (...) { job.error = NativeAnalysisPanel::tr("Native export could not be completed."); } return job; }));
     return true;
 }
 void NativeAnalysisPanel::chooseExport()

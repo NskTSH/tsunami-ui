@@ -17,6 +17,8 @@ struct ScenarioDraftEdit
 class ScenarioDraftMerge final
 {
 public:
+    enum class Scope { Document, ModelDraft };
+
     static constexpr qsizetype MaximumDocumentBytes = 16 * 1024 * 1024;
     static constexpr qsizetype MaximumNodes = 262144;
     static constexpr int MaximumDepth = 64;
@@ -24,7 +26,8 @@ public:
     static constexpr qsizetype MaximumChangedFields = 65536;
     static constexpr qsizetype MaximumChangePathCharacters = 1024 * 1024;
 
-    // Object members merge independently. Arrays and type changes are atomic.
+    // Object members merge independently. Arrays and type changes are atomic,
+    // except for model plans whose ordered object identities match.
     // Removal is distinct from JSON null. On failure output is unchanged;
     // conflicts, if supplied, contains sorted unique JSON Pointer field paths.
     // No intermediate view's result may be published as a project operation.
@@ -32,5 +35,6 @@ public:
                       const QVector<ScenarioDraftEdit>& edits,
                       QJsonObject& output,
                       QStringList* conflicts = nullptr,
-                      QString* error = nullptr);
+                      QString* error = nullptr,
+                      Scope scope = Scope::Document);
 };

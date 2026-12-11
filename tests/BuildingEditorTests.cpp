@@ -1,9 +1,14 @@
 #include "ui/BuildingEditor.h"
+#include "ui/PropertyGrid.h"
 #include "model/ModelDraft.h"
 #include "model/Project.h"
+#include "model/WorkspaceDocument.h"
 
 #include <QDir>
 #include <QApplication>
+#include <QComboBox>
+#include <QFile>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -46,14 +51,85 @@ class BuildingEditorTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void propertyGridsKeepEditorsAcrossSelectionAndCollapse();
     void buttonsApplySharedProjectAndUndoRedo();
     void invalidGeometryAndNumericTextRemainPending();
     void sameBuildingConflictsPreserveLocalDraft();
     void unrelatedObjectsAndProfileChangesMerge();
+    void rfObjectKindStoresCodesAndReportsUnknown();
     void rfReferencesCasesAndProjectRoundTrip();
     void profileConflictRejectsWholeAtomicCommit();
     void duplicateRemoveAndStableIds();
 };
+
+void BuildingEditorTests::propertyGridsKeepEditorsAcrossSelectionAndCollapse()
+{
+    Project project;
+    BuildingEditor editor;
+    editor.setProject(&project);
+    QVERIFY(editor.addBuilding(Building("a", "Harbor store")));
+    QVERIFY(editor.addBuilding(Building("b", "Pump station")));
+
+    auto* buildingGrid = editor.findChild<PropertyGrid*>("buildingPropertyGrid");
+    auto* rfGrid = editor.findChild<PropertyGrid*>("rfDesignBasisPropertyGrid");
+    QVERIFY(buildingGrid);
+    QVERIFY(rfGrid);
+    const auto categoryNames = [](const PropertyGrid* grid) {
+        QStringList names;
+        for (int i = 0; i < grid->topLevelItemCount(); ++i)
+            names.append(grid->topLevelItem(i)->text(0));
+        return names;
+    };
+    QCOMPARE(categoryNames(buildingGrid), QStringList({"Identity", "Coordinates", "Geometry", "Flow and structure", "Notes"}));
+    QCOMPARE(categoryNames(rfGrid), QStringList({"Profile", "Review", "Basis and notes"}));
+
+    const QStringList buildingNames{
+        "building_id", "building_name", "building_type", "building_purpose", "building_horizontal_crs",
+        "building_vertical_datum", "building_footprint", "buildingFootprintPreview", "building_base_elevation",
+        "building_height", "building_floor_elevation", "building_openings_fraction", "building_orientation_degrees",
+        "building_representation", "building_material", "building_foundation", "building_structural_reference",
+        "building_geometry_source", "building_notes"
+    };
+    const QStringList rfNames{
+        "rfProfile_profile_id", "rfProfile_profile_version", "rfProfile_object_kind", "rfProfile_project_stage",
+        "rfProfile_project_date", "rfProfile_classification_system", "rfProfile_object_class", "rfProfile_reviewed_by",
+        "rfProfile_reviewed_on", "rfProfile_catalogCheckedOn", "rfProfile_application_basis", "rfProfile_notes"
+    };
+    QHash<QString, QWidget*> editors;
+    const auto collectEditors = [&editors](PropertyGrid* grid, const QStringList& names) {
+        for (const auto& name : names) {
+            auto* widget = grid->findChild<QWidget*>(name);
+            QVERIFY2(widget, qPrintable(name));
+            editors.insert(name, widget);
+        }
+    };
+    collectEditors(buildingGrid, buildingNames);
+    collectEditors(rfGrid, rfNames);
+    QCOMPARE(editors.size(), buildingNames.size() + rfNames.size());
+    auto* id = Edit(editor, "building_id");
+    auto* name = Edit(editor, "building_name");
+    QVERIFY(id && id->isReadOnly());
+    QVERIFY(name);
+    QVERIFY(editor.findChild<QComboBox*>("building_representation"));
+    QCOMPARE(buildingGrid->itemWidget(buildingGrid->topLevelItem(0)->child(1), 1), name);
+    QCOMPARE(name->text(), QStringLiteral("Pump station"));
+
+    auto* geometry = buildingGrid->topLevelItem(2);
+    auto* footprintRow = geometry->child(0);
+    auto* previewRow = geometry->child(1);
+    QVERIFY(footprintRow && footprintRow->isFirstColumnSpanned());
+    QVERIFY(previewRow && previewRow->isFirstColumnSpanned());
+    auto* footprintGroup = buildingGrid->itemWidget(footprintRow, 0);
+    QVERIFY(footprintGroup && footprintGroup->isAncestorOf(editors.value("building_footprint")));
+    QCOMPARE(buildingGrid->itemWidget(previewRow, 0), editors.value("buildingFootprintPreview"));
+    geometry->setExpanded(false);
+    QVERIFY(editor.selectBuilding("a"));
+    geometry->setExpanded(true);
+    for (auto it = editors.cbegin(); it != editors.cend(); ++it)
+        QCOMPARE(editor.findChild<QWidget*>(it.key()), it.value());
+    QCOMPARE(name->text(), QStringLiteral("Harbor store"));
+    QVERIFY(!editor.hasPendingEdits());
+}
 
 void BuildingEditorTests::buttonsApplySharedProjectAndUndoRedo()
 {
@@ -164,6 +240,71 @@ void BuildingEditorTests::unrelatedObjectsAndProfileChangesMerge()
     QCOMPARE(project.modelDraft().domainPreparation, remote.domainPreparation);
 }
 
+void BuildingEditorTests::rfObjectKindStoresCodesAndReportsUnknown()
+{
+    Project project;
+    BuildingEditor editor;
+    editor.setProject(&project);
+    auto* kind = editor.findChild<QComboBox*>("rfProfile_object_kind");
+    QVERIFY(kind);
+    QVERIFY(!kind->isEditable());
+    const QStringList codes{"ordinary_coastal_building", "hydraulic_structure", "bridge",
+        "special_structure", "evacuation_structure"};
+    QCOMPARE(kind->count(), codes.size());
+    for (const auto& code : codes) {
+        const int index = kind->findData(code);
+        QVERIFY2(index >= 0, qPrintable(code));
+        QVERIFY(kind->itemText(index) != code);
+    }
+    QCOMPARE(kind->currentData().toString(), codes.first());
+    QVERIFY(!editor.hasPendingEdits());
+    kind->setCurrentIndex(kind->findData(QStringLiteral("bridge")));
+    QString error;
+    QVERIFY2(editor.commitPendingEdits(&error), qPrintable(error));
+    QCOMPARE(project.modelDraft().rfProfile.toJson().value("object_kind").toString(), QStringLiteral("bridge"));
+
+    // Cover the editor's fallback without bypassing the project's model setter.
+    const QString unknown = QStringLiteral("legacy-object");
+    ModelDraft accepted = project.modelDraft();
+    accepted.rfProfile.objectKind = unknown;
+    editor.setSharedAuthoringCommit([](QString*) { return false; });
+    editor.acceptSharedModel(accepted);
+    QCOMPARE(kind->count(), codes.size() + 1);
+    QCOMPARE(kind->currentData().toString(), unknown);
+    QVERIFY(kind->currentText().contains(unknown));
+    QVERIFY(editor.findChild<QLabel*>("buildingEditorStatus")->text().contains(unknown));
+    QVERIFY(!editor.hasPendingEdits());
+
+    Edit(editor, "rfProfile_project_stage")->setText(QStringLiteral("Detailed design"));
+    ModelDraft base, proposed;
+    QVERIFY(!editor.capturePendingModel(base, proposed, &error));
+    QVERIFY2(error.contains(unknown), qPrintable(error));
+    QCOMPARE(kind->currentData().toString(), unknown);
+
+    kind->setCurrentIndex(kind->findData(QStringLiteral("hydraulic_structure")));
+    QVERIFY2(editor.capturePendingModel(base, proposed, &error), qPrintable(error));
+    QCOMPARE(proposed.rfProfile.objectKind, QStringLiteral("hydraulic_structure"));
+    editor.acceptSharedModel(proposed);
+    QCOMPARE(kind->count(), codes.size());
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto legacy = QJsonDocument::fromJson(WorkspaceDocument().encode()).object();
+    auto draft = legacy.value("model_draft").toObject();
+    auto profile = draft.value("rf_profile").toObject();
+    profile.insert("object_kind", unknown);
+    draft.insert("rf_profile", profile);
+    legacy.insert("model_draft", draft);
+    QFile legacyProject(directory.filePath(QStringLiteral("legacy.tsunamiproj")));
+    QVERIFY(legacyProject.open(QIODevice::WriteOnly));
+    const auto bytes = QJsonDocument(legacy).toJson(QJsonDocument::Compact);
+    QCOMPARE(legacyProject.write(bytes), bytes.size());
+    legacyProject.close();
+    QVERIFY(!project.loadProject(legacyProject.fileName(), &error));
+    QVERIFY2(error.contains(unknown), qPrintable(error));
+    QCOMPARE(project.modelDraft().rfProfile.objectKind, QStringLiteral("bridge"));
+}
+
 void BuildingEditorTests::rfReferencesCasesAndProjectRoundTrip()
 {
     QTemporaryDir directory;
@@ -173,6 +314,9 @@ void BuildingEditorTests::rfReferencesCasesAndProjectRoundTrip()
     editor.setProject(&project);
     QVERIFY(editor.addBuilding(Building("a", QStringLiteral("Береговое здание"))));
     const auto originalAmendments = project.modelDraft().rfProfile.references.first().amendments;
+    auto* kind = editor.findChild<QComboBox*>("rfProfile_object_kind");
+    QVERIFY(kind);
+    kind->setCurrentIndex(kind->findData(QStringLiteral("bridge")));
     Edit(editor, "rfProfile_project_stage")->setText(QStringLiteral("Design draft"));
     Edit(editor, "rfProfile_project_date")->setText(QStringLiteral("2026-11-06"));
     editor.findChild<QPlainTextEdit*>("rfProfile_application_basis")->setPlainText(QStringLiteral("Agreed coastal building scope"));
@@ -207,6 +351,8 @@ void BuildingEditorTests::rfReferencesCasesAndProjectRoundTrip()
     BuildingEditor restored;
     restored.setProject(&reopened);
     QVERIFY(restored.selectBuilding("a"));
+    QVERIFY(restored.findChild<QComboBox*>("rfProfile_object_kind"));
+    QCOMPARE(restored.findChild<QComboBox*>("rfProfile_object_kind")->currentData().toString(), QStringLiteral("bridge"));
     QCOMPARE(Edit(restored, "building_name")->text(), QStringLiteral("Береговое здание"));
     QCOMPARE(Edit(restored, "rfProfile_project_stage")->text(), QStringLiteral("Design draft"));
     QCOMPARE(TableText(restored.findChild<QTableWidget*>("rfProfileCases"), 0, 1), QStringLiteral("Inundation direction A"));

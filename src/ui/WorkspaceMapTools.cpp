@@ -1,7 +1,9 @@
 #include "WorkspaceMapTools.h"
+#include "DecimalSpinBox.h"
 
 #include "model/GridDataset.h"
 #include "model/ParameterSet.h"
+#include "solver/PreparedBuildingGeometry.h"
 
 #include <QAction>
 #include <QComboBox>
@@ -15,17 +17,21 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QMenu>
 #include <QPainterPath>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUuid>
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include "geo/Reprojection.h"
 
 namespace {
 bool Fail(QString* error, const QString& text)
@@ -42,11 +48,11 @@ bool FinitePoint(const QPointF& point)
 class WorkspaceMapOverlay final : public QGraphicsObject
 {
 public:
-    explicit WorkspaceMapOverlay(WorkspaceMapTools* owner) : owner_(owner)
+    explicit WorkspaceMapOverlay(WorkspaceMapTools* owner, bool sources = false)
+        : owner_(owner), sources_(sources)
     {
         setAcceptedMouseButtons(Qt::NoButton);
-        setZValue(150.0);
-        setData(0, QStringLiteral("workspace-map-overlay"));
+        setData(0, sources ? MapOverlayRole::Sources : QStringLiteral("workspace-map-overlay"));
     }
     QRectF boundingRect() const override { return bounds_; }
     void setBounds(const QRectF& bounds)
@@ -57,39 +63,47 @@ public:
     }
     void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override
     {
-        if (owner_) owner_->paintOverlay(painter);
+        if (!owner_) return;
+        if (sources_) {
+            painter->save();
+            painter->setClipRect(bounds_, Qt::IntersectClip);
+            painter->setRenderHint(QPainter::Antialiasing);
+            QPen pen(QColor(180, 30, 30));
+            pen.setCosmetic(true);
+            pen.setWidthF(1.5);
+            painter->setPen(pen);
+            painter->setBrush(QColor(255, 70, 70, 32));
+            for (const auto& polygon : owner_->sourcePolygons()) painter->drawPolygon(polygon);
+            painter->restore();
+        } else {
+            owner_->paintOverlay(painter);
+        }
     }
 private:
     QPointer<WorkspaceMapTools> owner_;
     QRectF bounds_;
+    bool sources_;
 };
 
 WorkspaceMapTools::WorkspaceMapTools(QGraphicsView* view, QGraphicsScene* scene,
                                    QObject* parent)
     : QObject(parent), view_(view), scene_(scene)
 {
-    toolbar_ = new QToolBar(tr("Map annotations and profiles"), view);
+    toolbar_ = new QToolBar(tr("Analysis tools"), view);
     toolbar_->setObjectName(QStringLiteral("workspaceMapTools"));
-    const auto addAction = [this](const QString& title, const QString& name, auto callback) {
-        QAction* action = toolbar_->addAction(title);
+    toolbar_->setMovable(false);
+    toolbar_->setFloatable(false);
+    // Actions live on the toolbar object; only the tools are shown on it. Finish,
+    // Cancel and the hint appear on the map while a tool is active.
+    const auto makeAction = [this](const QString& title, const QString& name, auto callback) {
+        auto* action = new QAction(title, toolbar_);
         action->setObjectName(name);
         connect(action, &QAction::triggered, this, callback);
         return action;
     };
-    addAction(tr("Place gauge"), QStringLiteral("placeMapGaugeAction"), [this] { startGaugePlacement(); });
-    addAction(tr("Add label"), QStringLiteral("addMapAnnotationAction"), [this] { startAnnotationPlacement(); });
-    annotationChoice_ = new QComboBox;
-    annotationChoice_->setObjectName(QStringLiteral("mapAnnotationChoice"));
-    annotationChoice_->setMinimumContentsLength(12);
-    toolbar_->addWidget(annotationChoice_);
-    addAction(tr("Edit label"), QStringLiteral("editMapAnnotationAction"), [this] { editSelectedAnnotation(); });
-    addAction(tr("Remove label"), QStringLiteral("removeMapAnnotationAction"), [this] {
-        removeAnnotation(annotationChoice_->currentData().toString());
-    });
-    toolbar_->addSeparator();
-    addAction(tr("Draw profile"), QStringLiteral("drawMapProfileAction"), [this] { startProfilePicking(); });
-    addAction(tr("Finish"), QStringLiteral("finishMapProfileAction"), [this] { finishProfilePicking(); });
-    addAction(tr("Clear profile"), QStringLiteral("clearMapProfileAction"), [this] {
+    profileAction_ = makeAction(tr("Profile"), QStringLiteral("drawMapProfileAction"), [this] { startProfilePicking(); });
+    profileAction_->setToolTip(tr("Draw a profile line: click its vertices, Enter or double-click finishes, Esc cancels"));
+    auto* clearProfile = makeAction(tr("Clear profile"), QStringLiteral("clearMapProfileAction"), [this] {
         cancelInteraction();
         if (!profilePolyline_.isEmpty()) {
             profilePolyline_.clear();
@@ -97,14 +111,45 @@ WorkspaceMapTools::WorkspaceMapTools(QGraphicsView* view, QGraphicsScene* scene,
             emit profilePolylineChanged(profilePolyline_);
         }
     });
-    sourcesAction_ = addAction(tr("Sources"), QStringLiteral("mapSourcesAction"),
-                               [this](bool checked) { setSourcesVisible(checked); });
+    auto* profileButton = new QToolButton(toolbar_);
+    profileButton->setDefaultAction(profileAction_);
+    profileButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    profileButton->setPopupMode(QToolButton::MenuButtonPopup);
+    auto* profileMenu = new QMenu(profileButton);
+    profileMenu->addAction(clearProfile);
+    profileButton->setMenu(profileMenu);
+    toolbar_->addWidget(profileButton);
+    gaugeAction_ = makeAction(tr("Gauge"), QStringLiteral("placeMapGaugeAction"), [this] { startGaugePlacement(); });
+    gaugeAction_->setToolTip(tr("Place a gauge: click a cell of the registered grid"));
+    toolbar_->addAction(gaugeAction_);
+    labelAction_ = makeAction(tr("Label"), QStringLiteral("addMapAnnotationAction"), [this] { startAnnotationPlacement(); });
+    labelAction_->setToolTip(tr("Add a text label: click a cell. Double-click a label to edit it; right-click it to remove it."));
+    for (QAction* mode : {profileAction_, gaugeAction_, labelAction_}) mode->setCheckable(true);
+    // Existing labels are edited or removed from one menu.
+    labelsButton_ = new QToolButton(toolbar_);
+    labelsButton_->setObjectName(QStringLiteral("mapLabelsMenu"));
+    labelsButton_->setDefaultAction(labelAction_);
+    labelsButton_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    labelsButton_->setPopupMode(QToolButton::MenuButtonPopup);
+    labelsButton_->setMenu(new QMenu(labelsButton_));
+    toolbar_->addWidget(labelsButton_);
+    annotationChoice_ = new QComboBox(toolbar_);
+    annotationChoice_->setObjectName(QStringLiteral("mapAnnotationChoice"));
+    annotationChoice_->hide();
+    makeAction(tr("Edit label"), QStringLiteral("editMapAnnotationAction"), [this] { editSelectedAnnotation(); });
+    makeAction(tr("Remove label"), QStringLiteral("removeMapAnnotationAction"), [this] {
+        removeAnnotation(annotationChoice_->currentData().toString());
+    });
+    makeAction(tr("Finish"), QStringLiteral("finishMapProfileAction"), [this] { finishProfilePicking(); });
+    makeAction(tr("Cancel"), QStringLiteral("cancelMapToolAction"), [this] { cancelInteraction(); });
+    // Source visibility is the "Sources" layer of the layer tree.
+    sourcesAction_ = makeAction(tr("Sources"), QStringLiteral("mapSourcesAction"),
+                                [this](bool checked) { setSourcesVisible(checked); });
     sourcesAction_->setCheckable(true);
     sourcesAction_->setChecked(true);
-    addAction(tr("Cancel"), QStringLiteral("cancelMapToolAction"), [this] { cancelInteraction(); });
-    status_ = new QLabel;
+    status_ = new QLabel(toolbar_);
     status_->setObjectName(QStringLiteral("mapToolsStatus"));
-    toolbar_->addWidget(status_);
+    status_->hide();
     if (view_) {
         view_->viewport()->installEventFilter(this);
         view_->installEventFilter(this);
@@ -125,6 +170,7 @@ WorkspaceMapTools::~WorkspaceMapTools()
         view_->viewport()->unsetCursor();
     }
     if (overlay_) delete overlay_.data();
+    if (sourceOverlay_) delete sourceOverlay_.data();
     if (toolbar_) delete toolbar_.data();
 }
 
@@ -149,6 +195,7 @@ void WorkspaceMapTools::setParameterSet(ParameterSet* parameters)
 
 void WorkspaceMapTools::setGauges(const QList<GaugeDefinition>& gauges)
 {
+    if (gauges_ == gauges) return;
     gauges_ = gauges;
     refreshOverlay();
 }
@@ -161,6 +208,19 @@ void WorkspaceMapTools::setSourcesVisible(bool visible)
     refreshOverlay();
 }
 
+void WorkspaceMapTools::setSourcesZ(double z)
+{
+    sourcesZ_ = z;
+    if (sourceOverlay_) sourceOverlay_->setZValue(z);
+}
+
+void WorkspaceMapTools::setAnalysisOutlines(const QPolygonF& coast, const QPainterPath& gesture)
+{
+    coastOutline_ = coast;
+    analysisGesture_ = gesture;
+    refreshOverlay();
+}
+
 void WorkspaceMapTools::setLayerVisibility(bool gauges, bool annotations)
 {
     showGauges_ = gauges;
@@ -170,6 +230,7 @@ void WorkspaceMapTools::setLayerVisibility(bool gauges, bool annotations)
 
 void WorkspaceMapTools::setAnnotations(const QList<WorkspaceAnnotation>& annotations)
 {
+    if (annotations_ == annotations) return;
     annotations_ = annotations;
     refreshAnnotationList();
     refreshOverlay();
@@ -177,6 +238,7 @@ void WorkspaceMapTools::setAnnotations(const QList<WorkspaceAnnotation>& annotat
 
 void WorkspaceMapTools::setProfilePolyline(const QVector<QPointF>& points)
 {
+    if (profilePolyline_ == points) return;
     profilePolyline_ = points;
     refreshOverlay();
 }
@@ -247,12 +309,54 @@ bool WorkspaceMapTools::setMode(Mode mode)
         else view_->viewport()->setCursor(Qt::CrossCursor);
         view_->setFocus();
     }
+    syncModeActions();
+    emit toolStateChanged();
     return true;
 }
 
 void WorkspaceMapTools::setStatus(const QString& text)
 {
     if (status_) status_->setText(text);
+    emit toolStateChanged();
+}
+
+QString WorkspaceMapTools::statusText() const { return status_ ? status_->text() : QString(); }
+
+void WorkspaceMapTools::syncModeActions()
+{
+    const std::pair<QAction*, Mode> modes[]{{profileAction_, Mode::Profile}, {gaugeAction_, Mode::Gauge},
+                                            {labelAction_, Mode::Annotation}};
+    for (const auto& [action, mode] : modes) {
+        if (!action) continue;
+        const QSignalBlocker blocker(action);
+        action->setChecked(mode_ == mode);
+    }
+}
+
+void WorkspaceMapTools::finishTool()
+{
+    if (mode_ == Mode::Profile) finishProfilePicking();
+}
+
+QString WorkspaceMapTools::annotationAt(const QPoint& viewportPosition) const
+{
+    // The marker is drawn at the label's sample; its text runs up and right of it.
+    constexpr int Reach = 8;
+    QString found;
+    int best = Reach * Reach + 1;
+    for (const auto& annotation : annotations_) {
+        if (!sampleWithinGrid({annotation.x, annotation.y})) continue;
+        const QPoint marker = view_->mapFromScene(sampleToScene({annotation.x, annotation.y}));
+        const QPoint delta = viewportPosition - marker;
+        const QRect text(marker + QPoint(6, -6 - view_->fontMetrics().ascent()),
+                         QSize(view_->fontMetrics().horizontalAdvance(annotation.text), view_->fontMetrics().height()));
+        const int distance = QPoint::dotProduct(delta, delta);
+        if (distance < best || (found.isEmpty() && text.contains(viewportPosition))) {
+            best = std::min(best, distance);
+            found = annotation.id;
+        }
+    }
+    return found;
 }
 
 void WorkspaceMapTools::startGaugePlacement()
@@ -304,15 +408,9 @@ bool WorkspaceMapTools::physicalGridAvailable(QString* error) const
     if (!grid_ || !grid_->isLoaded() || !grid_->isGeoreferenced() ||
         !std::isfinite(grid_->cellSize()) || grid_->cellSize() <= 0.0)
         return Fail(error, tr("Gauge placement requires a registered ASC grid."));
-    if (parameters_ && parameters_->coordSystem() == CoordSystem::Cartesian) {
-        const double cell = grid_->cellSize();
-        const double tolerance = 1e-12 * std::max(1.0, std::abs(cell));
-        if (!std::isfinite(parameters_->deltaXStep()) || !std::isfinite(parameters_->deltaYStep()) ||
-            parameters_->deltaXType() != 0 || parameters_->deltaYType() != 0 ||
-            std::abs(parameters_->deltaXStep() - cell) > tolerance ||
-            std::abs(parameters_->deltaYStep() - cell) > tolerance)
-            return Fail(error, tr("Gauge placement requires Cartesian spacing matching the ASC registration."));
-    }
+    // Gauge coordinates are in the registered raster's own CRS and the backend
+    // resolves them to cells (GaugeDefinition), whatever coordinate system the
+    // solver integrates in: a Cartesian run on a lon/lat raster places gauges too.
     return true;
 }
 
@@ -368,6 +466,45 @@ QVector<QPolygonF> WorkspaceMapTools::sourcePolygons() const
     return polygons;
 }
 
+std::optional<double> WorkspaceMapTools::sceneDistanceKm(const GridDataset* grid, const QString& crs,
+                                                         bool spherical, QPointF from, QPointF to)
+{
+    if (!grid || !grid->isGeoreferenced() || !std::isfinite(grid->cellSize()) || grid->cellSize() <= 0.0)
+        return std::nullopt;
+    const double cell = grid->cellSize();
+    const double xll = grid->xllCorner(), yll = grid->yllCorner();
+    const double width = grid->cols() * cell, height = grid->rows() * cell;
+    // Match the tile view's legacy ASC convention for undeclared sea grids.
+    // Small local grids at the origin retain Cartesian distances.
+    const bool legacyDegrees = (std::abs(xll) >= 1e-9 || std::abs(yll) >= 1e-9) &&
+        xll >= -180.0 && xll + width <= 180.0 && yll >= -90.0 && yll + height <= 90.0 &&
+        cell <= 0.5 && width >= 0.05 && height >= 0.05;
+    const bool mercator = crs == QStringLiteral("EPSG:3857");
+    const bool degrees = crs == QStringLiteral("EPSG:4326") || crs == QStringLiteral("OGC:CRS84") ||
+                         (crs.isEmpty() && (spherical || legacyDegrees));
+    if (!mercator && !degrees) {
+        if (!crs.isEmpty() && !PreparedBuildingGeometry::metricCrsSupported(crs)) return std::nullopt;
+        return QLineF(from, to).length() * cell / 1000.0;
+    }
+
+    const auto lonLat = [grid, cell, mercator](const QPointF& point) {
+        const double x = grid->xllCorner() + cell * point.x();
+        const double y = grid->yllCorner() + cell * (grid->rows() - point.y());
+        return mercator ? Reprojection::mercatorToLonLat(x, y) : std::pair{x, y};
+    };
+    const auto [lon1, lat1] = lonLat(from);
+    const auto [lon2, lat2] = lonLat(to);
+    if (!std::isfinite(lon1) || !std::isfinite(lon2) || !(std::abs(lat1) <= 90 && std::abs(lat2) <= 90))
+        return std::nullopt;
+    constexpr double rad = std::numbers::pi / 180.0;
+    const double halfLatitude = std::sin((lat2 - lat1) * rad / 2.0);
+    const double halfLongitude = std::sin((lon2 - lon1) * rad / 2.0);
+    const double haversine = halfLatitude * halfLatitude +
+        std::cos(lat1 * rad) * std::cos(lat2 * rad) * halfLongitude * halfLongitude;
+    constexpr double earthRadiusKm = 6371.0;
+    return 2.0 * earthRadiusKm * std::asin(std::sqrt(std::clamp(haversine, 0.0, 1.0)));
+}
+
 bool WorkspaceMapTools::handleSceneClick(const QPointF& position)
 {
     if (!scene_ || !scene_->sceneRect().contains(position) || !FinitePoint(position)) {
@@ -394,7 +531,7 @@ bool WorkspaceMapTools::handleSceneClick(const QPointF& position)
             return true;
         }
         setMode(Mode::Navigate);
-        setStatus(tr("Label added. Select Edit label to change text or sample coordinates."));
+        setStatus(tr("Label added. Double-click it to change its text or position."));
     } else if (mode_ == Mode::Profile) {
         if (pendingPolyline_.size() >= WorkspaceDocument::MaximumProfileVertices) {
             setStatus(tr("A profile supports at most %1 vertices.").arg(WorkspaceDocument::MaximumProfileVertices));
@@ -427,6 +564,27 @@ bool WorkspaceMapTools::eventFilter(QObject* watched, QEvent* event)
         if (mode_ == Mode::Profile) finishProfilePicking();
         return true;
     }
+    // Labels are edited where they are: double-click edits, right-click offers Edit/Remove.
+    if (mode_ == Mode::Navigate && showAnnotations_ &&
+        (event->type() == QEvent::MouseButtonDblClick || event->type() == QEvent::MouseButtonPress)) {
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        const bool edit = event->type() == QEvent::MouseButtonDblClick && mouse->button() == Qt::LeftButton;
+        const bool menu = event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::RightButton;
+        const QString id = (edit || menu) ? annotationAt(mouse->position().toPoint()) : QString();
+        if (!id.isEmpty()) {
+            annotationChoice_->setCurrentIndex(annotationChoice_->findData(id));
+            consumeRelease_ = true;
+            if (edit) {
+                editSelectedAnnotation();
+            } else {
+                QMenu context;
+                context.addAction(tr("Edit label..."), this, [this] { editSelectedAnnotation(); });
+                context.addAction(tr("Remove label"), this, [this, id] { removeAnnotation(id); });
+                context.exec(mouse->globalPosition().toPoint());
+            }
+            return true;
+        }
+    }
     if (mode_ != Mode::Navigate && event->type() == QEvent::MouseButtonPress) {
         auto* mouse = static_cast<QMouseEvent*>(event);
         if (mouse->button() == Qt::RightButton) { cancelInteraction(); consumeRelease_ = true; return true; }
@@ -441,16 +599,23 @@ bool WorkspaceMapTools::eventFilter(QObject* watched, QEvent* event)
 void WorkspaceMapTools::refreshOverlay()
 {
     if (destroying_ || !scene_) return;
-    if (!overlay_) {
-        auto* item = new WorkspaceMapOverlay(this);
-        overlay_ = item;
-        scene_->addItem(item);
-        connect(item, &QObject::destroyed, this, [this] {
-            if (!destroying_) QTimer::singleShot(0, this, [this] { refreshOverlay(); });
-        });
-    }
-    static_cast<WorkspaceMapOverlay*>(overlay_.data())->setBounds(scene_->sceneRect());
-    overlay_->update();
+    const auto refresh = [this](QPointer<QGraphicsObject>& slot, bool sources, double z, bool visible) {
+        if (!slot) {
+            auto* item = new WorkspaceMapOverlay(this, sources);
+            slot = item;
+            scene_->addItem(item);
+            connect(item, &QObject::destroyed, this, [this] {
+                if (!destroying_) QTimer::singleShot(0, this, &WorkspaceMapTools::refreshOverlay);
+            });
+        }
+        slot->setZValue(z);
+        slot->setVisible(visible);
+        static_cast<WorkspaceMapOverlay*>(slot.data())->setBounds(scene_->sceneRect());
+        slot->update();
+    };
+    refresh(sourceOverlay_, true, sourcesZ_, showSources_);
+    const double toolsZ = 10.0 * static_cast<double>(WorkspaceDocument::MaximumLayers) + 1010.0;
+    refresh(overlay_, false, toolsZ, true);
 }
 
 void WorkspaceMapTools::refreshAnnotationList()
@@ -462,6 +627,21 @@ void WorkspaceMapTools::refreshAnnotationList()
         annotationChoice_->addItem(annotation.text.left(40), annotation.id);
     const int index = annotationChoice_->findData(selected);
     if (index >= 0) annotationChoice_->setCurrentIndex(index);
+    if (!labelsButton_) return;
+    // One submenu per label: Edit... and Remove.
+    QMenu* menu = labelsButton_->menu();
+    menu->clear();
+    qDeleteAll(menu->findChildren<QMenu*>(Qt::FindDirectChildrenOnly));
+    for (const auto& annotation : annotations_) {
+        const QString id = annotation.id;
+        auto* item = new QMenu(annotation.text.left(40), menu);
+        menu->addMenu(item);
+        item->addAction(tr("Edit..."), this, [this, id] {
+            annotationChoice_->setCurrentIndex(annotationChoice_->findData(id));
+            editSelectedAnnotation();
+        });
+        item->addAction(tr("Remove"), this, [this, id] { removeAnnotation(id); });
+    }
 }
 
 void WorkspaceMapTools::editSelectedAnnotation()
@@ -475,8 +655,8 @@ void WorkspaceMapTools::editSelectedAnnotation()
     auto* form = new QFormLayout(&dialog);
     auto* text = new QLineEdit(edited.text);
     text->setMaxLength(4096);
-    auto* column = new QDoubleSpinBox;
-    auto* row = new QDoubleSpinBox;
+    auto* column = new DecimalSpinBox;
+    auto* row = new DecimalSpinBox;
     column->setDecimals(6); row->setDecimals(6);
     column->setRange(0, scene_ ? std::max(0.0, scene_->sceneRect().width() - 1.0) : 0.0);
     row->setRange(0, scene_ ? std::max(0.0, scene_->sceneRect().height() - 1.0) : 0.0);
@@ -501,12 +681,15 @@ void WorkspaceMapTools::paintOverlay(QPainter* painter)
     painter->save();
     painter->setClipRect(scene_->sceneRect(), Qt::IntersectClip);
     painter->setRenderHint(QPainter::Antialiasing);
-    QPen sourcePen(QColor(180, 30, 30)); sourcePen.setCosmetic(true); sourcePen.setWidthF(1.5);
-    if (showSources_) {
-        painter->setPen(sourcePen);
-        painter->setBrush(QColor(255, 70, 70, 32));
-        for (const auto& polygon : sourcePolygons()) painter->drawPolygon(polygon);
-    }
+    QPen outline(QColor(10, 78, 105), 2.0);
+    outline.setCosmetic(true);
+    painter->setPen(outline);
+    painter->setBrush(QColor(90, 190, 225, 28));
+    if (!coastOutline_.isEmpty()) painter->drawPolygon(coastOutline_);
+    outline.setStyle(Qt::DashLine);
+    painter->setPen(outline);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawPath(analysisGesture_);
     QPen profilePen(QColor(160, 30, 220)); profilePen.setCosmetic(true); profilePen.setWidthF(2.0);
     painter->setPen(profilePen);
     painter->setBrush(Qt::NoBrush);

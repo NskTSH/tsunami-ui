@@ -16,8 +16,10 @@ class QWidget;
 
 struct ScenarioModelEdit
 {
+    enum class Terrain { Independent, Source, SourceOrPrepared };
     ModelDraft base, proposed;
     quint64 generation = 0;
+    Terrain terrain = Terrain::Independent;
 };
 
 // A worker may replace registered sources or engineering references in this

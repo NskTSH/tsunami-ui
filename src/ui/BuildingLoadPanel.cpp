@@ -216,7 +216,7 @@ void BuildingLoadPanel::setSeries(std::shared_ptr<const BuildingLoadSeries> seri
         if (series_ && series_->isLoaded()) for (const auto& id : series_->objectIds()) {
             const auto metadata = series_->objectMetadata(id);
             const auto name = metadata.value(QStringLiteral("name")).toString();
-            objects_->addItem(name.isEmpty() ? id : QStringLiteral("%1 [%2]").arg(name, id), id);
+            objects_->addItem(name.isEmpty() ? id : tr("%1 [%2]").arg(name, id), id);
         }
         const int selected = objects_->findData(previous);
         if (selected >= 0) objects_->setCurrentIndex(selected);
@@ -339,7 +339,7 @@ bool BuildingLoadPanel::exportGraph(const QString& path, bool moments, QString* 
     const auto curves = LoadCurves(*series_, selectedObjectId(), moments, 0);
     const auto metadata = context(moments);
     const auto suffix = QFileInfo(path).suffix().toLower();
-    if (suffix == QStringLiteral("csv")) return AnalysisExport::writeGraphCsv(path, curves, tr("Time"), QStringLiteral("s"), metadata, error);
+    if (suffix == QStringLiteral("csv")) return AnalysisExport::writeGraphCsv(path, curves, QStringLiteral("Time"), QStringLiteral("s"), metadata, error);
     if (suffix == QStringLiteral("png")) return AnalysisExport::writeGraphPng(path, curves, tr("Time"), QStringLiteral("s"), metadata, error);
     if (suffix == QStringLiteral("svg")) return AnalysisExport::writeGraphSvg(path, curves, tr("Time"), QStringLiteral("s"), metadata, error);
     if (suffix == QStringLiteral("pdf")) return AnalysisExport::writeGraphPdf(path, curves, tr("Time"), QStringLiteral("s"), metadata, error);

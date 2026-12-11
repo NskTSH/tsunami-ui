@@ -1,3 +1,4 @@
+#include "LegacyWorkspaceJson.h"
 #include "WorkspaceScenarioFixtures_p.h"
 #include "model/WorkspaceScenarioJson_p.h"
 
@@ -152,7 +153,7 @@ void WorkspaceScenarioDraftTests::schema6RoundTripPreservesScenarioBindingsAndVi
     WorkspaceNativeAnalysisRecipe native; QVERIFY(workspace.setNativeAnalysisRecipe("view-1", native));
     WorkspacePlaybackSettings playback; playback.speed = 2; QVERIFY(workspace.setPlaybackSettings("view-1", playback));
     const auto bytes = workspace.encode(&error); QVERIFY2(!bytes.isEmpty(), qPrintable(error));
-    QCOMPARE(QJsonDocument::fromJson(bytes).object().value("schema_version"), QJsonValue(6));
+    QCOMPARE(QJsonDocument::fromJson(bytes).object().value("schema_version"), QJsonValue(WorkspaceDocument::CurrentSchemaVersion));
     WorkspaceDocument reopened; bool migrated = true;
     QVERIFY2(WorkspaceDocument::decode(bytes, &reopened, &migrated, &error), qPrintable(error));
     QVERIFY(!migrated); QCOMPARE(reopened.encode(), bytes); QVERIFY(reopened.scenarioDraft());
@@ -189,12 +190,12 @@ void WorkspaceScenarioDraftTests::legacySchemaCannotSmuggleNewFields()
     WorkspaceDocument sentinel; sentinel.setName("Keep this document"); const auto before = sentinel.encode(); QString error;
     auto injected = old; injected.insert("scenario_draft", QJsonValue(QJsonValue::Null));
     QVERIFY(!WorkspaceDocument::decode(QJsonDocument(injected).toJson(), &sentinel, nullptr, &error)); QCOMPARE(sentinel.encode(), before);
-    injected = old; injected.insert("schema_version", 7); QVERIFY(!WorkspaceDocument::decode(QJsonDocument(injected).toJson(), &sentinel)); QCOMPARE(sentinel.encode(), before);
+    injected = old; injected.insert("schema_version", WorkspaceDocument::CurrentSchemaVersion + 1); QVERIFY(!WorkspaceDocument::decode(QJsonDocument(injected).toJson(), &sentinel)); QCOMPARE(sentinel.encode(), before);
     WorkspaceDocument legacyWithLayer; WorkspaceLayerData legacyLayer;
     legacyLayer.id = "legacy-terrain"; legacyLayer.kind = WorkspaceLayerKind::Bathymetry;
     legacyLayer.name = "Legacy terrain"; legacyLayer.sourcePath = "terrain.asc";
     QVERIFY(legacyWithLayer.upsertLayer(legacyLayer));
-    injected = WorkspaceJson(legacyWithLayer); injected.insert("schema_version", 5); injected.remove("scenario_draft");
+    injected = WorkspaceJson(legacyWithLayer); DropSchemaSevenFields(injected); injected.insert("schema_version", 5); injected.remove("scenario_draft");
     auto layers = injected.value("layers").toArray(); auto layer = layers[0].toObject(); layer.remove("raster_source");
     layers[0] = layer; injected.insert("layers", layers);
     WorkspaceDocument control; QVERIFY(WorkspaceDocument::decode(QJsonDocument(injected).toJson(), &control));

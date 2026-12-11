@@ -1,4 +1,6 @@
 #include "ParameterEditorWidget.h"
+#include "DecimalSpinBox.h"
+#include "PropertyGrid.h"
 #include "model/ParameterSet.h"
 #include "model/GridDataset.h"
 
@@ -10,8 +12,6 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QGroupBox>
-#include <QFormLayout>
 #include <QHeaderView>
 #include <QSignalBlocker>
 
@@ -33,77 +33,74 @@ ParameterEditorWidget::ParameterEditorWidget(ParameterSet* parameters, QWidget* 
 
 void ParameterEditorWidget::setupUI()
 {
-    auto* mainLayout = new QHBoxLayout(this);
-
-    // Left column: simulation + grid + bathymetry
-    auto* leftColumn = new QVBoxLayout;
+    auto* mainLayout = new QVBoxLayout(this);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
     setupSimulationGroup();
     setupGridGroup();
     setupBathymetryGroup();
     setupCFLIndicator();
+    setupSourcesGroup();
 
-    auto* simGroup = new QGroupBox(tr("Simulation"));
-    auto* simForm = new QFormLayout(simGroup);
-    simForm->addRow(tr("delta_t (s):"), deltaTSpin_);
-    simForm->addRow(tr("Timesteps:"), timestepsSpin_);
-    simForm->addRow(tr("Threads:"), numThreadsSpin_);
-    simForm->addRow(tr("Subgrids:"), numSubgridsSpin_);
-    simForm->addRow(tr("Boundary exchange:"), boundaryExchangeCombo_);
-    simForm->addRow(tr("Hat boundary exchange:"), hatBoundaryExchangeCombo_);
-    leftColumn->addWidget(simGroup);
+    // A property grid like PetroGM's: categories of name | value rows. The
+    // sources are a collection, edited as a table in their own category.
+    auto* grid = new PropertyGrid(this);
+    grid->setObjectName(QStringLiteral("parameterPropertyGrid"));
+    grid->setColumnWidth(0, 160);
 
-    auto* gridGroup = new QGroupBox(tr("Grid"));
-    auto* gridForm = new QFormLayout(gridGroup);
-    gridForm->addRow(tr("delta_x type:"), deltaXTypeCombo_);
-    gridForm->addRow(tr("delta_x step:"), deltaXStepSpin_);
-    gridForm->addRow(tr("delta_y type:"), deltaYTypeCombo_);
-    gridForm->addRow(tr("delta_y step:"), deltaYStepSpin_);
-    gridForm->addRow(tr("Coordinate system:"), coordSystemCombo_);
-    leftColumn->addWidget(gridGroup);
+    QTreeWidgetItem* simulation = grid->addCategory(tr("Simulation"));
+    grid->addRow(simulation, tr("delta_t"), deltaTSpin_, tr("Time step of the solver, seconds"));
+    grid->addRow(simulation, tr("Timesteps"), timestepsSpin_);
+    grid->addRow(simulation, tr("Threads"), numThreadsSpin_);
+    grid->addRow(simulation, tr("Subgrids"), numSubgridsSpin_);
+    grid->addRow(simulation, tr("Boundary exchange"), boundaryExchangeCombo_);
+    grid->addRow(simulation, tr("Hat boundary exchange"), hatBoundaryExchangeCombo_);
 
-    auto* bathGroup = new QGroupBox(tr("Bathymetry"));
-    auto* bathForm = new QFormLayout(bathGroup);
-    bathForm->addRow(tr("Generation type:"), bathGenTypeCombo_);
-    bathForm->addRow(tr("Input type:"), bathTypeCombo_);
-    bathForm->addRow(tr("Min depth (m):"), minDepthSpin_);
-    leftColumn->addWidget(bathGroup);
+    QTreeWidgetItem* gridCategory = grid->addCategory(tr("Grid"));
+    grid->addRow(gridCategory, tr("Coordinate system"), coordSystemCombo_);
+    grid->addRow(gridCategory, tr("delta_x type"), deltaXTypeCombo_);
+    grid->addRow(gridCategory, tr("delta_x step"), deltaXStepSpin_);
+    grid->addRow(gridCategory, tr("delta_y type"), deltaYTypeCombo_);
+    grid->addRow(gridCategory, tr("delta_y step"), deltaYStepSpin_);
 
-    // CFL indicator row
-    auto* cflGroup = new QGroupBox(tr("CFL Estimate (advisory)"));
-    auto* cflLayout = new QFormLayout(cflGroup);
-    cflLayout->addRow(tr("Max depth for CFL (m):"), maxDepthSpin_);
-    cflLayout->addRow(tr("CFL number:"), cflLabel_);
-    cflLayout->addRow(depthSourceLabel_);
+    QTreeWidgetItem* bathymetry = grid->addCategory(tr("Bathymetry"));
+    grid->addRow(bathymetry, tr("Generation type"), bathGenTypeCombo_);
+    grid->addRow(bathymetry, tr("Input type"), bathTypeCombo_);
+    grid->addRow(bathymetry, tr("Min depth"), minDepthSpin_, tr("Cells shallower than this are not calculated"));
+
+    QTreeWidgetItem* cfl = grid->addCategory(tr("CFL estimate (advisory)"));
+    grid->addRow(cfl, tr("Max depth"), maxDepthSpin_);
+    grid->addRow(cfl, tr("CFL number"), cflLabel_);
+    grid->addSpanningRow(cfl, depthSourceLabel_);
     auto* cflNotice = new QLabel(tr(
         "This still-water estimate does not approve a calculation. "
         "The solver checks the effective grid, flow and numerical scheme."));
     cflNotice->setWordWrap(true);
-    cflLayout->addRow(cflNotice);
-    leftColumn->addWidget(cflGroup);
+    grid->addSpanningRow(cfl, cflNotice);
 
-    leftColumn->addStretch();
-    mainLayout->addLayout(leftColumn, 1);
+    QTreeWidgetItem* sources = grid->addCategory(tr("Sources"));
+    auto* sourceEditor = new QWidget;
+    auto* sourceLayout = new QVBoxLayout(sourceEditor);
+    sourceLayout->setContentsMargins(0, 2, 0, 2);
+    sourceTable_->setMinimumHeight(110);
+    sourceLayout->addWidget(sourceTable_);
+    sourceLayout->addWidget(sourceValidationLabel_);
+    auto* buttons = new QHBoxLayout;
+    buttons->addWidget(addSourceBtn_);
+    buttons->addWidget(removeSourceBtn_);
+    buttons->addStretch();
+    sourceLayout->addLayout(buttons);
+    grid->addSpanningRow(sources, sourceEditor);
 
-    // Right column: sources table
-    setupSourcesGroup();
-    auto* srcGroup = new QGroupBox(tr("Sources"));
-    auto* srcLayout = new QVBoxLayout(srcGroup);
-    srcLayout->addWidget(sourceTable_);
-    srcLayout->addWidget(sourceValidationLabel_);
-    auto* btnRow = new QHBoxLayout;
-    btnRow->addWidget(addSourceBtn_);
-    btnRow->addWidget(removeSourceBtn_);
-    btnRow->addStretch();
-    srcLayout->addLayout(btnRow);
-    mainLayout->addWidget(srcGroup, 1);
+    grid->expandAll();
+    mainLayout->addWidget(grid);
 }
 
 void ParameterEditorWidget::setupSimulationGroup()
 {
-    deltaTSpin_ = new QDoubleSpinBox;
+    deltaTSpin_ = new DecimalSpinBox;
     deltaTSpin_->setRange(0.001, 1000.0);
     deltaTSpin_->setDecimals(4);
-    deltaTSpin_->setSuffix(" s");
+    deltaTSpin_->setSuffix(tr(" s"));
     connect(deltaTSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double v) { params_->setDeltaT(v); });
 
@@ -156,10 +153,10 @@ void ParameterEditorWidget::setupGridGroup()
                 params_->setDeltaXType(deltaXTypeCombo_->itemData(idx).toInt());
             });
 
-    deltaXStepSpin_ = new QDoubleSpinBox;
+    deltaXStepSpin_ = new DecimalSpinBox;
     deltaXStepSpin_->setDecimals(12);
     deltaXStepSpin_->setRange(0.0, 1e7);
-    deltaXStepSpin_->setSuffix(" m");
+    deltaXStepSpin_->setSuffix(tr(" m"));
     connect(deltaXStepSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double v) { params_->setDeltaXStep(v); });
 
@@ -172,10 +169,10 @@ void ParameterEditorWidget::setupGridGroup()
                 params_->setDeltaYType(deltaYTypeCombo_->itemData(idx).toInt());
             });
 
-    deltaYStepSpin_ = new QDoubleSpinBox;
+    deltaYStepSpin_ = new DecimalSpinBox;
     deltaYStepSpin_->setDecimals(12);
     deltaYStepSpin_->setRange(0.0, 1e7);
-    deltaYStepSpin_->setSuffix(" m");
+    deltaYStepSpin_->setSuffix(tr(" m"));
     connect(deltaYStepSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double v) { params_->setDeltaYStep(v); });
 
@@ -209,10 +206,10 @@ void ParameterEditorWidget::setupBathymetryGroup()
                     bathTypeCombo_->itemData(idx).toInt());
             });
 
-    minDepthSpin_ = new QDoubleSpinBox;
+    minDepthSpin_ = new DecimalSpinBox;
     minDepthSpin_->setRange(0.0, 10000.0);
     minDepthSpin_->setDecimals(2);
-    minDepthSpin_->setSuffix(" m");
+    minDepthSpin_->setSuffix(tr(" m"));
     connect(minDepthSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double v) { params_->setMinimumDepthToCalculate(v); });
 }
@@ -250,12 +247,12 @@ void ParameterEditorWidget::setupSourcesGroup()
 
 void ParameterEditorWidget::setupCFLIndicator()
 {
-    maxDepthSpin_ = new QDoubleSpinBox;
+    maxDepthSpin_ = new DecimalSpinBox;
     maxDepthSpin_->setObjectName(QStringLiteral("cflDepthSpin"));
     maxDepthSpin_->setRange(1.0, 20000.0);
     maxDepthSpin_->setDecimals(1);
     maxDepthSpin_->setValue(4000.0);
-    maxDepthSpin_->setSuffix(" m");
+    maxDepthSpin_->setSuffix(tr(" m"));
     connect(maxDepthSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double) { updateCFLIndicator(); });
 
@@ -366,14 +363,15 @@ void ParameterEditorWidget::updateCFLIndicator()
         maxDepthSpin_->setValue(0.0);
     }
 
+    const bool spherical = params_->coordSystem() == CoordSystem::Spherical;
     QString unavailable;
-    if (params_->coordSystem() == CoordSystem::Spherical) {
-        unavailable = tr("Spherical metric spacing requires solver validation.");
-    } else if (params_->deltaXType() != 0 || params_->deltaYType() != 0) {
+    if (spherical && !(loaded && grid_->isGeoreferenced() && grid_->cellSize() > 0.0)) {
+        unavailable = tr("Spherical spacing comes from the georeferenced bathymetry; load it.");
+    } else if (!spherical && (params_->deltaXType() != 0 || params_->deltaYType() != 0)) {
         unavailable = tr("Variable grid spacing requires solver validation.");
     } else if (!std::isfinite(maxDepth) || maxDepth <= 0.0) {
         unavailable = tr("No finite positive water depth is available.");
-    } else if (params_->deltaXStep() <= 0.0 || params_->deltaYStep() <= 0.0) {
+    } else if (!spherical && (params_->deltaXStep() <= 0.0 || params_->deltaYStep() <= 0.0)) {
         unavailable = tr("Positive Cartesian grid spacing is required.");
     }
     if (!unavailable.isEmpty()) {
@@ -382,7 +380,20 @@ void ParameterEditorWidget::updateCFLIndicator()
         return;
     }
 
-    const double cfl = params_->computeCFL(maxDepth);
+    double cfl = params_->computeCFL(maxDepth);
+    if (spherical) {
+        // Metric steps of the lon/lat raster: dy = R*dphi, dx = R*cos(phi)*dlambda,
+        // the narrowest cell at the latitude farthest from the equator.
+        constexpr double EarthRadius = 6371000.0;
+        constexpr double Degree = 3.14159265358979323846 / 180.0;
+        const double step = grid_->cellSize() * Degree;
+        const double south = grid_->yllCorner();
+        const double north = south + grid_->rows() * grid_->cellSize();
+        const double extremeLatitude = std::min(89.0, std::max(std::abs(south), std::abs(north)));
+        const double dy = EarthRadius * step;
+        const double dx = EarthRadius * std::cos(extremeLatitude * Degree) * step;
+        cfl = params_->deltaT() * std::sqrt(9.81 * maxDepth) * (1.0 / dx + 1.0 / dy);
+    }
     if (!std::isfinite(cfl)) {
         cflLabel_->setText(tr("Unavailable: non-finite estimate."));
         cflLabel_->setStyleSheet(QString());

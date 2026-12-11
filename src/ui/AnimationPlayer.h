@@ -42,6 +42,8 @@ public:
     bool loopEnabled() const;
     void setLoopEnabled(bool enabled);
     bool physicalPlaybackAvailable() const { return physicalAvailable_; }
+    // The selected result has frames in time (the row is worth showing).
+    bool animatable() const { return seriesAnimatable_; }
     QString physicalPlaybackUnavailableReason() const { return physicalUnavailableReason_; }
 
     // Async consumers capture this token with their read request. A completion
@@ -59,6 +61,7 @@ signals:
     // Persistence belongs to the containing workspace, never to a machine-wide
     // setting hidden in the player. Restoring these three settings does not Play.
     void playbackSettingsChanged();
+    void animatableChanged(bool animatable);
 
 public slots:
     void play();

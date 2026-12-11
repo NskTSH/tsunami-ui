@@ -17,6 +17,7 @@
 #include <QToolButton>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 QString Csv(QString value)
@@ -94,6 +95,7 @@ ProfileTool::ProfileTool(QWidget* parent)
     infoLabel_->setObjectName(QStringLiteral("profileInfoLabel"));
     infoLabel_->setWordWrap(true);
     layout->addWidget(infoLabel_);
+    layout->addStretch();
 
     setMinimumHeight(200);
 }
@@ -113,12 +115,20 @@ void ProfileTool::setFrameData(const std::vector<double>& values, int rows, int 
     frameData_ = values;
     frameRows_ = rows;
     frameCols_ = cols;
+    inundationSupport_ = {};
+    extractProfile();
+}
+
+void ProfileTool::setInundationSupport(InundationSupport support)
+{
+    inundationSupport_ = std::move(support);
     extractProfile();
 }
 
 void ProfileTool::clearFrameData()
 {
     frameData_.clear();
+    inundationSupport_ = {};
     frameRows_ = 0;
     frameCols_ = 0;
     resultContext_.clear();
@@ -169,19 +179,28 @@ AnalysisContext ProfileTool::analysisContext() const
 QVector<AnalysisCurve> ProfileTool::exportCurves() const
 {
     if (profile_.empty()) return {};
+    QVector<AnalysisCurve> curves;
     AnalysisCurve curve;
     curve.name = tr("%1 %2").arg(mode_ == Row ? tr("Row") : tr("Column")).arg(selectedIndex_);
     curve.points.reserve(static_cast<qsizetype>(profile_.size()));
-    for (size_t index = 0; index < profile_.size(); ++index)
-        curve.points.append(QPointF(static_cast<double>(index), profile_.at(index)));
-    return {curve};
+    for (std::size_t index = 0; index < profile_.size(); ++index) {
+        if (maskedSample(index)) {
+            if (!curve.points.isEmpty()) {
+                curves.append(curve);
+                curve.points.clear();
+            }
+        } else {
+            curve.points.append(QPointF(static_cast<double>(index), profile_.at(index)));
+        }
+    }
+    if (!curve.points.isEmpty()) curves.append(curve);
+    return curves;
 }
 
 bool ProfileTool::exportCsv(const QString& path, QString* error) const
 {
     if (error) error->clear();
-    if (profile_.empty() || std::any_of(profile_.begin(), profile_.end(),
-            [](double value) { return !std::isfinite(value); }))
+    if (std::none_of(profile_.begin(), profile_.end(), [](double value) { return std::isfinite(value); }))
         return Fail(error, tr("A finite, nonempty displayed profile is required."));
     if (!AnalysisExport::validateDestination(path, error)) return false;
     const auto context = analysisContext();
@@ -194,6 +213,10 @@ bool ProfileTool::exportCsv(const QString& path, QString* error) const
     const QByteArray header = "run_id,reference_run_id,dataset_id,field,time_seconds,value_units,horizontal_crs,vertical_datum,grid_identity,operation,mode,selected_index,sample_index,row,column,value\r\n";
     if (file.write(header) != header.size()) return Fail(error, file.errorString());
     for (size_t index = 0; index < profile_.size(); ++index) {
+        // Gaps (outside the observed support, terrain cells without data) are
+        // not rows; the kept rows carry their true cell indices.
+        if (maskedSample(index) || (index < noData_.size() && noData_[index])) continue;
+        if (!std::isfinite(profile_.at(index))) return Fail(error, tr("A finite, nonempty displayed profile is required."));
         const auto sample = static_cast<qulonglong>(index);
         QStringList row = prefix;
         row.append({Csv(mode_ == Row ? QStringLiteral("row") : QStringLiteral("column")),
@@ -247,7 +270,12 @@ void ProfileTool::selectColumn(int col)
 void ProfileTool::extractProfile()
 {
     profile_.clear();
+    noData_.clear();
     const bool useFrame = varCombo_->currentIndex() == 1;
+    TerminalResultDataset metadata;
+    metadata.datasetType = analysisContext_.field;
+    const bool needsSupport = useFrame && metadata.requiresInundationMask();
+    hasInundationSupport_ = needsSupport && inundationSupport_.matches(frameRows_, frameCols_);
     const int rows = useFrame ? frameRows_ : (grid_ ? grid_->rows() : 0);
     const int cols = useFrame ? frameCols_ : (grid_ ? grid_->cols() : 0);
     const int indexCount = mode_ == Row ? rows : cols;
@@ -257,6 +285,12 @@ void ProfileTool::extractProfile()
         selectedIndex_ = indexSpin_->value();
         indexSpin_->setEnabled(indexCount > 0);
     }
+    if (needsSupport && !hasInundationSupport_) {
+        exportButton_->setEnabled(false);
+        infoLabel_->setText(tr("Inundation support masks are unavailable for the selected field."));
+        update();
+        return;
+    }
 
     if (mode_ == Row) {
         int row = selectedIndex_;
@@ -264,8 +298,12 @@ void ProfileTool::extractProfile()
             for (int c = 0; c < cols; ++c)
                 profile_.push_back(frameData_[static_cast<size_t>(row) * cols + c]);
         } else if (!useFrame && grid_ && row >= 0 && row < grid_->rows()) {
-            for (int c = 0; c < grid_->cols(); ++c)
-                profile_.push_back(grid_->value(row, c));
+            // A cell without a measurement (NODATA) is a gap, not a depth.
+            for (int c = 0; c < grid_->cols(); ++c) {
+                const bool valid = grid_->isValidCell(row, c);
+                profile_.push_back(valid ? grid_->value(row, c) : std::numeric_limits<double>::quiet_NaN());
+                noData_.push_back(!valid);
+            }
         }
     } else {
         int col = selectedIndex_;
@@ -273,31 +311,57 @@ void ProfileTool::extractProfile()
             for (int r = 0; r < rows; ++r)
                 profile_.push_back(frameData_[static_cast<size_t>(r) * frameCols_ + col]);
         } else if (!useFrame && grid_ && col >= 0 && col < grid_->cols()) {
-            for (int r = 0; r < grid_->rows(); ++r)
-                profile_.push_back(grid_->value(r, col));
+            for (int r = 0; r < grid_->rows(); ++r) {
+                const bool valid = grid_->isValidCell(r, col);
+                profile_.push_back(valid ? grid_->value(r, col) : std::numeric_limits<double>::quiet_NaN());
+                noData_.push_back(!valid);
+            }
         }
     }
 
-    if (!profile_.empty()) {
-        profileMin_ = *std::min_element(profile_.begin(), profile_.end());
-        profileMax_ = *std::max_element(profile_.begin(), profile_.end());
-    } else {
-        profileMin_ = 0;
-        profileMax_ = 0;
+    profileMin_ = profileMax_ = 0;
+    std::size_t observed = 0;
+    for (std::size_t i = 0; i < profile_.size(); ++i) {
+        if (maskedSample(i)) {
+            profile_[i] = std::numeric_limits<double>::quiet_NaN();
+            continue;
+        }
+        const double value = profile_[i];
+        if (!std::isfinite(value)) continue;
+        if (observed++ == 0) profileMin_ = profileMax_ = value;
+        else {
+            profileMin_ = std::min(profileMin_, value);
+            profileMax_ = std::max(profileMax_, value);
+        }
     }
 
     const QString context = useFrame ? resultContext_ : tr("Bathymetry");
     const QString units = useFrame ? resultUnits_ : QStringLiteral("m");
-    exportButton_->setEnabled(!profile_.empty());
+    exportButton_->setEnabled(observed > 0);
+    if (hasInundationSupport_ && observed == 0) {
+        profile_.clear();
+        infoLabel_->setText(tr("The selected row or column has no observed inundation values."));
+        update();
+        return;
+    }
     infoLabel_->setText(tr("%1 | %2 %3: %4 points, range [%5, %6] %7")
                             .arg(context.isEmpty() ? tr("Selected result unavailable") : context)
                             .arg(mode_ == Row ? tr("Row") : tr("Col"))
                             .arg(selectedIndex_)
-                            .arg(profile_.size())
+                            .arg(observed)
                             .arg(profileMin_, 0, 'f', 2)
                             .arg(profileMax_, 0, 'f', 2)
                             .arg(units));
     update();
+}
+
+bool ProfileTool::maskedSample(std::size_t index) const
+{
+    if (!hasInundationSupport_) return false;
+    const auto selected = static_cast<std::size_t>(selectedIndex_);
+    const auto columnCount = static_cast<std::size_t>(frameCols_);
+    const auto sample = mode_ == Row ? selected * columnCount + index : index * columnCount + selected;
+    return !inundationSupport_.contains(sample);
 }
 
 void ProfileTool::paintEvent(QPaintEvent*)
@@ -329,15 +393,22 @@ void ProfileTool::paintEvent(QPaintEvent*)
         ? static_cast<double>(chartRect.width()) / static_cast<double>(profile_.size() - 1) : 0.0;
 
     QPainterPath path;
+    bool openSegment = false;
     for (size_t i = 0; i < profile_.size(); ++i) {
+        if (!std::isfinite(profile_[i])) {
+            openSegment = false;
+            continue;
+        }
         double x = profile_.size() == 1 ? chartRect.center().x() : chartRect.left() + i * dx;
         double y = chartRect.bottom() - (profile_[i] - profileMin_) / range * chartRect.height();
-        if (profile_.size() == 1)
-            p.drawEllipse(QPointF(x, y), 3.0, 3.0);
-        else if (i == 0)
-            path.moveTo(x, y);
-        else
+        if (openSegment) {
             path.lineTo(x, y);
+        } else {
+            path.moveTo(x, y);
+            openSegment = true;
+            if (i + 1 == profile_.size() || !std::isfinite(profile_[i + 1]))
+                p.drawEllipse(QPointF(x, y), 3.0, 3.0);
+        }
     }
     p.drawPath(path);
 }

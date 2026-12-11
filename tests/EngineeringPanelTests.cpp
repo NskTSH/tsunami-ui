@@ -58,6 +58,7 @@ struct Context {
         if (controller) controller->requestStop(); if (settlement) settlement->cancel();
         if (!spinUntil([&] { return (!controller || controller->isStopped()) && (!settlement || !settlement->isBusy()); })) qFatal("Engineering test cleanup could not prove actual worker exit.");
         retirement.abandonView(viewToken);
+        retirement.requestApplicationRetirement();
         if (!spinUntil([&] { return retirement.isStopped(); })) qFatal("Engineering test retirement was not proved stopped.");
         controller.reset(); project.reset(); ProjectMountStore::waitForCleanup(10000);
     }

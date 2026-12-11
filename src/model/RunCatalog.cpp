@@ -480,7 +480,7 @@ QList<RunCatalogEntry> RunCatalog::scan(const QString& applicationDataDirectory,
         else entry.state = RunCatalogState::Preparing;
         entries.append(std::move(entry));
     }
-    const auto dispatchers=SolverDispatcherIndex::scan(applicationDataDirectory);
+    const auto dispatchers=SolverDispatcherIndex::scan(applicationDataDirectory,SolverDispatcherIndex::ScanPurpose::History);
     if(control.isCancelled())return {};
     if(!dispatchers.complete&&error)*error=dispatchers.error;
     for(const auto& attempt:dispatchers.records){

@@ -1,5 +1,6 @@
 #include "RfDesignProfile.h"
 
+#include <QCoreApplication>
 #include <QDate>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -25,6 +26,12 @@ bool Identifier(const QString& value)
 {
     static const QRegularExpression id(QStringLiteral("\\A[a-z0-9][a-z0-9._-]{0,127}\\z"));
     return id.match(value).hasMatch();
+}
+QString UnsupportedObjectKind(const QString& code)
+{
+    if (Identifier(code))
+        return QCoreApplication::translate("RfDesignProfile", "Unsupported RF object kind: %1.").arg(code);
+    return QCoreApplication::translate("RfDesignProfile", "The RF object kind code is invalid.");
 }
 bool Date(const QString& value)
 {
@@ -168,9 +175,10 @@ RfDesignProfile::RfDesignProfile()
 bool RfDesignProfile::validate(QString* error) const
 {
     if (error) error->clear();
-    if (!Identifier(profileId) || profileVersion.isEmpty() || !Text(profileVersion, 64) || jurisdiction != QStringLiteral("RU") ||
-        !QStringList{"ordinary_coastal_building", "hydraulic_structure", "bridge", "special_structure", "evacuation_structure"}.contains(objectKind))
+    if (!Identifier(profileId) || profileVersion.isEmpty() || !Text(profileVersion, 64) || jurisdiction != QStringLiteral("RU"))
         return Fail(error, QStringLiteral("RF draft requires a stable profile ID/version, jurisdiction RU and a supported object kind."));
+    if (!QStringList{"ordinary_coastal_building", "hydraulic_structure", "bridge", "special_structure", "evacuation_structure"}.contains(objectKind))
+        return Fail(error, UnsupportedObjectKind(objectKind));
     if (!Text(projectStage, 256) || !Text(applicationBasis, 8192, true) ||
         !Text(classificationSystem, 1024) || !Text(objectClass, 256) || !Text(reviewedBy, 1024) || !Text(notes, 8192, true) ||
         !Date(projectDate) || !Date(reviewedOn) || !Date(catalogCheckedOn))

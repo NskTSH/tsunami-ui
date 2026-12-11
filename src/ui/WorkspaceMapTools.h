@@ -4,9 +4,11 @@
 #include "model/WorkspaceDocument.h"
 
 #include <QObject>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPointF>
 #include <QPolygonF>
+#include <optional>
 
 class GridDataset;
 class ParameterSet;
@@ -18,6 +20,7 @@ class QGraphicsView;
 class QLabel;
 class QPainter;
 class QToolBar;
+class QToolButton;
 class QWidget;
 class WorkspaceMapOverlay;
 
@@ -35,6 +38,8 @@ public:
     void setParameterSet(ParameterSet* parameters);
     void setGauges(const QList<GaugeDefinition>& gauges);
     void setSourcesVisible(bool visible);
+    void setSourcesZ(double z);
+    void setAnalysisOutlines(const QPolygonF& coast, const QPainterPath& gesture);
     void setLayerVisibility(bool gauges, bool annotations);
     void setAnnotations(const QList<WorkspaceAnnotation>& annotations);
     void setProfilePolyline(const QVector<QPointF>& points);
@@ -56,8 +61,16 @@ public:
     QVector<QPolygonF> sourcePolygons() const;
     static QPointF sampleToScene(const QPointF& point) { return point + QPointF(0.5, 0.5); }
     static QPointF sceneToSample(const QPointF& point) { return point - QPointF(0.5, 0.5); }
+    static std::optional<double> sceneDistanceKm(const GridDataset* grid, const QString& crs,
+                                                 bool spherical, QPointF from, QPointF to);
+    // The active tool, as shown by the map's tool hint (Finish/Cancel).
+    bool toolActive() const { return mode_ != Mode::Navigate; }
+    bool canFinishTool() const { return mode_ == Mode::Profile; }
+    void finishTool();
+    QString statusText() const;
 
 signals:
+    void toolStateChanged();
     void interactionStarted(bool* allowed);
     void gaugePlaced(double x, double y);
     void annotationsChanged(const QList<WorkspaceAnnotation>& annotations);
@@ -72,6 +85,9 @@ private:
     void paintOverlay(QPainter* painter);
     bool setMode(Mode mode);
     void setStatus(const QString& text);
+    void syncModeActions();
+    // The label under a viewport position (marker or its text), if any.
+    QString annotationAt(const QPoint& viewportPosition) const;
     void refreshAnnotationList();
     void editSelectedAnnotation();
     bool sampleWithinGrid(const QPointF& point) const;
@@ -82,15 +98,22 @@ private:
     QPointer<QGraphicsScene> scene_;
     QPointer<GridDataset> grid_;
     QPointer<ParameterSet> parameters_;
-    QPointer<QGraphicsObject> overlay_;
+    QPointer<QGraphicsObject> overlay_, sourceOverlay_;
     QPointer<QToolBar> toolbar_;
     QComboBox* annotationChoice_ = nullptr;
+    QToolButton* labelsButton_ = nullptr;
     QLabel* status_ = nullptr;
     QAction* sourcesAction_ = nullptr;
+    QAction* profileAction_ = nullptr;
+    QAction* gaugeAction_ = nullptr;
+    QAction* labelAction_ = nullptr;
     QList<GaugeDefinition> gauges_;
     QList<WorkspaceAnnotation> annotations_;
     QVector<QPointF> profilePolyline_;
     QVector<QPointF> pendingPolyline_;
+    QPolygonF coastOutline_;
+    QPainterPath analysisGesture_;
+    double sourcesZ_ = 150.0;
     Mode mode_ = Mode::Navigate;
     bool showSources_ = true;
     bool showGauges_ = true;

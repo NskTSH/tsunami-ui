@@ -1,5 +1,6 @@
 #include "BuildingModel.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
@@ -63,6 +64,11 @@ const QSet<QString>& Keys()
         "representation", "material", "foundation", "structural_reference", "geometry_source", "notes"};
     return value;
 }
+}
+
+QString BuildingModel::displayType() const
+{
+    return type == QLatin1String("building") ? QCoreApplication::translate("BuildingModel", "Building") : type;
 }
 
 bool BuildingModel::validate(QString* error) const

@@ -74,6 +74,7 @@ class ResultComparisonTests : public QObject {
     Q_OBJECT
 private slots:
     void selfDifferenceAndProvenance();
+    void inundationDifferenceRequiresSupportForBothFields();
     void mismatchedScientificContextIsRejected_data();
     void mismatchedScientificContextIsRejected();
     void overflowAndUnknownGridAreRejected();
@@ -104,6 +105,38 @@ void ResultComparisonTests::selfDifferenceAndProvenance()
     QCOMPARE(result->context.timeSeconds, 8.5);
     QCOMPARE(result->context.units, QStringLiteral("m"));
     QCOMPARE(result->context.gridIdentity, a.gridIdentity);
+}
+
+void ResultComparisonTests::inundationDifferenceRequiresSupportForBothFields()
+{
+    auto a = Input();
+    auto b = Input("run-B");
+    a.metadata.datasetType = b.metadata.datasetType = QStringLiteral("first_inundation_arrival_time");
+    a.metadata.units = b.metadata.units = QStringLiteral("s");
+    a.validMask = b.validMask = std::make_shared<const std::vector<std::uint8_t>>(
+        std::initializer_list<std::uint8_t>{1, 1, 1, 1});
+    QString error;
+    QVERIFY(!ResultComparison::subtract(a, b, &error));
+    QVERIFY(error.contains("inundation support"));
+
+    const auto mask = [&a](const std::vector<double>& values) {
+        auto frame = std::make_shared<FrameData>(*a.frame);
+        frame->values = values;
+        return frame;
+    };
+    a.inundationSupport = {mask({1, 1, 1, 1}), mask({1, 1, 0, 1})};
+    QVERIFY(!ResultComparison::subtract(a, b, &error));
+    b.inundationSupport = {mask({1, 1, 1, 0}), mask({1, 0, 1, 1})};
+    const auto result = ResultComparison::subtract(a, b, &error);
+    QVERIFY2(result, qPrintable(error));
+    QCOMPARE(result->validMask, std::vector<std::uint8_t>({1, 0, 0, 0}));
+    QCOMPARE(result->norms.validSamples, quint64{1});
+    QCOMPARE(result->frame.value(0, 0), 0.0);
+
+    b.validMask = std::make_shared<const std::vector<std::uint8_t>>(
+        std::initializer_list<std::uint8_t>{0, 1, 1, 1});
+    QVERIFY(!ResultComparison::subtract(a, b, &error));
+    QVERIFY(error.contains("no shared finite valid support"));
 }
 
 void ResultComparisonTests::mismatchedScientificContextIsRejected_data()

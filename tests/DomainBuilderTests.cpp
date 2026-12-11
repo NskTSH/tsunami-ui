@@ -1,5 +1,6 @@
 #include "ui/DomainBuilderWidget.h"
 #include "ui/DomainHierarchyEditor.h"
+#include "ui/PropertyGrid.h"
 #include "model/ScenarioDocument.h"
 #include "model/Project.h"
 
@@ -7,6 +8,7 @@
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDoubleSpinBox>
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,9 +16,12 @@
 #include <QLineEdit>
 #include <QPointF>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTemporaryDir>
+#include <QWheelEvent>
 #include <QtTest>
 
 #include <algorithm>
@@ -182,6 +187,7 @@ private slots:
     void scenarioPreflightTracksWetDomainAndWave();
     void scenarioPreflightTracksTimeAndProvenance();
     void scenarioPreflightTracksAdmissionLifecycle();
+    void propertyGridsKeepEditorsAndProfileControls();
 };
 
 void DomainBuilderTests::scenarioPreflightTracksAdaptiveOptions()
@@ -736,6 +742,104 @@ void DomainBuilderTests::cannotOverwritePreparedAssets()
         QCOMPARE(readBytes(asset), original);
     }
     QCOMPARE(created.count(), 0);
+}
+
+void DomainBuilderTests::propertyGridsKeepEditorsAndProfileControls()
+{
+    Fixture fixture;
+    QVERIFY(fixture.create());
+    DomainBuilderWidget widget;
+    auto* tabs = widget.findChild<QTabWidget*>("domainBuilderTabs");
+    QVERIFY(tabs);
+    auto* preparation = qobject_cast<PropertyGrid*>(tabs->widget(0));
+    auto* runup = qobject_cast<PropertyGrid*>(tabs->widget(2));
+    QVERIFY(preparation && runup);
+    QStringList categories;
+    for (int i = 0; i < preparation->topLevelItemCount(); ++i)
+        categories.append(preparation->topLevelItem(i)->text(0));
+    QCOMPARE(categories, (QStringList{"Source raster", "Interpretation and registration",
+        "Coordinates", "Crop / region", "Output"}));
+    auto* sourceRow = preparation->itemWidget(preparation->topLevelItem(0)->child(0), 1);
+    auto* sourcePath = widget.findChild<QLineEdit*>("domainInputPath");
+    QVERIFY(sourceRow && sourcePath && sourceRow->isAncestorOf(sourcePath));
+    QVERIFY(sourceRow->findChild<QPushButton*>());
+    auto* crop = widget.findChild<QCheckBox*>("domainCropEnabled");
+    auto* rows = widget.findChild<QSpinBox*>("domainCropRows");
+    auto* columns = widget.findChild<QSpinBox*>("domainCropColumns");
+    QVERIFY(crop && rows && columns && preparation->isAncestorOf(rows));
+    QVERIFY(!rows->isEnabled());
+    crop->setChecked(true);
+    QVERIFY(rows->isEnabled());
+    rows->setValue(5);
+    columns->setValue(6);
+    widget.setInputPath(fixture.gridPath());
+    setText(widget, "domainHorizontalCrs", "EPSG:32654");
+    setText(widget, "domainVerticalDatum", "MSL");
+    QCOMPARE(widget.draftState().value("crop_rows").toInt(), 5);
+
+    const QString capturePath = qEnvironmentVariable("NSKTSH_DOMAIN_BUILDER_CAPTURE_DIR");
+    if (!capturePath.isEmpty()) widget.setFont(QFont(QStringLiteral("Segoe UI"), 9));
+    widget.resize(540, 1080);
+    widget.show();
+    auto* cropRowCount = preparation->topLevelItem(3)->child(4);
+    QCOMPARE(preparation->itemWidget(cropRowCount, 1), static_cast<QWidget*>(rows));
+    auto* interpretation = preparation->topLevelItem(1);
+    auto* registrationNote = interpretation->child(interpretation->childCount() - 1);
+    auto* registrationText = qobject_cast<QLabel*>(preparation->itemWidget(registrationNote, 0));
+    QVERIFY(registrationText);
+    QTRY_VERIFY(preparation->visualItemRect(cropRowCount).contains(rows->geometry().center()));
+    const auto noteFits = [preparation, registrationNote, registrationText] {
+        const QRect rowBounds = preparation->visualItemRect(registrationNote);
+        const int centre = registrationText->geometry().center().y();
+        return centre >= rowBounds.top() && centre <= rowBounds.bottom() &&
+            registrationText->height() >= registrationText->heightForWidth(registrationText->width());
+    };
+    QTRY_VERIFY2(noteFits(), qPrintable(QStringLiteral("Note y=%1, row y=%2, note height=%3, required height=%4")
+        .arg(registrationText->y()).arg(preparation->visualItemRect(registrationNote).top())
+        .arg(registrationText->height()).arg(registrationText->heightForWidth(registrationText->width()))));
+    if (!capturePath.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(widget.grab().save(QDir(capturePath).filePath("shot.png")));
+    }
+
+    widget.resize(540, 600);
+    auto* scrollBar = preparation->verticalScrollBar();
+    QTRY_VERIFY(scrollBar->maximum() > 0);
+    scrollBar->setValue(0);
+    QVERIFY(!rows->hasFocus());
+    QWheelEvent wheel(QPointF(5, 5), rows->mapToGlobal(QPointF(5, 5)), {}, QPoint(0, -120),
+        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(rows, &wheel);
+    QCOMPARE(rows->value(), 5);
+    QVERIFY(scrollBar->value() > 0);
+    scrollBar->setValue(scrollBar->maximum());
+    QCoreApplication::sendEvent(rows, &wheel);
+    QCOMPARE(rows->value(), 5);
+    widget.resize(540, 920);
+
+    tabs->setCurrentWidget(runup);
+    auto* solver = widget.findChild<QComboBox*>("domainSolver");
+    auto* timeStepping = widget.findChild<QComboBox*>("domainHierarchyTimeStepping");
+    auto* dryDepth = widget.findChild<QDoubleSpinBox*>("domainDgDryDepth");
+    auto* adaptation = widget.findChild<QCheckBox*>("domainDynamicAdaptation");
+    auto* interval = widget.findChild<QSpinBox*>("domainAdaptationInterval");
+    QVERIFY(solver && timeStepping && dryDepth && adaptation && interval);
+    QTRY_VERIFY(!timeStepping->isVisible() && !dryDepth->isVisible());
+    solver->setCurrentIndex(solver->findData("prepared-hierarchy-fv-cpu"));
+    QTRY_VERIFY(timeStepping->isVisible() && !dryDepth->isVisible());
+    solver->setCurrentIndex(solver->findData("prepared-adaptive-dg-cpu"));
+    QTRY_VERIFY(dryDepth->isVisible() && !timeStepping->isVisible());
+    QVERIFY(!interval->isEnabled());
+    adaptation->setChecked(true);
+    QVERIFY(interval->isEnabled());
+    QCOMPARE(widget.findChild<QSpinBox*>("domainAdaptationInterval"), interval);
+    if (!capturePath.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(widget.grab().save(QDir(capturePath).filePath("shot-runup.png")));
+        runup->scrollToBottom();
+        QCoreApplication::processEvents();
+        QVERIFY(widget.grab().save(QDir(capturePath).filePath("shot-runup-scenario.png")));
+    }
 }
 
 QTEST_MAIN(DomainBuilderTests)

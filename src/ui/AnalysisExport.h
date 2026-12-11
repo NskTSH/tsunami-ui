@@ -22,8 +22,8 @@ struct AnimationExportFrame {
 };
 
 // UI-thread exports. Graph SVG is XML vector geometry; map SVG uses QtSvg
-// QSvgGenerator and PDF uses QtGui QPdfWriter. Maps include the supplied legend
-// and provenance; scene SVG/PDF rendering preserves vector overlays. Every single
+// QSvgGenerator and PDF uses QtGui QPdfWriter. Maps include the view's visible
+// legends and provenance; scene SVG/PDF rendering preserves vector overlays. Every single
 // file is committed atomically. Error/cancellation keeps existing destinations.
 class AnalysisExport {
 public:
@@ -31,6 +31,7 @@ public:
     static bool validateDestination(const QString& path, QString* error = nullptr);
     static bool writeComparisonReport(const QString& path, const AnalysisContext& context, QString* error = nullptr);
 
+    // The image argument preserves compatibility with the active-result presenter.
     static bool writeMapPng(const QString& path, QGraphicsScene& scene,
                             const QRectF& source, const QSize& imageSize,
                             const QImage& legend, const AnalysisContext& context,

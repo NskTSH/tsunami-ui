@@ -4,11 +4,14 @@
 #include "model/LocalDomainPreparation.h"
 #include "model/ParameterSet.h"
 #include "model/Project.h"
+#include "model/QtThreadRetirementGroup.h"
 #include "model/RunCatalog.h"
 #include "model/RunSession.h"
 #include "model/RunnerProcessControl.h"
 #include "model/ScenarioDocument.h"
 #include "model/SolverRunStore.h"
+#include "ui/AnalysisPanel.h"
+#include "ui/BuildingEditor.h"
 #include "ui/DataSourceInspector.h"
 #include "ui/DomainBuilderWidget.h"
 #include "ui/MainWindow.h"
@@ -282,20 +285,27 @@ void UiProductionWorkflowTests::siblingFormChangeRejectsQueuedRepairPublication(
     first.loadBathymetry(replacement, false, fixture.import, true);
     auto* loader = first.gridLoader_.data(); QVERIFY(loader);
     QSignalSpy loaded(loader, &AsyncGridLoader::loadFinished);
-    QVERIFY(loader->wait(10000)); // Hold its real queued UI publication until after the competing edit.
+    // The Project I/O owner starts queued readers itself: issue the actual read
+    // now and hold its real queued UI publication until after the competing edit.
+    const auto io = fixture.project->ioRetirementGroup(); QVERIFY(io);
+    io->poll(); QVERIFY(io->hasStarted(loader));
+    QVERIFY(loader->wait(10000));
     QCOMPARE(loaded.count(), 0);
     QVERIFY(fixture.project->gridDataset()->sharedData() == originalRows);
     second.domainBuilder_->findChild<QLineEdit*>("domainHorizontalCrs")->setText("EPSG:32654");
-    QVERIFY(second.domainBuilder_->commitPendingDraft(&error));
-    QCOMPARE(loaded.count(), 0);
+    // A CRS change is a source interpretation change: it settles on the
+    // authoring worker under an owner event loop, where the older queued repair
+    // is delivered and must be refused instead of overtaking the newer edit.
+    QVERIFY2(second.domainBuilder_->commitPendingDraft(&error), qPrintable(error));
     QCOMPARE(fixture.project->modelDraft().domainPreparation.value("horizontal_crs").toString(), QStringLiteral("EPSG:32654"));
     const auto peerPublishedDomain = fixture.project->modelDraft().domainPreparation;
     QVERIFY(peerPublishedDomain.value("prepared_manifest_path").toString().isEmpty());
-    // Enter a real owner-thread event loop for the queued completion. Its
-    // expected warning opens a nested modal loop; manual sendPostedEvents at
-    // loop level zero can deleteLater the emitter before later observers run.
-    QVERIFY2(loaded.wait(10000), qPrintable(first.statusBar()->currentMessage()));
-    QCOMPARE(loaded.count(), 1); QVERIFY(!loaded.first().first().toBool());
+    // A real owner-thread event loop for anything still queued. The expected
+    // warning opens a nested modal loop; manual sendPostedEvents at loop level
+    // zero can deleteLater the emitter before later observers run.
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+    QVERIFY(!loaded.first().first().toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!first.gridLoader_, 10000);
     QVERIFY(!first.gridLoader_); QVERIFY(!replies.timedOut);
     QCOMPARE(fixture.project->bathymetryPath(), fixture.source);
     QCOMPARE(fixture.project->modelDraft().domainPreparation.value("source_path").toString(), fixture.source);
@@ -516,17 +526,21 @@ void UiProductionWorkflowTests::workflowNavigationFitsDesktopAndRendersReviewabl
     QVERIFY(toolbar); QCOMPARE(toolbar->actions().size(), 5);
     const auto reports = QDir(QCoreApplication::applicationDirPath()).filePath("test-reports/ui-production");
     QVERIFY(QDir().mkpath(reports));
-    const std::pair<const char*, QDockWidget*> steps[]{
-        {"workflowData", window.dataSourceDock_}, {"workflowBuild", window.domainDock_},
-        {"workflowEdit", window.buildingsDock_}, {"workflowRun", window.simulationDock_},
-        {"workflowAnalyze", window.analysisDock_}};
+    // Each step shows its object in the Properties panel or opens its tool at the bottom.
+    const std::pair<const char*, QWidget*> steps[]{
+        {"workflowData", window.dataSourceInspector_}, {"workflowBuild", window.domainBuilder_},
+        {"workflowEdit", window.buildingEditor_}, {"workflowRun", window.simRunner_},
+        {"workflowAnalyze", window.analysisPanel_}};
     QStringList layoutProblems;
-    for (const auto& [name, dock] : steps) {
+    for (const auto& [name, panel] : steps) {
         auto* action = window.findChild<QAction*>(QString::fromLatin1(name));
-        QVERIFY(action && dock);
-        dock->hide(); QVERIFY(!dock->isVisible());
+        QVERIFY(action && panel);
+        window.showProperties(MainWindow::PropertiesPage::Empty);
+        window.simulationDock_->hide();
+        window.analysisDock_->hide();
+        QTRY_VERIFY(!panel->isVisible());
         action->trigger();
-        QTRY_VERIFY(dock->isVisible() && dock->widget()->isVisible() && !dock->widget()->visibleRegion().isEmpty());
+        QTRY_VERIFY(panel->isVisible() && !panel->visibleRegion().isEmpty());
         window.resize(1400, 900);
         QCoreApplication::processEvents();
         const auto screenshot = window.grab();

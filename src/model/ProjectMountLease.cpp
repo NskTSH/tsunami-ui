@@ -185,7 +185,7 @@ bool WriteObject(const QString& path, const QJsonObject& object, bool newOnly, Q
     const QString state = objectState == QStringLiteral("pending") || objectState == QStringLiteral("verified") || objectState == QStringLiteral("trash")
         ? objectState : QStringLiteral("none");
     const auto reject = [&](const QString& reason, const QString& detail = {}) {
-        return Fail(error, QStringLiteral("Mount metadata admission failed [reason=%1; kind=%2; state=%3; new_only=%4; metadata_bytes=%5; metadata_limit_bytes=%6%7].")
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount metadata admission failed [reason=%1; kind=%2; state=%3; new_only=%4; metadata_bytes=%5; metadata_limit_bytes=%6%7].")
             .arg(reason, kind, state).arg(newOnly ? 1 : 0).arg(bytes.size()).arg(MetadataLimit)
             .arg(detail.isEmpty() ? QString() : QStringLiteral("; ") + detail));
     };
@@ -199,7 +199,7 @@ bool WriteObject(const QString& path, const QJsonObject& object, bool newOnly, Q
         return reject(QStringLiteral("storage_reserve"), spaceDiagnostic);
     QSaveFile file(path); file.setDirectWriteFallback(false);
     return (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit()) ||
-        Fail(error, QStringLiteral("Cannot atomically write mount metadata: %1").arg(file.errorString()));
+        Fail(error, QCoreApplication::translate("ProjectMountStore", "Cannot atomically write mount metadata: %1").arg(file.errorString()));
 }
 
 // Ownership is registered outside all decoded payloads. An archive can contain
@@ -270,17 +270,17 @@ bool Register(const QString& store, const QString& identity, QString* error, con
 {
     const QString directory = RegistryDirectory();
     if (directory.isEmpty() || !SafePath(directory, true) || !QDir().mkpath(directory))
-        return Fail(error, QStringLiteral("Trusted mount-store registry is unavailable."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount-store registry is unavailable."));
     const QString lockPath = File(directory, QStringLiteral("registry.lock"));
-    if (!SafePath(lockPath, true)) return Fail(error, QStringLiteral("Trusted mount registry lock is unsafe."));
+    if (!SafePath(lockPath, true)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry lock is unsafe."));
     QLockFile lock(NativeFilePath(lockPath)); lock.setStaleLockTime(0); QElapsedTimer timer; timer.start();
     while (!lock.tryLock(0)) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount registration cancelled."));
-        if (timer.elapsed() >= 5000) return Fail(error, QStringLiteral("Trusted mount registry is busy."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registration cancelled."));
+        if (timer.elapsed() >= 5000) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry is busy."));
         QThread::msleep(5);
     }
     QJsonArray stores;
-    if (!ReadRegistry(stores)) return Fail(error, QStringLiteral("Trusted mount registry is invalid; unknown stores were preserved."));
+    if (!ReadRegistry(stores)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry is invalid; unknown stores were preserved."));
     QJsonArray updated;
     const QString storeKey = Key(store);
     for (const auto& value : stores) {
@@ -288,24 +288,24 @@ bool Register(const QString& store, const QString& identity, QString* error, con
         const QString root = entry.value(QStringLiteral("root")).toString(), rootKey = Key(root);
         if (rootKey == storeKey) {
             if (entry.value(QStringLiteral("store_id")).toString() != identity)
-                return Fail(error, QStringLiteral("Private mount store identity changed on disk."));
+                return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount store identity changed on disk."));
             return true;
         }
         if (storeKey.startsWith(rootKey + QLatin1Char('/')) || rootKey.startsWith(storeKey + QLatin1Char('/')))
-            return Fail(error, QStringLiteral("A private mount store cannot overlap another registered store."));
+            return Fail(error, QCoreApplication::translate("ProjectMountStore", "A private mount store cannot overlap another registered store."));
         if (!DefinitelyMissing(root)) updated.append(entry);
     }
     updated.append(QJsonObject{{QStringLiteral("root"), Absolute(store)}, {QStringLiteral("store_id"), identity}});
-    if (updated.size() > MaximumWorkspaces) return Fail(error, QStringLiteral("Trusted mount registry exceeds its store limit."));
+    if (updated.size() > MaximumWorkspaces) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry exceeds its store limit."));
     const auto bytes = Encode({{QStringLiteral("format"), QStringLiteral("nsktsh-private-mount-registry")},
         {QStringLiteral("version"), 1}, {QStringLiteral("stores"), updated}});
     const QString target = File(directory, QStringLiteral("stores.json"));
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount registration cancelled."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registration cancelled."));
     if (bytes.size() > RegistryLimit || !SafePath(target, true) || !Space(target, static_cast<quint64>(bytes.size())))
-        return Fail(error, QStringLiteral("Trusted mount registry exceeds its byte or disk reserve limit."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry exceeds its byte or disk reserve limit."));
     QSaveFile output(target); output.setDirectWriteFallback(false);
     return (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit()) ||
-        Fail(error, QStringLiteral("Cannot publish the trusted mount registry."));
+        Fail(error, QCoreApplication::translate("ProjectMountStore", "Cannot publish the trusted mount registry."));
 }
 
 struct Owner { quint64 pid = 0, token = 0; };
@@ -398,42 +398,42 @@ QJsonObject ConfigurationJson(const Configuration& config)
 }
 bool Lock(QLockFile& lock, const QString& store, QString* error, const LoadControl& control)
 {
-    if (!SafePath(File(store, QStringLiteral("registry.lock")), true)) return Fail(error, QStringLiteral("Mount registry lock path is unsafe."));
+    if (!SafePath(File(store, QStringLiteral("registry.lock")), true)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry lock path is unsafe."));
     lock.setStaleLockTime(0);
     QElapsedTimer timer; timer.start();
     while (!control.isCancelled()) {
         if (lock.tryLock(0)) return true;
-        if (timer.elapsed() >= 5000) return Fail(error, QStringLiteral("Mount registry is busy; retry after the other operation finishes."));
+        if (timer.elapsed() >= 5000) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry is busy; retry after the other operation finishes."));
         QThread::msleep(5);
     }
-    return Fail(error, QStringLiteral("Mount operation cancelled."));
+    return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
 }
 bool Initialize(const QString& cacheBase, QString& store, QString* error, const LoadControl& control)
 {
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
-    if (!SafePath(cacheBase, true) || !QDir().mkpath(cacheBase)) return Fail(error, QStringLiteral("Mount cache base is unsafe or unavailable."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
+    if (!SafePath(cacheBase, true) || !QDir().mkpath(cacheBase)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount cache base is unsafe or unavailable."));
     store = File(Absolute(cacheBase), QLatin1String(StoreName));
-    if (!SafePath(store, true) || !QDir().mkpath(store)) return Fail(error, QStringLiteral("Private mount store is unavailable."));
+    if (!SafePath(store, true) || !QDir().mkpath(store)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount store is unavailable."));
     QLockFile lock(NativeFilePath(File(store, QStringLiteral("registry.lock"))));
     if (!Lock(lock, store, error, control)) return false;
     Configuration config;
     QString registeredId;
     const Registration registration = Registered(store, registeredId);
     if (registration == Registration::Invalid)
-        return Fail(error, QStringLiteral("Trusted mount registry is invalid; existing data was preserved."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry is invalid; existing data was preserved."));
     const QString marker = File(store, QLatin1String(StoreMarker));
     if (DefinitelyMissing(marker)) {
         for (const auto& entry : QDirListing(store, QDirListing::IteratorFlag::IncludeHidden))
-            if (entry.fileName() != QStringLiteral("registry.lock")) return Fail(error, QStringLiteral("Unmarked mount store is preserved; choose another cache base."));
+            if (entry.fileName() != QStringLiteral("registry.lock")) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Unmarked mount store is preserved; choose another cache base."));
         config.id = registration == Registration::Registered ? registeredId : Uuid();
         if (registration == Registration::Unregistered && !Register(store, config.id, error, control)) return false;
         if (!WriteObject(marker, ConfigurationJson(config), true, error)) return false;
     } else if (registration == Registration::Unregistered || !ReadConfiguration(store, config, registeredId)) {
-        return Fail(error, QStringLiteral("Mount store marker is unregistered or invalid; existing data was preserved."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount store marker is unregistered or invalid; existing data was preserved."));
     }
     for (const auto* name : {"workspaces", "trash"}) {
         const QString path = File(store, QLatin1String(name));
-        if (!SafePath(path, true) || !QDir().mkpath(path)) return Fail(error, QStringLiteral("Mount store subdirectory is unsafe or unavailable."));
+        if (!SafePath(path, true) || !QDir().mkpath(path)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount store subdirectory is unsafe or unavailable."));
     }
     return true;
 }
@@ -476,7 +476,7 @@ bool ReadLease(const QString& path, const Configuration& config, const QString& 
 bool NewLease(const QString& wrapper, const Configuration& config, const QString& id, QString& name, QString* error)
 {
     const auto owner = CurrentOwner();
-    if (!owner) return Fail(error, QStringLiteral("The operating system cannot establish this process creation identity."));
+    if (!owner) return Fail(error, QCoreApplication::translate("ProjectMountStore", "The operating system cannot establish this process creation identity."));
     const QString leaseId = Uuid(); name = leaseId + QStringLiteral(".json");
     const QJsonObject object{{QStringLiteral("format"), QStringLiteral("nsktsh-private-mount-lease")}, {QStringLiteral("version"), 1},
         {QStringLiteral("store_id"), config.id}, {QStringLiteral("workspace_id"), id}, {QStringLiteral("lease_id"), leaseId}, {QStringLiteral("owner"), OwnerJson(*owner)}};
@@ -592,25 +592,25 @@ void CleanupFailure(const QString& code) { if (cleanupWorker) Queue().failure(co
 bool Tree(const QString& root, QStringList* files, QStringList* directories, quint64& bytes,
           QString* error, const LoadControl& control, quint64 maximumBytes = ProjectMountStore::MaximumPayloadBytes)
 {
-    if (!SafePath(root, true) || !QFileInfo(root).isDir()) return Fail(error, QStringLiteral("Managed payload directory is unsafe or unavailable."));
+    if (!SafePath(root, true) || !QFileInfo(root).isDir()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed payload directory is unsafe or unavailable."));
     qsizetype count = 0; quint64 pathBytes = 0; bytes = 0;
     const auto flags = QDirListing::IteratorFlag::Recursive | QDirListing::IteratorFlag::IncludeHidden | QDirListing::IteratorFlag::IncludeBrokenSymlinks;
     for (const auto& entry : QDirListing(root, flags)) {
         CleanupStage(QStringLiteral("trash_preflight_entry"));
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
         const auto info = entry.fileInfo();
         if (++count > MaximumTreeEntries || !SafePath(info.absoluteFilePath(), true) || info.isSymLink() || info.isJunction() || (!info.isFile() && !info.isDir()))
-            return Fail(error, QStringLiteral("Managed workspace contains unsafe entries or exceeds its traversal limit."));
+            return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace contains unsafe entries or exceeds its traversal limit."));
         if (files || directories) {
             const quint64 amount = static_cast<quint64>(info.absoluteFilePath().size()) * sizeof(QChar);
             if (amount > MaximumDeletionPathBytes - pathBytes)
-                return Fail(error, QStringLiteral("Managed workspace cleanup exceeds its path-memory limit."));
+                return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace cleanup exceeds its path-memory limit."));
             pathBytes += amount;
         }
         if (info.isDir()) { if (directories) directories->append(info.absoluteFilePath()); }
         else {
             if (info.size() < 0 || static_cast<quint64>(info.size()) > maximumBytes - std::min(bytes, maximumBytes))
-                return Fail(error, QStringLiteral("Managed workspace exceeds its payload byte limit."));
+                return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace exceeds its payload byte limit."));
             bytes += static_cast<quint64>(info.size()); if (files) files->append(info.absoluteFilePath());
         }
     }
@@ -666,13 +666,13 @@ bool Retire(const QString& store, const QString& wrapper, Record record, QString
 {
     CleanupStage(QStringLiteral("retire_validate"));
     if (!SafePath(wrapper, true) || Key(QFileInfo(wrapper).absolutePath()) != Key(File(store, QStringLiteral("workspaces"))) ||
-        QFileInfo(wrapper).fileName() != record.id) { CleanupFailure(QStringLiteral("retire_validation_failed")); return Fail(error, QStringLiteral("Refusing to retire an unconfined workspace.")); }
+        QFileInfo(wrapper).fileName() != record.id) { CleanupFailure(QStringLiteral("retire_validation_failed")); return Fail(error, QCoreApplication::translate("ProjectMountStore", "Refusing to retire an unconfined workspace.")); }
     // The atomic move is the retirement marker. No new metadata allocation is
     // needed here: reclamation must still work below the disk reserve.
     const QString trash = File(File(store, QStringLiteral("trash")), record.id + QLatin1Char('-') + Uuid());
     CleanupStage(QStringLiteral("retire_rename"));
     if (!SafePath(trash, true) || QFileInfo::exists(trash) || !QDir().rename(wrapper, trash))
-        { CleanupFailure(QStringLiteral("retire_rename_failed")); return Fail(error, QStringLiteral("Cannot atomically retire an unused mount workspace.")); }
+        { CleanupFailure(QStringLiteral("retire_rename_failed")); return Fail(error, QCoreApplication::translate("ProjectMountStore", "Cannot atomically retire an unused mount workspace.")); }
     CleanupStage(QStringLiteral("retire_schedule_trash"));
     ScheduleTrash(store, trash); return true;
 }
@@ -692,8 +692,8 @@ bool Holders(const QString& wrapper, const Configuration& config, const Record& 
     std::filesystem::directory_iterator entry(NativePath(directory), iteratorError), end;
     qsizetype count = 0;
     for (; !iteratorError && entry != end; entry.increment(iteratorError)) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
-        if (++count > MaximumLeases) return Fail(error, QStringLiteral("Mount lease count exceeds its bounded registry limit."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
+        if (++count > MaximumLeases) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount lease count exceeds its bounded registry limit."));
         const QString path = File(directory, QFileInfo(entry->path().filename()).fileName());
         Owner owner;
         if (!ReadLease(path, config, record.id, owner) || Inspect(owner) != Liveness::Dead) { retained = true; continue; }
@@ -707,8 +707,8 @@ bool ReclaimLocked(const QString& store, const Configuration& config, QString* e
     qsizetype count = 0;
     const auto flags = QDirListing::IteratorFlag::IncludeHidden | QDirListing::IteratorFlag::IncludeBrokenSymlinks;
     for (const auto& entry : QDirListing(File(store, QStringLiteral("workspaces")), flags)) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
-        if (++count > MaximumWorkspaces) return Fail(error, QStringLiteral("Mount workspace registry exceeds its bounded limit."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
+        if (++count > MaximumWorkspaces) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount workspace registry exceeds its bounded limit."));
         Record record;
         if (!IsWorkspace(entry.fileName()) || !ReadRecord(entry.absoluteFilePath(), config, record) || record.id != entry.fileName()) continue;
         bool retained = true;
@@ -717,8 +717,8 @@ bool ReclaimLocked(const QString& store, const Configuration& config, QString* e
     }
     count = 0;
     for (const auto& entry : QDirListing(File(store, QStringLiteral("trash")), flags)) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
-        if (++count > MaximumWorkspaces) return Fail(error, QStringLiteral("Mount trash registry exceeds its bounded limit."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
+        if (++count > MaximumWorkspaces) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount trash registry exceeds its bounded limit."));
         Record record;
         if (ReadRecord(entry.absoluteFilePath(), config, record) && TrashName(entry.fileName(), record.id))
             ScheduleTrash(store, entry.absoluteFilePath());
@@ -755,7 +755,7 @@ void Release(const QString& store, const QString& id, const QString& leaseName, 
 }
 bool LocateLexical(const QString& absolute, QString& store, QString& id, QString& root, QString* error)
 {
-    if (SecretPath(absolute)) return Fail(error, QStringLiteral("Mount path is not a permitted input."));
+    if (SecretPath(absolute)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount path is not a permitted input."));
     QJsonArray registrations;
     bool registryRead = false, registryMissing = false, hasUnregisteredMarker = false, reachedRoot = false;
     QString registeredAncestor;
@@ -766,7 +766,7 @@ bool LocateLexical(const QString& absolute, QString& store, QString& id, QString
         if (SameComponent(info.fileName(), QLatin1String(StoreName))) {
             if (!registryRead) {
                 if (!ReadRegistry(registrations, &registryMissing))
-                    return Fail(error, QStringLiteral("Trusted mount registry is unreadable or invalid."));
+                    return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry is unreadable or invalid."));
                 registryRead = true;
             }
             const auto entry = RegistrationEntry(registrations, current);
@@ -781,9 +781,9 @@ bool LocateLexical(const QString& absolute, QString& store, QString& id, QString
         if (Key(parent) == Key(current)) { reachedRoot = true; break; }
         current = parent;
     }
-    if (!reachedRoot) return Fail(error, QStringLiteral("Mount path exceeds its ancestor limit."));
+    if (!reachedRoot) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount path exceeds its ancestor limit."));
     if (hasUnregisteredMarker)
-        return Fail(error, QStringLiteral("Trusted mount registry is missing for a marked store."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Trusted mount registry is missing for a marked store."));
     if (registeredAncestor.isEmpty()) { root.clear(); return true; }
 
     // Classify from the outer registered store. A nested marker or registry
@@ -791,12 +791,12 @@ bool LocateLexical(const QString& absolute, QString& store, QString& id, QString
     const auto relative = absolute.mid(registeredAncestor.size() + 1).split(QLatin1Char('/'));
     if (relative.size() < 3 || !SameComponent(relative[0], QLatin1String("workspaces")) ||
         !SameComponent(relative[2], QLatin1String("payload")))
-        return Fail(error, QStringLiteral("Mount administration paths are not payload inputs."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount administration paths are not payload inputs."));
     id = relative[1];
 #ifdef Q_OS_WIN
     id = id.toLower();
 #endif
-    if (!IsWorkspace(id)) return Fail(error, QStringLiteral("Managed workspace has an invalid identifier."));
+    if (!IsWorkspace(id)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace has an invalid identifier."));
     store = registration.value(QStringLiteral("root")).toString();
     root = Payload(store, id);
     Configuration config;
@@ -804,7 +804,7 @@ bool LocateLexical(const QString& absolute, QString& store, QString& id, QString
     if (!SafePath(absolute) || !ReadConfiguration(store, config, registration.value(QStringLiteral("store_id")).toString()) ||
         !ReadRecord(Wrapper(store, id), config, record) || record.id != id || record.state != QStringLiteral("verified") ||
         !SafePath(root) || !QFileInfo(root).isDir())
-        return Fail(error, QStringLiteral("Managed workspace is unsafe, expired, pending or has an invalid marker."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace is unsafe, expired, pending or has an invalid marker."));
     return true;
 }
 bool Locate(const QString& path, QString& store, QString& id, QString& root, QString* error)
@@ -830,26 +830,26 @@ bool Locate(const QString& path, QString& store, QString& id, QString& root, QSt
             if (Key(target) == Key(absolute)) return true;
             QString targetStore, targetId, targetRoot;
             if (!LocateLexical(target, targetStore, targetId, targetRoot, error)) return false;
-            return targetRoot.isEmpty() || Fail(error, QStringLiteral("An alias into a managed workspace is not a permitted path."));
+            return targetRoot.isEmpty() || Fail(error, QCoreApplication::translate("ProjectMountStore", "An alias into a managed workspace is not a permitted path."));
         }
         const QString parent = info.absolutePath();
         if (Key(parent) == Key(ancestor)) return true;
         ancestor = parent;
     }
-    return Fail(error, QStringLiteral("Mount path exceeds its ancestor limit."));
+    return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount path exceeds its ancestor limit."));
 }
 bool Usage(const QString& store, const Configuration& config, quint64& bytes, QString* error, const LoadControl& control)
 {
     bytes = 0; qsizetype count = 0;
     for (const auto& entry : QDirListing(File(store, QStringLiteral("workspaces")), QDirListing::IteratorFlag::IncludeHidden)) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
-        if (++count > MaximumWorkspaces) return Fail(error, QStringLiteral("Mount registry exceeds its workspace limit."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
+        if (++count > MaximumWorkspaces) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry exceeds its workspace limit."));
         Record record;
         if (!ReadRecord(entry.absoluteFilePath(), config, record) || record.id != entry.fileName()) continue;
         quint64 actual = 0;
         if (!Tree(File(entry.absoluteFilePath(), QStringLiteral("payload")), nullptr, nullptr, actual, error, control)) return false;
         const quint64 charged = std::max(actual, record.payloadBytes) + ProjectMountStore::WorkspaceOverheadBytes;
-        if (charged > std::numeric_limits<quint64>::max() - bytes) return Fail(error, QStringLiteral("Mount quota accounting overflows."));
+        if (charged > std::numeric_limits<quint64>::max() - bytes) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount quota accounting overflows."));
         bytes += charged;
     }
     return true;
@@ -874,23 +874,23 @@ try {
     if (error) error->clear();
     if (!Digest(sourceSha256) || sourceSize <= 0 || payloadBytes > MaximumPayloadBytes ||
         !QRegularExpression(QStringLiteral("^[a-z][a-z0-9._-]{0,31}$")).match(codec).hasMatch())
-        return Fail(error, QStringLiteral("Private mount source identity, codec or payload limit is invalid."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount source identity, codec or payload limit is invalid."));
     if (!control.isCancelled()) (void)Queue();
     QString store;
     if (!Initialize(cacheBase, store, error, control)) return false;
     QLockFile lock(NativeFilePath(File(store, QStringLiteral("registry.lock"))));
     Configuration config;
-    if (!Lock(lock, store, error, control) || !ReadConfiguration(store, config)) return Fail(error, control.isCancelled() ? QStringLiteral("Mount operation cancelled.") : QStringLiteral("Mount registry is unavailable."));
+    if (!Lock(lock, store, error, control) || !ReadConfiguration(store, config)) return Fail(error, control.isCancelled() ? QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled.") : QCoreApplication::translate("ProjectMountStore", "Mount registry is unavailable."));
     if (!ReclaimLocked(store, config, error, control)) return false;
     quint64 used = 0;
     const quint64 charged = payloadBytes + WorkspaceOverheadBytes;
     if (!Usage(store, config, used, error, control)) return false;
-    if (used > config.quota || charged > config.quota - used) return Fail(error, QStringLiteral("Private mount cache quota is exhausted; close unused projects or increase its budget."));
-    if (!Space(File(store, QStringLiteral("reservation")), charged)) return Fail(error, QStringLiteral("Private mount requires payload space and a 64 MiB disk reserve."));
+    if (used > config.quota || charged > config.quota - used) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount cache quota is exhausted; close unused projects or increase its budget."));
+    if (!Space(File(store, QStringLiteral("reservation")), charged)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount requires payload space and a 64 MiB disk reserve."));
     const auto owner = CurrentOwner();
-    if (!owner) return Fail(error, QStringLiteral("Cannot establish a safe process creation identity for this mount."));
+    if (!owner) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Cannot establish a safe process creation identity for this mount."));
     const QString id = QStringLiteral("ws-") + Uuid(); const QString wrapper = Wrapper(store, id);
-    if (!SafePath(wrapper, true) || !QDir().mkdir(wrapper)) return Fail(error, QStringLiteral("Cannot create an independent private mount directory."));
+    if (!SafePath(wrapper, true) || !QDir().mkdir(wrapper)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Cannot create an independent private mount directory."));
     QString leaseName;
     bool handedOff = false;
     const auto rollback = qScopeGuard([&] {
@@ -914,100 +914,100 @@ try {
         {QStringLiteral("creator"), OwnerJson(*owner)}, {QStringLiteral("had_lease"), false}};
     if (!WriteObject(File(wrapper, QLatin1String(MarkerName)), record, true, error)) return false;
     if (!QDir().mkdir(File(wrapper, QStringLiteral("payload"))) || !QDir().mkdir(File(wrapper, QStringLiteral("leases"))))
-        return Fail(error, QStringLiteral("Cannot create the private payload and lease directories."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Cannot create the private payload and lease directories."));
     if (!NewLease(wrapper, config, id, leaseName, error)) return false;
     record.insert(QStringLiteral("had_lease"), true);
     if (!WriteObject(File(wrapper, QLatin1String(MarkerName)), record, false, error)) return false;
     auto candidate = ProjectMountLease(new ProjectMountHandle(store, id, leaseName));
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount operation cancelled."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount operation cancelled."));
     outLease = std::move(candidate); handedOff = true; return true;
-} catch (...) { return Fail(error, QStringLiteral("Private mount creation failed; existing workspaces were preserved.")); }
+} catch (...) { return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount creation failed; existing workspaces were preserved.")); }
 
 bool ProjectMountStore::publishVerified(const ProjectMountLease& lease, QString* error, const LoadControl& control)
 try {
     if (error) error->clear();
-    if (!lease || control.isCancelled()) return Fail(error, QStringLiteral("Mount publication cancelled or has no lease."));
+    if (!lease || control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount publication cancelled or has no lease."));
     const QString store = lease->storeDirectory_; Configuration config;
     QLockFile lock(NativeFilePath(File(store, QStringLiteral("registry.lock"))));
     if (!Lock(lock, store, error, control)) return false;
-    if (!ReadConfiguration(store, config)) return Fail(error, QStringLiteral("Mount registry marker changed or is invalid."));
+    if (!ReadConfiguration(store, config)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry marker changed or is invalid."));
     const QString wrapper = Wrapper(store, lease->workspaceId_); Record record; Owner owner;
     const auto current = CurrentOwner();
     if (!current || !ReadRecord(wrapper, config, record) || record.id != lease->workspaceId_ ||
         !ReadLease(LeasePath(wrapper, lease->leaseName_), config, record.id, owner) || owner.pid != current->pid || owner.token != current->token ||
         (record.state != QStringLiteral("pending") && record.state != QStringLiteral("verified")))
-        return Fail(error, QStringLiteral("Private mount publication has an invalid owner or marker."));
+        return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount publication has an invalid owner or marker."));
     quint64 actual = 0;
     if (!Tree(lease->rootDirectory(), nullptr, nullptr, actual, error, control)) return false;
-    if (actual > record.payloadBytes) return Fail(error, QStringLiteral("Private mount payload exceeded its reserved byte count."));
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount publication cancelled."));
+    if (actual > record.payloadBytes) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount payload exceeded its reserved byte count."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount publication cancelled."));
     record.object.insert(QStringLiteral("state"), QStringLiteral("verified"));
     return WriteObject(File(wrapper, QLatin1String(MarkerName)), record.object, false, error);
-} catch (...) { return Fail(error, QStringLiteral("Private mount publication failed.")); }
+} catch (...) { return Fail(error, QCoreApplication::translate("ProjectMountStore", "Private mount publication failed.")); }
 
 bool ProjectMountStore::managedRoot(const QString& path, QString& outRoot, QString* error)
 try {
     if (error) error->clear(); QString store, id, root;
     if (!Locate(path, store, id, root, error)) return false;
     outRoot = root; return true;
-} catch (...) { return Fail(error, QStringLiteral("Managed path classification failed.")); }
+} catch (...) { return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed path classification failed.")); }
 
 bool ProjectMountStore::retainPaths(const QStringList& paths, ProjectMountLeaseSet& outSet,
     QString* error, const LoadControl& control)
 try {
     if (error) error->clear(); ProjectMountLeaseSet candidate; QSet<QString> roots;
     for (const auto& path : paths) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Mount retain operation cancelled."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount retain operation cancelled."));
         QString store, id, root;
         if (!Locate(path, store, id, root, error)) return false;
         if (root.isEmpty() || roots.contains(Key(root))) continue;
-        if (!SafePath(store, true)) return Fail(error, QStringLiteral("Managed mount lease storage is read-only or unsafe."));
+        if (!SafePath(store, true)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed mount lease storage is read-only or unsafe."));
         QLockFile lock(NativeFilePath(File(store, QStringLiteral("registry.lock")))); Configuration config;
         if (!Lock(lock, store, error, control)) return false;
-        if (!ReadConfiguration(store, config)) return Fail(error, QStringLiteral("Mount registry marker changed or is invalid."));
+        if (!ReadConfiguration(store, config)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry marker changed or is invalid."));
         Record record; const QString wrapper = Wrapper(store, id);
         if (!ReadRecord(wrapper, config, record) || record.id != id || record.state != QStringLiteral("verified") || !SafePath(root, true) || !QFileInfo(root).isDir())
-            return Fail(error, QStringLiteral("Managed workspace expired before its lease could be retained."));
+            return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace expired before its lease could be retained."));
         qsizetype count = 0;
         for (const auto& entry : QDirListing(File(wrapper, QStringLiteral("leases")), QDirListing::IteratorFlag::IncludeHidden)) {
             (void)entry;
-            if (++count >= MaximumLeases) return Fail(error, QStringLiteral("Managed workspace has too many lease records."));
+            if (++count >= MaximumLeases) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace has too many lease records."));
         }
         QString name; if (!NewLease(wrapper, config, id, name, error)) return false;
         candidate.push_back(ProjectMountLease(new ProjectMountHandle(store, id, name))); roots.insert(Key(root));
     }
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount retain operation cancelled."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount retain operation cancelled."));
     outSet = std::move(candidate); return true;
-} catch (...) { return Fail(error, QStringLiteral("Managed workspace retain failed.")); }
+} catch (...) { return Fail(error, QCoreApplication::translate("ProjectMountStore", "Managed workspace retain failed.")); }
 
 bool ProjectMountStore::reclaim(const QString& cacheBase, QString* error, const LoadControl& control)
 try {
     if (error) error->clear();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount cleanup cancelled."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount cleanup cancelled."));
     const QString store = File(Absolute(cacheBase), QLatin1String(StoreName));
-    if (!SafePath(cacheBase, true) || !SafePath(store, true)) return Fail(error, QStringLiteral("Mount cleanup base is unsafe."));
+    if (!SafePath(cacheBase, true) || !SafePath(store, true)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount cleanup base is unsafe."));
     if (!QFileInfo::exists(store)) return true;
     Configuration config;
-    if (!ReadConfiguration(store, config)) return Fail(error, QStringLiteral("Unmarked or invalid mount store was preserved."));
+    if (!ReadConfiguration(store, config)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Unmarked or invalid mount store was preserved."));
     (void)Queue();
     QLockFile lock(NativeFilePath(File(store, QStringLiteral("registry.lock"))));
     if (!Lock(lock, store, error, control)) return false;
-    if (!ReadConfiguration(store, config)) return Fail(error, QStringLiteral("Mount registry marker changed or is invalid."));
+    if (!ReadConfiguration(store, config)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry marker changed or is invalid."));
     return ReclaimLocked(store, config, error, control);
-} catch (...) { return Fail(error, QStringLiteral("Mount cleanup failed; unverified data was preserved.")); }
+} catch (...) { return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount cleanup failed; unverified data was preserved.")); }
 
 bool ProjectMountStore::setQuotaBytes(const QString& cacheBase, quint64 quotaBytes, QString* error, const LoadControl& control)
 try {
     if (error) error->clear();
-    if (quotaBytes < WorkspaceOverheadBytes) return Fail(error, QStringLiteral("Mount quota is smaller than one workspace's metadata reserve."));
+    if (quotaBytes < WorkspaceOverheadBytes) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount quota is smaller than one workspace's metadata reserve."));
     QString store; if (!Initialize(cacheBase, store, error, control)) return false;
     QLockFile lock(NativeFilePath(File(store, QStringLiteral("registry.lock")))); Configuration config;
     if (!Lock(lock, store, error, control)) return false;
-    if (!ReadConfiguration(store, config)) return Fail(error, QStringLiteral("Mount registry marker changed or is invalid."));
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Mount quota change cancelled."));
+    if (!ReadConfiguration(store, config)) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount registry marker changed or is invalid."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount quota change cancelled."));
     config.quota = quotaBytes;
     return WriteObject(File(store, QLatin1String(StoreMarker)), ConfigurationJson(config), false, error);
-} catch (...) { return Fail(error, QStringLiteral("Mount quota update failed.")); }
+} catch (...) { return Fail(error, QCoreApplication::translate("ProjectMountStore", "Mount quota update failed.")); }
 
 bool ProjectMountStore::waitForCleanup(int timeoutMs) { return Queue().wait(timeoutMs); }
 QJsonObject ProjectMountStore::cleanupDiagnostics() { return Queue().diagnostics(); }

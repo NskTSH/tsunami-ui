@@ -1,18 +1,23 @@
 #pragma once
 
+#include <QHash>
 #include <QMainWindow>
+#include <QSet>
+#include <memory>
 #include <QSharedPointer>
 #include <QPointer>
 #include <QString>
 #include <QJsonObject>
 #include "model/ProjectMountLease.h"
 #include "model/RunProfile.h"
+#include "model/GaugeDefinition.h"
 #include "model/RasterSource.h"
 #include "model/ApplicationRetirementCoordinator.h"
 #include "model/ProjectScenarioAdmission.h"
 #include <functional>
 #include <optional>
 
+class WorkspaceAssistantHost;
 class QDockWidget;
 class QMenu;
 class QAction;
@@ -32,8 +37,15 @@ class BuildingEditor;
 class BuildingMapController;
 class DataSourceInspector;
 class DomainMapController;
+class LayerListWidget;
+class ObjectTreeWidget;
 class Project;
+class QMdiArea;
+class QMdiSubWindow;
+class QStackedWidget;
 class TileProvider;
+class ResultDataset;
+struct FrameData;
 
 class MainWindow : public QMainWindow
 {
@@ -57,6 +69,7 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     friend class GridPublicationTests;
@@ -69,9 +82,11 @@ private:
     friend class SolverV2WorkflowTests;
     friend class ModelDraftProjectWorkflowTests;
     friend class RasterPipelineWorkflowTests;
+    friend class RealDataViewTests;
     friend class BuildingMapWorkflowTests;
     friend class UiProductionWorkflowTests;
     friend class DomainMapWorkflowTests;
+    friend class MapWindowsWorkflowTests;
     void setupMenuBar();
     void setupDocks();
     void setupViewMenu();
@@ -95,15 +110,78 @@ private:
     void capturePlaybackSettings();
     void restorePlaybackSettings();
     void applyLayerPresentation();
+    // Draws one view in one map window; the active one also feeds the analysis tools.
+    bool presentView(GridViewerWidget* viewer, const QString& viewId, QByteArray& key, bool primary);
+    // What each map window shows, for the comparison panel and the gauge series.
+    struct AnalysisFeed
+    {
+        ResultDataset* dataset = nullptr;
+        QString datasetId;
+        std::shared_ptr<FrameData> frame;
+        QPointer<GridViewerWidget> viewer;
+    };
+    QHash<QString, AnalysisFeed> analysisFeeds_;
+    void bindAnalysisTo(const QString& viewId);
+    void feedAnalysis(const QString& viewId);
+    void feedGauges(const QString& viewId);
+
+    // Map windows: the main one (its view = viewId_) and others, each a view of
+    // the project with its own layers, colours and camera. The object tree, the
+    // layer list and the layer properties follow the active one.
+    struct MapWindow
+    {
+        QString viewId;
+        QPointer<GridViewerWidget> viewer;
+        QPointer<QMdiSubWindow> window;
+        QByteArray presentationKey;
+    };
+    QMdiArea* mapArea_ = nullptr;
+    QPointer<QMdiSubWindow> mainMapWindow_;
+    QList<MapWindow> extraMaps_;
+    QString activeViewId_;
+    bool syncingMapWindows_ = false;
+    bool mapWindowSyncQueued_ = false;
+    QSet<QString> mapViewsOfThisWindow_;   // extra maps ever opened here
+    QMenu* windowMenu_ = nullptr;
+    void setupWindowMenu();
+    void refreshWindowMenu();
+    QMdiSubWindow* addMapSubWindow(GridViewerWidget* viewer, const QString& viewId);
+    // Shows a view of the project as a map window (creates it the first time).
+    void openMapWindow(const QString& viewId);
+    void newMapWindow();
+    void deleteMapWindow(const QString& viewId);
+    // Closes the windows of views the project no longer has and opens windows
+    // for views that have none (after undo/redo of adding or deleting a map).
+    void syncMapWindowsWithViews();
+    void activateMap(QMdiSubWindow* window);
+    // Objects dragged from the object tree: onto a map window (or its tab) they
+    // are shown there; onto the empty map area they open in a new map window.
+    void installMapDropTargets();
+    void connectCoastAnalysis(GridViewerWidget* viewer);
+    bool dropObjectsOnMap(const QString& viewId, const QStringList& ids);
+    bool dropObjectsOnNewMap(const QStringList& ids);
+    QMdiSubWindow* mapTabAt(const QPoint& tabBarPosition) const;
+    GridViewerWidget* activeViewer() const;
+    QString activeViewId() const { return activeViewId_.isEmpty() ? viewId_ : activeViewId_; }
     bool saveCurrentProject(bool saveAs);
     bool prepareCanonicalLaunch(ProjectMountLeaseSet& sourceLifetime);
+    // Default shared-scenario launch: an immutable RunConfig snapshot for the runner.
+    bool stageScenarioSnapshot(const std::shared_ptr<const ProjectAuthoringCapture>& capture,
+                               ProjectMountLeaseSet& sourceLifetime, QString* error);
     bool openProjectPath(const QString& path);
     void showProjectWindow(const QSharedPointer<Project>& project,
                            const QString& viewId, const QString& repeatedFrom = {});
     void repairProjectInputs();
     void updateProjectInputState();
+    // Shown in targetViewId (the active map window when empty).
     void openResultPackage(const QString& path, const QString& runId = {},
-                           const QString& expectedManifestSha256 = {});
+                           const QString& expectedManifestSha256 = {}, const QString& targetViewId = {});
+    // Repeat with changes of a run with a parameter file: its inputs first;
+    // its profile and gauges only when they loaded (finishRunRestore).
+    void restoreRunInputs(const QString& par, const QString& bath);
+    void finishRunRestore(bool applied);
+    std::optional<RunProfile> pendingRunProfile_;
+    std::optional<QList<GaugeDefinition>> pendingRunGauges_;
 
     void loadBathymetry(const QString& path, bool restoreParameters = false,
                         const std::optional<RasterImportOptions>& options = {},
@@ -143,19 +221,30 @@ private:
     bool scenarioSettledForClose_ = false;
     QString gaugeSeriesPackage_;
 
-    // Docks hosting the workspace panels (map is the central widget).
+    // Left: the objects of the project over the layers of the map; right: the
+    // properties of the selected object; bottom: tools opened on demand.
+    QDockWidget* objectsDock_ = nullptr;
     QDockWidget* layersDock_ = nullptr;
-    QDockWidget* parametersDock_ = nullptr;
+    QDockWidget* propertiesDock_ = nullptr;
     QDockWidget* profileDock_ = nullptr;
     QDockWidget* coastDock_ = nullptr;
-    QDockWidget* timelineDock_ = nullptr;
     QDockWidget* simulationDock_ = nullptr;
-    QDockWidget* gaugesDock_ = nullptr;
-    QDockWidget* scenarioDock_ = nullptr;
     QDockWidget* analysisDock_ = nullptr;
-    QDockWidget* domainDock_ = nullptr;
-    QDockWidget* buildingsDock_ = nullptr;
-    QDockWidget* dataSourceDock_ = nullptr;
+    QDockWidget* assistantDock_ = nullptr;
+    ObjectTreeWidget* objectTree_ = nullptr;
+    LayerListWidget* layerList_ = nullptr;
+    QStackedWidget* propertiesStack_ = nullptr;
+    // What the Properties panel shows.
+    enum class PropertiesPage { Empty, Layer, Parameters, DataSources, Domain, Buildings, Gauges, Scenario };
+    QHash<int, QWidget*> propertiesPages_;
+    void showProperties(PropertiesPage page);
+    PropertiesPage propertiesPage() const;
+    // The layer selected in the object tree or the layer list.
+    void showLayerProperties(const QString& layerId);
+    // Tool panels shown by the current workflow step (see setupWorkflowNavigation).
+    QList<QDockWidget*> stepDocks_;
+    bool stepChosen_ = false;
+    WorkspaceAssistantHost* assistantHost_ = nullptr;
 
     QMenu* viewMenu_ = nullptr;
     QAction* openParAction_ = nullptr;
@@ -169,7 +258,8 @@ private:
     QPushButton* cancelLoadingButton_ = nullptr;
     QString loadingPackage_;
     QString loadingFrameId_;
-    QString selectLoadedPackage_;
+    // Packages being opened: the map window each was opened from (by absolute path).
+    QHash<QString, QString> packageTargetViews_;
     QPointer<AsyncGridLoader> gridLoader_;
     quint64 gridLoaderGeneration_ = 0;
     bool restoringRunInputs_ = false;

@@ -3,10 +3,12 @@
 #include "AnalysisExport.h"
 #include "model/WorkspaceDocument.h"
 
+#include <QHash>
 #include <QPointer>
 #include <QWidget>
 #include <atomic>
 #include <memory>
+#include <utility>
 
 class Project;
 class QComboBox;
@@ -34,9 +36,15 @@ public:
                            QWidget* parent = nullptr);
     ~AnalysisPanel() override;
 
+    // The map window (view) whose result, profile and recipe the panel works on.
+    // Pending recipe edits are committed to the previous view first; false
+    // (and the panel stays) when they cannot be.
+    QString viewId() const { return viewId_; }
+    bool setViewId(const QString& viewId, QString* error = nullptr);
+
     void setActiveResult(ResultDataset* dataset, const QString& datasetId,
                          const std::shared_ptr<FrameData>& frame,
-                         QGraphicsScene* scene, const QImage& legend);
+                         QGraphicsScene* scene, const QImage& = {});
     // Persisted vertices use sample coordinates: sample (r,c) is (c,r).
     // No CRS or physical-distance assumption is made.
     void setProfilePolyline(const QVector<QPointF>& points);
@@ -72,6 +80,8 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    // A result field dragged from the object tree onto source A or B selects it.
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     struct JobResult;
@@ -97,11 +107,12 @@ private:
 
     QPointer<Project> project_;
     QString viewId_;
+    // Per map: whether source A / B followed the active map result when left.
+    QHash<QString, std::pair<bool, bool>> followsActive_;
     QPointer<ResultDataset> activeDataset_;
     QString activeDatasetId_;
     std::shared_ptr<FrameData> activeFrame_;
     QPointer<QGraphicsScene> activeScene_;
-    QImage activeLegend_;
     AnalysisContext graphContext_;
     QVector<AnalysisCurve> curves_;
     std::shared_ptr<FrameData> difference_;
@@ -110,6 +121,7 @@ private:
     std::shared_ptr<const FrameData> profileFrame_;
     QString referenceRunId_;
     ProfileGridGeometry profileGeometry_;
+    ProfileGridGeometry referenceProfileGeometry_;
     std::optional<ComparisonNorms> norms_;
     std::optional<WorkspaceAnalysisRecipe> loadedRecipe_;
     std::optional<WorkspaceNativeAnalysisRecipe> loadedNativeRecipe_;

@@ -229,7 +229,43 @@ private slots:
     void cursorAndPlaybackFollowTheSelectedVelocity();
     void standalonePreviewDoesNotReplaceSharedPackage();
     void coastalDiagnosticsAreStaticWithExplicitMaskContext();
+    void packageOpenedFromOneMapIsShownOnlyThere();
 };
+
+void ResultSelectionTests::packageOpenedFromOneMapIsShownOnlyThere()
+{
+    QTemporaryDir root;
+    const QString firstPackage = CreatePackage(root.path(), QStringLiteral("first"));
+    const QString secondPackage = CreatePackage(root.path(), QStringLiteral("second"), 1000.0);
+    QVERIFY(!firstPackage.isEmpty() && !secondPackage.isEmpty());
+    auto project = QSharedPointer<Project>::create();
+    QString error;
+    const QString firstView = project->views().front().id;
+    QVERIFY2(!project->addResultPackageLayers({}, firstPackage, &error).isEmpty(), qPrintable(error));
+    const QString secondView = project->addView({}, QStringLiteral("Second"));
+    const auto shown = [&project](const QString& view, const QString& package) {
+        QStringList ids;
+        for (const WorkspaceLayerState& state : project->view(view)->layers) {
+            const WorkspaceLayerData* layer = project->document().layer(state.layerId);
+            if (state.visible && layer && layer->sourcePath == package) ids.append(layer->id);
+        }
+        return ids;
+    };
+    const QStringList firstShown = shown(firstView, firstPackage);
+    QCOMPARE(firstShown.size(), 1);
+    // Opened from the second map: its first field is shown there, the first map keeps what it shows.
+    QVERIFY2(!project->addResultPackageLayers({}, secondPackage, &error, secondView).isEmpty(), qPrintable(error));
+    QCOMPARE(shown(secondView, secondPackage).size(), 1);
+    QVERIFY(shown(firstView, secondPackage).isEmpty());
+    QCOMPARE(shown(firstView, firstPackage), firstShown);
+    // The map it was opened from was deleted while it loaded: shown nowhere, only in the tree.
+    const QString thirdPackage = CreatePackage(root.path(), QStringLiteral("third"), 2000.0);
+    QVERIFY(!thirdPackage.isEmpty());
+    QVERIFY2(!project->addResultPackageLayers({}, thirdPackage, &error, QStringLiteral("deleted-view")).isEmpty(),
+             qPrintable(error));
+    QVERIFY(shown(firstView, thirdPackage).isEmpty());
+    QVERIFY(shown(secondView, thirdPackage).isEmpty());
+}
 
 void ResultSelectionTests::coastalDiagnosticsAreStaticWithExplicitMaskContext()
 {
@@ -263,9 +299,11 @@ void ResultSelectionTests::coastalDiagnosticsAreStaticWithExplicitMaskContext()
     auto* timeline = viewer->animationPlayer();
     auto* label = timeline->findChild<QLabel*>(QStringLiteral("timelineFrameLabel"));
     QVERIFY(label);
-    QVERIFY(label->text().contains(QStringLiteral("Time of maximum inundation depth")));
+    // The slim time row shows the time; the field it belongs to is in its tooltip.
+    QVERIFY(label->toolTip().contains(QStringLiteral("Time of maximum inundation depth")));
     QVERIFY(label->text().contains(QStringLiteral("Accumulated through 8.5 s")));
     QVERIFY(!label->text().contains(QStringLiteral("Maximum over the run")));
+    QVERIFY(!label->toolTip().contains(QStringLiteral("Maximum over the run")));
     QVERIFY(!timeline->findChild<QPushButton*>(QStringLiteral("timelinePlayButton"))->isEnabled());
     QVERIFY(viewer->activeResultDescription().contains(QStringLiteral("zero outside is not an observed value")));
     const auto context = viewer->profileTool()->analysisContext();
@@ -331,7 +369,7 @@ void ResultSelectionTests::selectedMaximumDrivesMapProbeProfileAndTimeline()
     QVERIFY(viewer->activeResultDescription().contains(QStringLiteral("maximum_water_surface_elevation")));
     QVERIFY(viewer->activeResultDescription().contains(QStringLiteral("[m]")));
     QCOMPARE(RenderScene(viewer->scene()),
-             ExpectedMap(viewer->activeResultDataset()->frame(QStringLiteral("state_eta_max")), QStringLiteral("ocean")));
+             ExpectedMap(viewer->activeResultDataset()->frame(QStringLiteral("state_eta_max")), QStringLiteral("water_cmap")));
     auto* play = viewer->animationPlayer()->findChild<QPushButton*>(QStringLiteral("timelinePlayButton"));
     auto* label = viewer->animationPlayer()->findChild<QLabel*>(QStringLiteral("timelineFrameLabel"));
     QVERIFY(play);

@@ -69,7 +69,8 @@ RunProfileEditor::RunProfileEditor(QWidget* parent) : QWidget(parent)
     addText(output, QStringLiteral("solver_version"), tr("Solver version:"));
     execution_ = new QComboBox(this);
     execution_->setObjectName(QStringLiteral("runProfile_execution_mode"));
-    execution_->addItems({QStringLiteral("production"), QStringLiteral("developer")});
+    execution_->addItem(tr("production"), QStringLiteral("production"));
+    execution_->addItem(tr("developer"), QStringLiteral("developer"));
     output->addRow(tr("Execution mode:"), execution_);
     connect(execution_, &QComboBox::currentIndexChanged, this, [this] { edited(); });
     addText(output, QStringLiteral("max_cfl"), tr("Maximum CFL:"));
@@ -115,7 +116,9 @@ void RunProfileEditor::setProfile(const RunProfile& profile)
         it.value()->setChecked(object.value(it.key()).toBool());
     mode_->setCurrentIndex(mode_->findData(object.value(QStringLiteral("input_mode")).toString()));
     engine_->setCurrentIndex(engine_->findData(object.value(QStringLiteral("execution_engine")).toString()));
-    execution_->setCurrentText(profile.executionMode);
+    const int executionIndex = execution_->findData(profile.executionMode);
+    if (executionIndex >= 0)
+        execution_->setCurrentIndex(executionIndex);
     updating_ = false;
     edited();
 }
@@ -149,7 +152,7 @@ void RunProfileEditor::edited()
     object.insert(QStringLiteral("toolchain"), tools);
     object.insert(QStringLiteral("execution_engine"), engine_->currentData().toString());
     object.insert(QStringLiteral("input_mode"), mode_->currentData().toString());
-    object.insert(QStringLiteral("execution_mode"), execution_->currentText());
+    object.insert(QStringLiteral("execution_mode"), execution_->currentData().toString());
     RunProfile candidate;
     if (error.isEmpty()) RunProfile::fromJson(object, &candidate, &error);
     const bool valid = error.isEmpty();

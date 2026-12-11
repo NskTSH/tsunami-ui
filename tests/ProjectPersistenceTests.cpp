@@ -1,3 +1,4 @@
+#include "LegacyWorkspaceJson.h"
 #include "model/ParameterSet.h"
 #include "model/Project.h"
 #include "model/GridDataset.h"
@@ -622,6 +623,7 @@ void ProjectPersistenceTests::versionThreeMigratesWithoutLosingSelection()
     const QString view = document.views().front().id;
     QVERIFY(document.setResultSelection(view, {QStringLiteral("eta"), QStringLiteral("eta-9")}));
     auto versionThree = QJsonDocument::fromJson(document.encode()).object();
+    DropSchemaSevenFields(versionThree);
     versionThree.insert(QStringLiteral("schema_version"), 3);
     versionThree.remove(QStringLiteral("scenario_draft"));
     versionThree.remove(QStringLiteral("model_draft"));

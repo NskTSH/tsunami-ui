@@ -72,7 +72,24 @@ struct Changes
     QMap<QString, Delta> fields;
     QSet<QString> conflicts;
     qsizetype pathCharacters = 0;
+    ScenarioDraftMerge::Scope scope = ScenarioDraftMerge::Scope::Document;
 };
+
+bool samePlanOrder(const QJsonArray& base, const QJsonArray& proposed, const QJsonArray& current)
+{
+    if (base.size() != proposed.size() || base.size() != current.size()) return false;
+    const auto objectId = [](const QJsonValue& plan) {
+        return plan.toObject().value(QStringLiteral("object_id")).toString();
+    };
+    QSet<QString> seen;
+    for (qsizetype i = 0; i < base.size(); ++i) {
+        const auto id = objectId(base.at(i));
+        if (id.isEmpty() || seen.contains(id) || id != objectId(proposed.at(i)) || id != objectId(current.at(i)))
+            return false;
+        seen.insert(id);
+    }
+    return true;
+}
 
 // Every pending delta is compared with the SAME accepted document. One view's
 // pending value can never become another view's synthetic accepted baseline.
@@ -81,6 +98,23 @@ bool collect(const QJsonValue& base, const QJsonValue& proposed,
              const QString& path, Changes& changes)
 {
     if (base == proposed) return true;
+    if (changes.scope == ScenarioDraftMerge::Scope::ModelDraft && path == QStringLiteral("/engineering/plans") &&
+        base.isArray() && proposed.isArray() && current.isArray()) {
+        const auto before = base.toArray();
+        const auto edited = proposed.toArray();
+        const auto accepted = current.toArray();
+        // A membership or order change still conflicts with edits under the array.
+        if (samePlanOrder(before, edited, accepted)) {
+            for (qsizetype i = 0; i < before.size(); ++i) {
+                const auto index = QString::number(i);
+                auto nested = keys;
+                nested.append(index);
+                if (!collect(before.at(i), edited.at(i), accepted.at(i), nested,
+                             path + QLatin1Char('/') + index, changes)) return false;
+            }
+            return true;
+        }
+    }
     if (!base.isObject() || !proposed.isObject() || !current.isObject()) {
         if (current != base && current != proposed) changes.conflicts.insert(path);
         const auto found = changes.fields.constFind(path);
@@ -130,6 +164,14 @@ struct Patch
 QJsonValue apply(const QJsonValue& current, const Patch& patch)
 {
     if (patch.replacement) return *patch.replacement;
+    if (current.isArray()) {
+        auto array = current.toArray();
+        for (const auto& [key, child] : patch.children) {
+            const auto index = static_cast<qsizetype>(key.toLongLong());
+            array.replace(index, apply(array.at(index), child));
+        }
+        return array;
+    }
     auto object = current.toObject();
     for (const auto& [key, child] : patch.children) {
         const auto value = apply(member(object, key), child);
@@ -143,7 +185,7 @@ QJsonValue apply(const QJsonValue& current, const Patch& patch)
 bool ScenarioDraftMerge::merge(const QJsonObject& current,
                                const QVector<ScenarioDraftEdit>& edits,
                                QJsonObject& output, QStringList* conflicts,
-                               QString* error)
+                               QString* error, Scope scope)
 {
     if (error) error->clear();
     if (conflicts) conflicts->clear();
@@ -154,6 +196,7 @@ bool ScenarioDraftMerge::merge(const QJsonObject& current,
         if (!bounded(edit.base) || !bounded(edit.proposed))
             return fail(error, QStringLiteral("A pending scenario exceeds its document or nesting limit."));
     Changes changes;
+    changes.scope = scope;
     for (const auto& edit : edits) {
         if (!collect(edit.base, edit.proposed, current, {}, QString(), changes))
             return fail(error, QStringLiteral("Pending scenario changes exceed their field or path limit."));

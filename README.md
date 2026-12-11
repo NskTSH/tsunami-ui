@@ -416,7 +416,7 @@ restart. Numerical contracts and qualification limits are documented in
 These profiles publish time frames, a registered root-grid projection and
 the computational geometry. Runtime adaptation publishes checksum-bound mesh
 epochs; the viewer selects the geometry belonging to the selected timestep.
-Use **Load Dir...** to open the output
+Use **File > Open Result Package...** to open the output
 folder containing `run_manifest.json`; **Mesh / grid** toggles the verified
 native geometry overlay. Native per-level FV states or per-element DG modes
 remain separate artifacts in the same package.
@@ -666,7 +666,7 @@ package data. **View → Synchronize this view: camera, time and legend** opts a
 window into shared view controls; independent views remain available. Hiding or removing a selected layer chooses another visible result,
 or clears the tools when none remains. Coastal elevation analysis accepts water
 surface elevation and its maximum; selecting a velocity or bathymetry field clears
-that analysis. **Load File…** opens a standalone text file as a local preview:
+that analysis. **File > Open Result File (Preview)...** opens a standalone text file as a local preview:
 it does not replace another window's package or the project's saved selection.
 Standalone text files have no authoritative time or units. Select a document
 result layer to return to the saved workspace; a malformed preview preserves

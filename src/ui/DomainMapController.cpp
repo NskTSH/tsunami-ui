@@ -2,6 +2,7 @@
 #include <QDir>
 #include "DomainMapTools.h"
 #include "DomainBuilderWidget.h"
+#include "DomainHierarchyEditor.h"
 #include "DataSourceInspector.h"
 #include "GridViewerWidget.h"
 #include "model/DomainPreparationSpec.h"
@@ -15,6 +16,7 @@
 #include <QMap>
 #include <QScopedValueRollback>
 #include <QTimer>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -87,6 +89,18 @@ DomainMapController::DomainMapController(Project* project, DomainBuilderWidget* 
     });
     connect(inspector, &DataSourceInspector::sourceContextChanged, this, [this] { refreshContext(); });
     connect(inspector, &DataSourceInspector::inspectionFinished, this, [this] { refreshContext(); });
+    auto* hierarchy = builder->hierarchyEditor();
+    connect(hierarchy, &DomainHierarchyEditor::selectionChangeRequested, this, [this](const QString& id, bool* allowed) {
+        if (hasPendingEdits()) *allowed = tools_->setSelectedId(id);
+    });
+    connect(hierarchy, &DomainHierarchyEditor::selectionChanged, this, &DomainMapController::selectMapRegion);
+    connect(tools_, &DomainMapTools::selectionChanged, this, &DomainMapController::mapRegionSelected);
+    connect(tools_, &DomainMapTools::toolStateChanged, this, [this, previousMode = tools_->mode()]() mutable {
+        const auto mode = tools_->mode();
+        if (mode == previousMode) return;
+        previousMode = mode;
+        if (mode != DomainMapTools::Mode::Navigate) mapRegionSelected(tools_->selectedId());
+    });
     connect(tools_, &DomainMapTools::interactionChanged, this, [this](bool pending) {
         if (pending && project_) {
             originalDraft_ = project_->modelDraft().domainPreparation;
@@ -140,10 +154,38 @@ void DomainMapController::refreshContext()
     QVector<DomainMapTools::Region> regions;
     if (project_ && project_->gridDataset()->isLoaded()) regions = Regions(project_->modelDraft().domainPreparation, project_->gridDataset());
     tools_->setContext(ready_ ? project_->gridDataset() : nullptr, regions, ready_, hasPendingEdits());
+    if (!synchronizingSelection_) mapSelection_ = tools_->selectedId();
     status_ = ready_ ? tr("Source-cell ROI authoring. Root crop uses source cells; each child uses its parent's refined cells.")
         : !reason.isEmpty() ? reason : tr("The pending ROI belongs to another source context. Restore it or Cancel.");
     if (!ready_ || !hasPendingEdits()) tools_->setDiagnostic(status_);
     emit statusChanged(status_);
+    if (builder_ && !hasPendingEdits()) selectMapRegion(builder_->hierarchyEditor()->selectedId());
+}
+
+void DomainMapController::selectMapRegion(const QString& id)
+{
+    if (synchronizingSelection_ || !ready_ || !tools_ || !project_ || !builder_ ||
+        id == tools_->selectedId()) return;
+    // Local hierarchy drafts can contain regions that are not on the source map yet.
+    const auto regions = Regions(project_->modelDraft().domainPreparation, project_->gridDataset());
+    if (std::none_of(regions.cbegin(), regions.cend(), [&id](const auto& region) { return region.id == id; })) return;
+
+    const QScopedValueRollback<bool> selecting(synchronizingSelection_, true);
+    if (tools_->setSelectedId(id)) mapSelection_ = id;
+    else builder_->hierarchyEditor()->setSelectedId(tools_->selectedId());
+}
+
+void DomainMapController::mapRegionSelected(const QString& id)
+{
+    if (synchronizingSelection_ || !builder_) return;
+    const QScopedValueRollback<bool> selecting(synchronizingSelection_, true);
+    if (!builder_->hierarchyEditor()->setSelectedId(id)) {
+        tools_->setSelectedId(mapSelection_);
+        reject(tr("Resolve the hierarchy edits before changing the region."));
+        return;
+    }
+    mapSelection_ = id;
+    emit showHierarchyRequested();
 }
 bool DomainMapController::candidate(const QString& id, const QRect& rect, QJsonObject& state, QString* error) const
 {

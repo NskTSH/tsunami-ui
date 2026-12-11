@@ -50,7 +50,10 @@ ApplicationStoragePaths ApplicationStoragePaths::standard()
 }
 
 ApplicationStateRepository::ApplicationStateRepository()
-    : settings_(std::make_unique<QSettings>(
+    // The (organization, application) constructor always uses the native store
+    // (the registry on Windows); honouring the default format keeps that store
+    // for the application while a test that switches to INI files stays isolated.
+    : settings_(std::make_unique<QSettings>(QSettings::defaultFormat(), QSettings::UserScope,
           QStringLiteral("PostGS"), QStringLiteral("TsunamiSimUI")))
 {
 }
@@ -79,6 +82,23 @@ bool ApplicationStateRepository::sync()
 {
     settings_->sync();
     return settings_->status() == QSettings::NoError;
+}
+
+QString ApplicationStateRepository::language() const
+{
+    const QString language = settings_->value(QStringLiteral("ui/language")).toString();
+    if (language == QStringLiteral("ru") || language == QStringLiteral("en"))
+        return language;
+    return {};
+}
+
+bool ApplicationStateRepository::setLanguage(const QString& language)
+{
+    if (!language.isEmpty() && language != QStringLiteral("ru") && language != QStringLiteral("en"))
+        return false;
+
+    settings_->setValue(QStringLiteral("ui/language"), language);
+    return sync();
 }
 
 bool ApplicationStateRepository::writeCanonicalAndLegacy(

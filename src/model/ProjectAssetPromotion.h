@@ -2,6 +2,7 @@
 
 #include "LoadControl.h"
 
+#include <QCoreApplication>
 #include <QString>
 #include <QJsonObject>
 #include <memory>
@@ -15,6 +16,8 @@ enum class ProjectStorageMode;
 // documents are published only after a complete unique sidecar is available.
 class ProjectAssetPromotion final
 {
+    Q_DECLARE_TR_FUNCTIONS(ProjectAssetPromotion)
+
 public:
     static constexpr quint64 MaximumBytes = 64ULL * 1024 * 1024 * 1024;
     static constexpr quint64 MaximumEntries = 20000;

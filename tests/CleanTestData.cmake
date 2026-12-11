@@ -1,0 +1,138 @@
+# Keeps test runs from leaving data in the user's profile.
+# MODE=snapshot (before the tests) records what exists; MODE=clean (after all
+# of them) removes only what the tests created there:
+#  - Qt test-mode data (%LOCALAPPDATA%/qttest/*),
+#  - application data folders named after the test programs,
+#  - crash dumps of the test programs,
+#  - the scratch folder the tests use as TEMP (SCRATCH).
+# Several runs (other build folders) may share the profile at the same time.
+# They register in SHARED; the first one records the baseline and the last one
+# to finish cleans against it, so no run deletes the data of a running one.
+# A run that never finished leaves the baseline, and the next run cleans its data.
+if(NOT DEFINED MODE OR NOT DEFINED STATE OR NOT DEFINED SCRATCH)
+    message(FATAL_ERROR "MODE, STATE and SCRATCH are required")
+endif()
+if(NOT DEFINED SHARED)
+    get_filename_component(SHARED "${STATE}" DIRECTORY)
+endif()
+file(MAKE_DIRECTORY "${SHARED}")
+set(_baseline "${SHARED}/test-data-baseline.txt")
+# A registration older than this belongs to a run that was killed.
+set(_stale_seconds 21600)
+
+set(_local "$ENV{LOCALAPPDATA}")
+file(TO_CMAKE_PATH "${_local}" _local)
+set(_roaming "$ENV{APPDATA}")
+file(TO_CMAKE_PATH "${_roaming}" _roaming)
+
+function(_test_data_entries output include_roaming_dispatchers)
+    set(_entries)
+    if(_local)
+        file(GLOB _qttest LIST_DIRECTORIES true "${_local}/qttest/*")
+        file(GLOB _named LIST_DIRECTORIES true
+            "${_local}/TsunamiUi*" "${_local}/NskTsh*" "${_local}/tsunami-ui-*"
+            "${_local}/PostGS/TsunamiInstallerLifecycleFixture")
+        file(GLOB _dumps "${_local}/CrashDumps/TsunamiUi*.dmp" "${_local}/CrashDumps/TsunamiSimUI*.dmp"
+            "${_local}/CrashDumps/NskTsh*.dmp")
+        list(APPEND _entries ${_qttest} ${_named} ${_dumps})
+    endif()
+    # AppDataLocation is roaming on Windows: Qt test mode writes there too
+    # (%APPDATA%/qttest/<test program>). Snapshot the dispatcher instances
+    # individually so a killed run can be cleaned even if earlier data exists.
+    if(include_roaming_dispatchers AND WIN32 AND _roaming)
+        file(GLOB _roamingTests LIST_DIRECTORIES true "${_roaming}/qttest/*")
+        list(REMOVE_ITEM _roamingTests "${_roaming}/qttest/NskTshDispatcherTests")
+        file(GLOB _dispatchers LIST_DIRECTORIES true
+            "${_roaming}/qttest/NskTshDispatcherTests/Dispatcher-*")
+        list(APPEND _entries ${_roamingTests} ${_dispatchers})
+    endif()
+    set(${output} "${_entries}" PARENT_SCOPE)
+endfunction()
+
+# Registrations of runs still in progress; stale ones are removed.
+function(_live_runs output)
+    string(TIMESTAMP _now "%s" UTC)
+    file(GLOB _runs "${SHARED}/*.test-run")
+    set(_live)
+    foreach(_run IN LISTS _runs)
+        file(TIMESTAMP "${_run}" _started "%s" UTC)
+        math(EXPR _age "${_now} - ${_started}")
+        if(_age GREATER _stale_seconds)
+            file(REMOVE "${_run}")
+        else()
+            list(APPEND _live "${_run}")
+        endif()
+    endforeach()
+    set(${output} "${_live}" PARENT_SCOPE)
+endfunction()
+
+file(LOCK "${SHARED}/test-data.lock" GUARD PROCESS TIMEOUT 120 RESULT_VARIABLE _lock)
+if(NOT _lock STREQUAL "0")
+    message(FATAL_ERROR "Cannot lock ${SHARED}/test-data.lock: ${_lock}")
+endif()
+
+if(MODE STREQUAL "snapshot")
+    _live_runs(_live)
+    if(NOT EXISTS "${_baseline}")
+        _test_data_entries(_before TRUE)
+        file(WRITE "${_baseline}" "${_before};@roaming-dispatchers-snapshotted")
+    endif()
+    string(RANDOM LENGTH 16 ALPHABET "0123456789abcdef" _id)
+    file(WRITE "${SHARED}/${_id}.test-run" "${SCRATCH}")
+    file(WRITE "${STATE}" "${_id}")
+    file(REMOVE_RECURSE "${SCRATCH}")
+    file(MAKE_DIRECTORY "${SCRATCH}")
+elseif(MODE STREQUAL "clean")
+    file(REMOVE_RECURSE "${SCRATCH}")
+    if(EXISTS "${STATE}")
+        file(READ "${STATE}" _id)
+        string(STRIP "${_id}" _id)
+        if(_id)
+            file(REMOVE "${SHARED}/${_id}.test-run")
+        endif()
+        file(REMOVE "${STATE}")
+    endif()
+    _live_runs(_live)
+    if(_live)
+        list(LENGTH _live _count)
+        message("${_count} other test run(s) still active; the last one cleans the user profile.")
+    else()
+        set(_before)
+        if(EXISTS "${_baseline}")
+            file(READ "${_baseline}" _before)
+        endif()
+        list(FIND _before "@roaming-dispatchers-snapshotted" _roaming_snapshot)
+        if(_roaming_snapshot EQUAL -1)
+            _test_data_entries(_after FALSE)
+        else()
+            _test_data_entries(_after TRUE)
+        endif()
+        set(_removed 0)
+        foreach(_entry IN LISTS _after)
+            list(FIND _before "${_entry}" _known)
+            if(_known EQUAL -1)
+                file(REMOVE_RECURSE "${_entry}")
+                math(EXPR _removed "${_removed} + 1")
+            endif()
+        endforeach()
+        file(REMOVE "${_baseline}")
+        # The qttest folders themselves, when the tests made them and left them empty.
+        foreach(_root IN ITEMS "${_local}" "${_roaming}")
+            if(NOT _root OR NOT EXISTS "${_root}/qttest")
+                continue()
+            endif()
+            file(GLOB _instances LIST_DIRECTORIES true "${_root}/qttest/NskTshDispatcherTests/*")
+            if(NOT _instances AND EXISTS "${_root}/qttest/NskTshDispatcherTests")
+                file(REMOVE_RECURSE "${_root}/qttest/NskTshDispatcherTests")
+            endif()
+            file(GLOB _left LIST_DIRECTORIES true "${_root}/qttest/*")
+            if(NOT _left)
+                file(REMOVE_RECURSE "${_root}/qttest")
+            endif()
+        endforeach()
+        message("Removed ${_removed} test data entries from the user profile.")
+    endif()
+else()
+    message(FATAL_ERROR "Unknown MODE ${MODE}")
+endif()
+file(LOCK "${SHARED}/test-data.lock" RELEASE)

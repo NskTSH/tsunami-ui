@@ -1,0 +1,22 @@
+<RCC>
+  <qresource prefix="/map-tools">
+    <file alias="pan.svg">map-icons/pan.svg</file>
+    <file alias="zoom-in.svg">map-icons/zoom-in.svg</file>
+    <file alias="zoom-out.svg">map-icons/zoom-out.svg</file>
+    <file alias="zoom-box.svg">map-icons/zoom-box.svg</file>
+    <file alias="fit.svg">map-icons/fit.svg</file>
+    <file alias="profile.svg">map-icons/profile.svg</file>
+    <file alias="gauge.svg">map-icons/gauge.svg</file>
+    <file alias="label.svg">map-icons/label.svg</file>
+    <file alias="coast.svg">map-icons/coast.svg</file>
+    <file alias="measure.svg">map-icons/measure.svg</file>
+    <file alias="target.svg">map-icons/target.svg</file>
+    <file alias="domain-draw.svg">map-icons/domain-draw.svg</file>
+    <file alias="domain-move.svg">map-icons/domain-move.svg</file>
+    <file alias="domain-resize.svg">map-icons/domain-resize.svg</file>
+    <file alias="building-select.svg">map-icons/building-select.svg</file>
+    <file alias="building-draw.svg">map-icons/building-draw.svg</file>
+    <file alias="building-vertex.svg">map-icons/building-vertex.svg</file>
+    <file alias="building-move.svg">map-icons/building-move.svg</file>
+  </qresource>
+</RCC>

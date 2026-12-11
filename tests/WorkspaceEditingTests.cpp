@@ -130,8 +130,9 @@ private slots:
     void validatedProjectWrappersPersistAndRejectBadEdits();
     void removingGaugeLayerAndUndoRestoreItsPayload();
     void historyIsBoundedAndNewEditDropsRedo();
+    void movingTheMapIsOneUndoStepAndKeepsEdits();
     void parameterUndoKeepsLiveModelAndGridIdentities();
-    void inputPathsAndWindowLifecycleAreHistoryBoundaries();
+    void inputPathsAreHistoryBoundariesAndMapWindowsAreUndoable();
     void cameraSynchronizationPreservesWindowLayoutsAndOtherGroups();
     void deferredBathymetryOpenKeepsTheDocumentClean();
     void timeAndLegendSynchronizationPreserveFieldUnitsAndAvoidFeedback();
@@ -230,6 +231,33 @@ void WorkspaceEditingTests::removingGaugeLayerAndUndoRestoreItsPayload()
     QVERIFY(!project.document().layer(layerId));
 }
 
+void WorkspaceEditingTests::movingTheMapIsOneUndoStepAndKeepsEdits()
+{
+    Project project;
+    const QString view = project.views().front().id;
+    const double startX = project.view(view)->camera.centerX;
+    project.setName(QStringLiteral("Edited"));
+    // Dragging the map: many small camera moves, more than the history holds.
+    for (int step = 1; step <= 40; ++step) QVERIFY(project.setViewCamera(view, Camera({}, step)));
+    QCOMPARE(project.view(view)->camera.centerX, 40.0);
+    // One Undo takes the whole drag back; the edit before it is still there.
+    QVERIFY(project.undo());
+    QCOMPARE(project.view(view)->camera.centerX, startX);
+    QCOMPARE(project.name(), QStringLiteral("Edited"));
+    QVERIFY(project.undo());
+    QVERIFY(project.name() != QStringLiteral("Edited"));
+    // A drag after an edit is its own step again.
+    QVERIFY(project.redo());
+    QVERIFY(project.redo());
+    QCOMPARE(project.view(view)->camera.centerX, 40.0);
+    project.setName(QStringLiteral("Edited again"));
+    QVERIFY(project.setViewCamera(view, Camera({}, 50)));
+    QVERIFY(project.setViewCamera(view, Camera({}, 51)));
+    QVERIFY(project.undo());
+    QCOMPARE(project.view(view)->camera.centerX, 40.0);
+    QCOMPARE(project.name(), QStringLiteral("Edited again"));
+}
+
 void WorkspaceEditingTests::historyIsBoundedAndNewEditDropsRedo()
 {
     Project project;
@@ -282,7 +310,7 @@ void WorkspaceEditingTests::parameterUndoKeepsLiveModelAndGridIdentities()
     QCOMPARE(parameters->sources().size(), std::size_t{1});
 }
 
-void WorkspaceEditingTests::inputPathsAndWindowLifecycleAreHistoryBoundaries()
+void WorkspaceEditingTests::inputPathsAreHistoryBoundariesAndMapWindowsAreUndoable()
 {
     Project project;
     project.setName(QStringLiteral("Before input repair"));
@@ -292,12 +320,23 @@ void WorkspaceEditingTests::inputPathsAndWindowLifecycleAreHistoryBoundaries()
     project.setName(QStringLiteral("After input repair"));
     QVERIFY(project.undo());
     QCOMPARE(project.bathymetryPath(), QStringLiteral("replacement.z"));
+    // A map window (view) is an ordinary edit: undoable, and earlier edits stay undoable.
+    project.setName(QStringLiteral("Before the map"));
     const QString newView = project.addView({}, QStringLiteral("Comparison"));
     QVERIFY(!newView.isEmpty());
-    QVERIFY(!project.canUndo() && !project.canRedo());
+    QVERIFY(project.undo());
+    QVERIFY(!project.view(newView));
+    QCOMPARE(project.name(), QStringLiteral("Before the map"));
+    QVERIFY(project.redo());
+    QVERIFY(project.view(newView));
     project.setName(QStringLiteral("Later edit"));
     QVERIFY(project.removeView(newView));
-    QVERIFY(!project.canUndo());
+    QVERIFY(!project.view(newView));
+    QVERIFY(project.undo());
+    QVERIFY(project.view(newView));
+    QCOMPARE(project.name(), QStringLiteral("Later edit"));
+    QVERIFY(project.undo());
+    QCOMPARE(project.name(), QStringLiteral("Before the map"));
     project.setName(QStringLiteral("Reset"));
     project.createNew();
     QVERIFY(!project.canUndo() && !project.canRedo());

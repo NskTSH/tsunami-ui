@@ -41,6 +41,9 @@ public:
     ApplicationStateRepository(ApplicationStateRepository&&) noexcept;
     ApplicationStateRepository& operator=(ApplicationStateRepository&&) noexcept;
 
+    QString language() const;
+    bool setLanguage(const QString& language);
+
     QString simulatorPath() const;
     bool setSimulatorPath(const QString& path);
 

@@ -3,6 +3,9 @@
 #include "ProjectArchive.h"
 #include "WorkspaceDocument.h"
 
+#include <QCoreApplication>
+#include <array>
+
 class ProjectAssetPromotion;
 
 enum class ProjectStorageMode {
@@ -40,11 +43,26 @@ struct ProjectStorageDocument
     ProjectMountLeaseSet sourceLifetime;
 };
 
+// The grid and MC/DG strips are inline. These are all file references in
+// version 1. The archive collector and the renderer share this interpretation.
+namespace HybridOverlayFormat {
+inline constexpr qint64 MaximumDescriptionBytes = 1024 * 1024;
+inline constexpr qint64 MaximumTableBytes = 512LL * 1024LL * 1024LL;
+bool Decode(const QByteArray& bytes, const QString& path, QJsonObject& root, QString* error);
+std::array<QString, 3> TablePaths(const QJsonObject& mesh);
+}
+
 class ProjectStorage
 {
+    Q_DECLARE_TR_FUNCTIONS(ProjectStorage)
+
 public:
     static QString modeId(ProjectStorageMode mode);
     static bool sameFilePath(const QString& first, const QString& second);
+    // Unique MC/DG description paths that the selected storage mode links to.
+    // Relative locators are resolved against the current project directory.
+    static QStringList externalHybridOverlayLinks(const WorkspaceDocument& document,
+        const QString& sourceProjectPath, ProjectStorageMode mode);
     static bool captureRevision(const QString& path, ProjectFileRevision& output,
                                 QString* error = nullptr, const LoadControl& control = {});
     // Retain known workspace and registered canonical dependencies before a

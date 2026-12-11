@@ -301,6 +301,10 @@ void BuildingWorkflowTests::actualRunPublishesImmutableLoadsAndRepeatsOwnedInput
     // Repeat is driven by the actual history action in a recreated widget.
     SimulationRunnerWidget cold;
     auto* history = cold.findChild<QListWidget*>("runHistoryList");
+    QVERIFY(history);
+    // The history list is filled by a background scan after control returns
+    // to the event loop (SimulationRunnerWidget::requestHistoryRefresh).
+    QTRY_VERIFY_WITH_TIMEOUT(HistoryItem(history, "dll:" + runId) != nullptr, 10000);
     auto* item = HistoryItem(history, "dll:" + runId);
     QVERIFY(item); history->setCurrentItem(item);
     auto* repeat = cold.findChild<QPushButton*>("repeatRunButton");

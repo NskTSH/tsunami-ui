@@ -1,5 +1,6 @@
 #include "ScenarioConfigurationView.h"
 #include "WorkspaceScenarioJson_p.h"
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <cmath>
 namespace ScenarioConfigurationOps {
@@ -111,16 +112,16 @@ QJsonValue ScenarioConfigurationView::value(const QJsonObject& c,const QString& 
 }
 bool ScenarioConfigurationView::setValue(QJsonObject& c,const QString& p,const QJsonValue& v,QString* e) {
     if (!WorkspaceScenarioJson::Shape(c,60,e) || !WorkspaceScenarioJson::Shape(v,60,e)) return false;
-    if(!pathOk(p) || p.split('.').contains(QString{}))return fail(e,QStringLiteral("Invalid bounded field path."));
+    if(!pathOk(p) || p.split('.').contains(QString{}))return fail(e,QCoreApplication::translate("ScenarioConfigurationView", "Invalid bounded field path."));
     QJsonValue candidate(c);
-    if(!replacePath(candidate,p.split('.'),0,v,false))return fail(e,QStringLiteral("Cannot set %1.").arg(p));
+    if(!replacePath(candidate,p.split('.'),0,v,false))return fail(e,QCoreApplication::translate("ScenarioConfigurationView", "Cannot set %1.").arg(p));
     return accept(c,candidate.toObject(),e);
 }
 bool ScenarioConfigurationView::removeValue(QJsonObject& c,const QString& p,QString* e) {
     if (!WorkspaceScenarioJson::Shape(c,60,e)) return false;
-    if(!pathOk(p))return fail(e,QStringLiteral("Invalid bounded field path."));
+    if(!pathOk(p))return fail(e,QCoreApplication::translate("ScenarioConfigurationView", "Invalid bounded field path."));
     QJsonValue candidate(c);
-    if(!replacePath(candidate,p.split('.'),0,{},true))return fail(e,QStringLiteral("Cannot remove %1.").arg(p));
+    if(!replacePath(candidate,p.split('.'),0,{},true))return fail(e,QCoreApplication::translate("ScenarioConfigurationView", "Cannot remove %1.").arg(p));
     return accept(c,candidate.toObject(),e);
 }
 bool ScenarioConfigurationView::bindRasterInput(QJsonObject& configuration_, const QString& raster, const QString& path,
@@ -129,10 +130,10 @@ bool ScenarioConfigurationView::bindRasterInput(QJsonObject& configuration_, con
     if (!WorkspaceScenarioJson::Shape(configuration_,60,error)) return false;
     const auto read = [&](const QString& field) { return value(configuration_, field); };
     if (!QStringList{"topobathymetry", "roughness", "structures"}.contains(raster))
-        return fail(error, QStringLiteral("Unknown coastal raster role."));
+        return fail(error, QCoreApplication::translate("ScenarioConfigurationView", "Unknown coastal raster role."));
     auto candidate = configuration_;
     const QString prefix = QStringLiteral("coastal_data.%1").arg(raster);
-    if (!read(prefix).isObject()) return fail(error, QStringLiteral("Enable the raster first."));
+    if (!read(prefix).isObject()) return fail(error, QCoreApplication::translate("ScenarioConfigurationView", "Enable the raster first."));
     auto asset = read(prefix + ".asset").toObject();
     asset.insert("role", raster);
     asset.insert("path", path);
@@ -182,7 +183,7 @@ bool ScenarioConfigurationView::setSectionEnabled(QJsonObject& configuration_, c
         put(candidate, "resources.decomposition", enabled ? "coastal_vertical_patch_v1" : "x_stripes");
     } else if (urbanSection) {
         if (!candidate.value("coastal_data").isObject())
-            return fail(error, QStringLiteral("Enable coastal data before adding urban drag."));
+            return fail(error, QCoreApplication::translate("ScenarioConfigurationView", "Enable coastal data before adding urban drag."));
         defaults = {{"schema_version", 1}, {"model", "isotropic_porous_drag_v1"},
             {"drag_coefficient", 1.0}, {"characteristic_length_m", 10.0}, {"minimum_porosity", 0.1}};
         if (enabled) {
@@ -209,7 +210,7 @@ bool ScenarioConfigurationView::setSectionEnabled(QJsonObject& configuration_, c
         }
     } else if (section == "coastal_data.roughness" || section == "coastal_data.structures") {
         if (!candidate.value("coastal_data").isObject())
-            return fail(error, QStringLiteral("Enable coastal data before adding a raster."));
+            return fail(error, QCoreApplication::translate("ScenarioConfigurationView", "Enable coastal data before adding a raster."));
         const QString role = section.section('.', -1);
         defaults = rasterDefaults(role);
         put(candidate, QStringLiteral("coastal_data.%1_representation").arg(role), enabled ? "resolved" : "excluded");
@@ -222,10 +223,10 @@ bool ScenarioConfigurationView::setSectionEnabled(QJsonObject& configuration_, c
             candidate.remove("urban_porous_drag");
             put(candidate, "domain.structures_model", enabled ? "impermeable_face_barrier_raster" : "none");
         } else if (!enabled) clearInputRole = role;
-    } else return fail(error, QStringLiteral("Unknown optional scenario section."));
+    } else return fail(error, QCoreApplication::translate("ScenarioConfigurationView", "Unknown optional scenario section."));
     QJsonValue root(candidate);
     if (!replacePath(root, section.split('.'), 0, defaults, !enabled))
-        return fail(error, QStringLiteral("Cannot change this section."));
+        return fail(error, QCoreApplication::translate("ScenarioConfigurationView", "Cannot change this section."));
     candidate = root.toObject();
     if (!clearInputRole.isEmpty()) {
         auto inputs = candidate.value("inputs").toArray();
@@ -249,7 +250,8 @@ ScenarioGeometry ScenarioConfigurationView::geometry(const QJsonObject& configur
         !firstXValue.isDouble() || !firstYValue.isDouble() ||
         (registration != "axis_aligned_cell_center_v1" &&
          registration != "axis_aligned_north_to_south_cell_center_v1")) {
-        result.summary = QStringLiteral("Set grid rows, columns, spacing and cell-center registration to preview geometry.");
+        result.summary = QCoreApplication::translate("ScenarioEditor",
+            "Set grid rows, columns, spacing and cell-center registration to preview geometry.");
         return result;
     }
     const double firstX = firstXValue.toDouble();
@@ -261,10 +263,12 @@ ScenarioGeometry ScenarioConfigurationView::geometry(const QJsonObject& configur
     result.north = result.south + result.rows * result.dy;
     if (!std::isfinite(result.west) || !std::isfinite(result.east) || !std::isfinite(result.south) || !std::isfinite(result.north) ||
         result.east <= result.west || result.north <= result.south) {
-        result.summary = QStringLiteral("Grid extent exceeds the finite numeric range or available coordinate precision."); return result;
+        result.summary = QCoreApplication::translate("ScenarioEditor",
+            "Grid extent exceeds the finite numeric range or available coordinate precision."); return result;
     }
     result.available = true;
-    result.summary = QStringLiteral("%1 columns x %2 rows (%3 cells)\nSpacing: %4 x %5 CRS units\nX: [%6, %7]\nY: [%8, %9]")
+    result.summary = QCoreApplication::translate("ScenarioEditor",
+        "%1 columns x %2 rows (%3 cells)\nSpacing: %4 x %5 CRS units\nX: [%6, %7]\nY: [%8, %9]")
         .arg(result.columns, 0, 'g', 12).arg(result.rows, 0, 'g', 12)
         .arg(result.columns * result.rows, 0, 'g', 12).arg(result.dx, 0, 'g', 12).arg(result.dy, 0, 'g', 12)
         .arg(result.west, 0, 'g', 12).arg(result.east, 0, 'g', 12).arg(result.south, 0, 'g', 12).arg(result.north, 0, 'g', 12);
@@ -272,7 +276,8 @@ ScenarioGeometry ScenarioConfigurationView::geometry(const QJsonObject& configur
         result.interfaceColumn = read("coastal_patch.interface_column").toDouble();
         result.refinementRatio = read("coastal_patch.refinement_ratio").toDouble();
         result.localTimeRatio = read("coastal_patch.local_time_ratio").toDouble();
-        result.summary += QStringLiteral("\nPatch interface X: %1\nOffshore tangent spacing: %2\nCoastal substep: %3 s")
+        result.summary += QCoreApplication::translate("ScenarioEditor",
+            "\nPatch interface X: %1\nOffshore tangent spacing: %2\nCoastal substep: %3 s")
             .arg(result.west + result.interfaceColumn * result.dx, 0, 'g', 12)
             .arg(result.dy * result.refinementRatio, 0, 'g', 12)
             .arg(result.localTimeRatio > 0 ? read("time.step_seconds").toDouble() / result.localTimeRatio : 0.0, 0, 'g', 12);

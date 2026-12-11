@@ -42,10 +42,10 @@ bool Preflight(const QByteArray& bytes, QStringList* sourceNames,
 {
     const QByteArray utf8 = bytes.startsWith("\xEF\xBB\xBF") ? bytes.mid(3) : bytes;
     const QString text = QString::fromUtf8(utf8);
-    if (text.toUtf8() != utf8) return Fail(error, "Parameters file must contain valid UTF-8 text.");
+    if (text.toUtf8() != utf8) return Fail(error, ParameterSet::tr("Parameters file must contain valid UTF-8 text."));
     for (const QChar character : text) {
         if (character.isSpace() && !QStringLiteral(" \t\r\n\v\f").contains(character))
-            return Fail(error, "Parameters file contains whitespace unsupported by the core parser.");
+            return Fail(error, ParameterSet::tr("Parameters file contains whitespace unsupported by the core parser."));
     }
     QList<QStringList> lines;
     for (const auto& line : text.split('\n')) {
@@ -53,7 +53,7 @@ bool Preflight(const QByteArray& bytes, QStringList* sourceNames,
         if (!trimmed.isEmpty() && !trimmed.startsWith('#'))
             lines.push_back(trimmed.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts));
     }
-    if (lines.isEmpty()) return Fail(error, "Parameters file is empty.");
+    if (lines.isEmpty()) return Fail(error, ParameterSet::tr("Parameters file is empty."));
     const bool versioned = lines.first().size() == 1;
     QString version = versioned ? lines.first().first() : QStringLiteral("1.0.0");
     // Normalize the documented numeric aliases before delegating to core,
@@ -62,54 +62,55 @@ bool Preflight(const QByteArray& bytes, QStringList* sourceNames,
     else if (version == "110") version = "1.1.0";
     else if (version == "120") version = "1.2.0";
     if (versioned && version != "1.0.0" && version != "1.1.0" && version != "1.2.0")
-        return Fail(error, "Unsupported parameters format version: " + version);
+        return Fail(error, ParameterSet::tr("Unsupported parameters format version: %1").arg(version));
     if (versioned) lines.first().first() = version;
     const int header = versioned ? 1 : 0;
     if (lines.size() < header + (versioned ? 3 : 2))
-        return Fail(error, "Parameters file is missing header, grid, or bathymetry records.");
+        return Fail(error, ParameterSet::tr("Parameters file is missing header, grid, or bathymetry records."));
     const auto& headerFields = lines.at(header);
     const auto& grid = lines.at(header + 1);
     if ((headerFields.size() != 5 && headerFields.size() != 6) || grid.size() != 6)
-        return Fail(error, "Invalid header or grid field count.");
+        return Fail(error, ParameterSet::tr("Invalid header or grid field count."));
     auto number = [error](const QString& token, bool integer, const QString& field) {
         bool ok = false;
         const double value = integer ? token.toInt(&ok) : token.toDouble(&ok);
         if (!ok || !std::isfinite(value))
-            return Fail(error, "Invalid " + field + ": '" + token + "'.");
+            return Fail(error, ParameterSet::tr("Invalid %1: '%2'.").arg(field, token));
         return true;
     };
     for (qsizetype i = 0; i < headerFields.size(); ++i) {
-        if (!number(headerFields.at(i), i != 0, QStringLiteral("header field %1").arg(i + 1))) return false;
+        if (!number(headerFields.at(i), i != 0, ParameterSet::tr("header field %1").arg(i + 1))) return false;
     }
     if (headerFields.size() == 6 && headerFields.at(3).toInt() <= 0)
-        return Fail(error, "Subgrid count must be positive; implicit core fallback is not imported.");
+        return Fail(error, ParameterSet::tr("Subgrid count must be positive; implicit core fallback is not imported."));
     for (int i = 0; i < 4; ++i) {
-        if (!number(grid.at(i), i % 2 == 0, QStringLiteral("grid field %1").arg(i + 1))) return false;
+        if (!number(grid.at(i), i % 2 == 0, ParameterSet::tr("grid field %1").arg(i + 1))) return false;
     }
     const int sourceCountField = version == "1.0.0" ? 4 : 5;
-    if (!number(grid.at(sourceCountField), true, "source count")) return false;
+    if (!number(grid.at(sourceCountField), true, ParameterSet::tr("source count"))) return false;
     const int sourceCount = grid.at(sourceCountField).toInt();
-    if (sourceCount < 0) return Fail(error, "Source count cannot be negative.");
+    if (sourceCount < 0) return Fail(error, ParameterSet::tr("Source count cannot be negative."));
     int sourceStart = header + 2;
     if (versioned) {
         const auto& bathymetry = lines.at(sourceStart++);
-        if (bathymetry.size() != 3) return Fail(error, "Invalid bathymetry field count.");
+        if (bathymetry.size() != 3) return Fail(error, ParameterSet::tr("Invalid bathymetry field count."));
         for (int i = 0; i < 3; ++i) {
-            if (!number(bathymetry.at(i), i < 2, QStringLiteral("bathymetry field %1").arg(i + 1))) return false;
+            const QString field = ParameterSet::tr("bathymetry field %1").arg(i + 1);
+            if (!number(bathymetry.at(i), i < 2, field)) return false;
         }
     }
     if (versioned && version >= QStringLiteral("1.2.0") && lines.size() > sourceStart &&
         lines.at(sourceStart).size() == 1) ++sourceStart;
     if (lines.size() - sourceStart != sourceCount)
-        return Fail(error, "Source count does not match the number of complete source records.");
+        return Fail(error, ParameterSet::tr("Source count does not match the number of complete source records."));
     for (int i = 0; i < sourceCount; ++i) {
         const auto& source = lines.at(sourceStart + i);
         if (source.size() != 7)
-            return Fail(error, QStringLiteral("Source %1 must contain exactly seven fields.").arg(i + 1));
+            return Fail(error, ParameterSet::tr("Source %1 must contain exactly seven fields.").arg(i + 1));
         if (source.at(1) != "0")
-            return Fail(error, QStringLiteral("Source %1: only ellipsoidal source type 0 is supported by the core parser.").arg(i + 1));
+            return Fail(error, ParameterSet::tr("Source %1: only ellipsoidal source type 0 is supported by the core parser.").arg(i + 1));
         for (int j = 2; j < 7; ++j) {
-            if (!number(source.at(j), false, QStringLiteral("source %1 field %2").arg(i + 1).arg(j + 1))) return false;
+            if (!number(source.at(j), false, ParameterSet::tr("source %1 field %2").arg(i + 1).arg(j + 1))) return false;
         }
         sourceNames->push_back(source.first());
     }
@@ -134,14 +135,14 @@ bool ParameterSet::loadFromFile(const QString& path, QString* error)
     if (error) error->clear();
     QFile input(path);
     if (!input.open(QIODevice::ReadOnly))
-        return Fail(error, QStringLiteral("Cannot open '%1': %2").arg(path, input.errorString()));
+        return Fail(error, tr("Cannot open '%1': %2").arg(path, input.errorString()));
     if (input.size() > MaximumParameterFileBytes)
-        return Fail(error, "Parameters file exceeds the 16 MiB size limit.");
+        return Fail(error, tr("Parameters file exceeds the 16 MiB size limit."));
     const QByteArray bytes = input.read(MaximumParameterFileBytes + 1);
     if (bytes.size() > MaximumParameterFileBytes)
-        return Fail(error, "Parameters file exceeds the 16 MiB size limit.");
+        return Fail(error, tr("Parameters file exceeds the 16 MiB size limit."));
     if (input.error() != QFileDevice::NoError)
-        return Fail(error, QStringLiteral("Cannot read '%1': %2").arg(path, input.errorString()));
+        return Fail(error, tr("Cannot read '%1': %2").arg(path, input.errorString()));
     QStringList sourceNames;
     QByteArray parserBytes;
     if (!Preflight(bytes, &sourceNames, &parserBytes, error)) return false;
@@ -173,7 +174,7 @@ bool ParameterSet::loadFromFile(const QString& path, QString* error)
         for (const auto& src : parser.GetSources()) {
             const auto* ell = dynamic_cast<const EllipsoidalSource*>(src.get());
             if (!ell || src->GetSourceType() != ELLIPSOIDAL)
-                return Fail(error, "Core returned an unsupported source type.");
+                return Fail(error, tr("Core returned an unsupported source type."));
             SourceParams sp;
             sp.name = sourceNames.at(sourceIndex++);
             sp.centerX = ell->GetCenterX();
@@ -186,7 +187,7 @@ bool ParameterSet::loadFromFile(const QString& path, QString* error)
         return applySnapshot(candidate.toSnapshot(), error);
     }
     catch (const std::exception& exception) {
-        return Fail(error, QStringLiteral("Cannot parse '%1': %2").arg(path, QString::fromUtf8(exception.what())));
+        return Fail(error, tr("Cannot parse '%1': %2").arg(path, QString::fromUtf8(exception.what())));
     }
 }
 
@@ -281,14 +282,14 @@ bool ParameterSet::writeFile(const QString& path, const int bathymetryGeneration
     }
     const auto serialized = out.str();
     if (serialized.size() > static_cast<size_t>(MaximumParameterFileBytes))
-        return Fail(error, "Parameters file exceeds the 16 MiB size limit.");
+        return Fail(error, tr("Parameters file exceeds the 16 MiB size limit."));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
-        return Fail(error, QStringLiteral("Cannot save '%1': %2").arg(path, file.errorString()));
+        return Fail(error, tr("Cannot save '%1': %2").arg(path, file.errorString()));
     if (file.write(serialized.data(), static_cast<qint64>(serialized.size())) != static_cast<qint64>(serialized.size()))
-        return Fail(error, QStringLiteral("Cannot write '%1': %2").arg(path, file.errorString()));
+        return Fail(error, tr("Cannot write '%1': %2").arg(path, file.errorString()));
     if (!file.commit())
-        return Fail(error, QStringLiteral("Cannot replace '%1': %2").arg(path, file.errorString()));
+        return Fail(error, tr("Cannot replace '%1': %2").arg(path, file.errorString()));
     return true;
 }
 

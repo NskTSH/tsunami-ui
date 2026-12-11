@@ -435,13 +435,69 @@ void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
              qPrintable(error));
     QVERIFY(!migrated);
     QCOMPARE(decoded.encode(&error), encoded);
-    QCOMPARE(decoded.layers().size(), 3);
+    // The three layers and the shoreline the document derives from the terrain.
+    QCOMPARE(decoded.layers().size(), 4);
+    QVERIFY(decoded.layer(WorkspaceDocument::ShorelineLayerId));
+    QCOMPARE(decoded.layer(WorkspaceDocument::ShorelineLayerId)->kind, WorkspaceLayerKind::MapOverlay);
     QCOMPARE(decoded.views().size(), 2);
     QCOMPARE(decoded.views().front().layers.front().layerId,
              QStringLiteral("inputs"));
     QCOMPARE(decoded.view(secondView)->layers.front().layerId,
              QStringLiteral("eta-max"));
     QCOMPARE(decoded.view(secondView)->camera.zoom, 2.25);
+
+    // The drawing style of a layer is per view, kept by the document and bounded.
+    {
+        WorkspaceDocument styled = decoded;
+        WorkspaceLayerState shoreline;
+        for (const auto& state : styled.views().front().layers)
+            if (state.layerId == WorkspaceDocument::ShorelineLayerId) shoreline = state;
+        shoreline.style = QJsonObject{{WorkspaceLayerStyle::LineColor, QStringLiteral("#ffffff")},
+                                      {WorkspaceLayerStyle::LineWidth, 2.0}};
+        QVERIFY(styled.setLayerState(styled.views().front().id, shoreline, &error));
+        WorkspaceDocument reread;
+        QVERIFY2(WorkspaceDocument::decode(styled.encode(&error), &reread, nullptr, &error), qPrintable(error));
+        bool found = false;
+        for (const auto& state : reread.views().front().layers)
+            if (state.layerId == WorkspaceDocument::ShorelineLayerId) {
+                found = true;
+                QCOMPARE(state.style.value(WorkspaceLayerStyle::LineColor).toString(), QStringLiteral("#ffffff"));
+            }
+        QVERIFY(found);
+        for (const QJsonObject& wrong : {QJsonObject{{QStringLiteral("unknown_key"), true}},
+                                         QJsonObject{{WorkspaceLayerStyle::LineColor, QStringLiteral("white")}},
+                                         QJsonObject{{WorkspaceLayerStyle::LineWidth, 40.0}},
+                                         QJsonObject{{WorkspaceLayerStyle::Legend, 1}}}) {
+            shoreline.style = wrong;
+            QVERIFY(!styled.setLayerState(styled.views().front().id, shoreline, &error));
+        }
+        // A schema 6 document has no styles and no overlay layers: it still opens.
+        QJsonObject older = QJsonDocument::fromJson(encoded).object();
+        older.insert(QStringLiteral("schema_version"), 6);
+        QJsonArray olderLayers;
+        for (const auto& value : older.value(QStringLiteral("layers")).toArray())
+            if (value.toObject().value(QStringLiteral("kind")) != QJsonValue(QStringLiteral("map_overlay"))) olderLayers.append(value);
+        older.insert(QStringLiteral("layers"), olderLayers);
+        QJsonArray olderViews;
+        for (const auto& viewValue : older.value(QStringLiteral("views")).toArray()) {
+            QJsonObject view = viewValue.toObject();
+            QJsonArray states;
+            for (const auto& stateValue : view.value(QStringLiteral("layer_states")).toArray()) {
+                QJsonObject state = stateValue.toObject();
+                if (state.value(QStringLiteral("layer_id")) == QJsonValue(WorkspaceDocument::ShorelineLayerId)) continue;
+                state.remove(QStringLiteral("style"));
+                states.append(state);
+            }
+            view.insert(QStringLiteral("layer_states"), states);
+            olderViews.append(view);
+        }
+        older.insert(QStringLiteral("views"), olderViews);
+        WorkspaceDocument opened;
+        QVERIFY2(WorkspaceDocument::decode(QJsonDocument(older).toJson(QJsonDocument::Compact), &opened, nullptr, &error),
+                 qPrintable(error));
+        QCOMPARE(opened.layers().size(), 4);
+        QVERIFY(opened.layer(WorkspaceDocument::ShorelineLayerId));
+    }
 
     QJsonObject unknown = QJsonDocument::fromJson(encoded).object();
     unknown.insert(QStringLiteral("unexpected"), true);
@@ -463,12 +519,38 @@ void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
              qPrintable(error));
     QVERIFY(migrated);
     QCOMPARE(decoded.execution().parameterFile, QStringLiteral("legacy.par"));
-    QCOMPARE(decoded.layers().size(), 3);
-    QCOMPARE(decoded.views().front().layers.size(), 3);
+    // Parameters, terrain, result + shoreline, sources, computation mask, calculation grid.
+    QCOMPARE(decoded.layers().size(), 7);
+    QCOMPARE(decoded.views().front().layers.size(), 7);
     QVERIFY(!decoded.hasParameterSnapshot());
     QVERIFY(decoded.encode(&error).isEmpty()); // .par must be resolved by Project first.
 
+    // Older schemas had neither overlay layers nor layer styles.
     QJsonObject versionOne = QJsonDocument::fromJson(encoded).object();
+    {
+        QJsonArray kept;
+        QSet<QString> overlays;
+        for (const auto& value : versionOne.value(QStringLiteral("layers")).toArray()) {
+            if (value.toObject().value(QStringLiteral("kind")) == QJsonValue(QStringLiteral("map_overlay")))
+                overlays.insert(value.toObject().value(QStringLiteral("id")).toString());
+            else kept.append(value);
+        }
+        versionOne.insert(QStringLiteral("layers"), kept);
+        QJsonArray views;
+        for (const auto& viewValue : versionOne.value(QStringLiteral("views")).toArray()) {
+            QJsonObject view = viewValue.toObject();
+            QJsonArray states;
+            for (const auto& stateValue : view.value(QStringLiteral("layer_states")).toArray()) {
+                QJsonObject state = stateValue.toObject();
+                if (overlays.contains(state.value(QStringLiteral("layer_id")).toString())) continue;
+                state.remove(QStringLiteral("style"));
+                states.append(state);
+            }
+            view.insert(QStringLiteral("layer_states"), states);
+            views.append(view);
+        }
+        versionOne.insert(QStringLiteral("views"), views);
+    }
     versionOne.insert(QStringLiteral("schema_version"), 1);
     versionOne.remove(QStringLiteral("scenario_draft"));
     versionOne.remove(QStringLiteral("model_draft"));

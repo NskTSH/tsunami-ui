@@ -44,11 +44,30 @@ function Read-AsciiZ {
     Fail-Audit "PE import name exceeds $MaximumBytes bytes"
 }
 
+function Open-PeStream {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    # In a parallel build another target may still be linking this file: wait
+    # for the linker to release it (bounded), never read it half-written.
+    for ($attempt = 1; ; ++$attempt) {
+        try {
+            return [IO.File]::Open(
+                $Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        } catch {
+            $inUse = $_.Exception -is [IO.IOException] -or
+                $_.Exception.InnerException -is [IO.IOException]
+            $missing = $_.Exception -is [IO.FileNotFoundException] -or
+                $_.Exception.InnerException -is [IO.FileNotFoundException]
+            if (-not $inUse -or $missing -or $attempt -ge 60) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
 function Get-PeMetadata {
     param([Parameter(Mandatory = $true)][string]$Path)
 
-    $stream = [IO.File]::Open(
-        $Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $stream = Open-PeStream -Path $Path
     $reader = [IO.BinaryReader]::new($stream)
     try {
         if ($stream.Length -lt 0x100 -or $reader.ReadUInt16() -ne 0x5a4d) {

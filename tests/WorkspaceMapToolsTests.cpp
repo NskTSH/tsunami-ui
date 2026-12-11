@@ -4,6 +4,8 @@
 #include "model/ParameterSet.h"
 #include "model/Project.h"
 
+#include <QApplication>
+#include <QDialog>
 #include <QGraphicsScene>
 #include <QGraphicsItem>
 #include <QGraphicsView>
@@ -12,6 +14,7 @@
 #include <QLineEdit>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QSignalSpy>
 #include <QtTest>
 
@@ -49,6 +52,7 @@ private slots:
     void registeredGaugePlacementUsesCellCenters();
     void unregisteredAndMismatchedGridCannotInventCoordinates();
     void annotationsEditAndRemoveTransactionally();
+    void labelsAreEditedWhereTheyAreOnTheMap();
     void profilePickingUsesSampleCoordinatesAndCancelPreservesExisting();
     void overlaysSurviveSceneRebuildAndSourcesRotate();
     void obsoleteGaugeSeriesCompletionsCannotReplaceCurrentSelection();
@@ -100,11 +104,16 @@ void WorkspaceMapToolsTests::unregisteredAndMismatchedGridCannotInventCoordinate
     QVERIFY(!tools.gaugeCoordinateAt({0.5, 0.5}, &world, &error));
     QCOMPARE(world, QPointF(1, 2));
     SetGrid(grid);
+    // Any solver coordinate system: gauge coordinates are in the registered
+    // raster's CRS and the backend resolves them to cells, so solver spacing
+    // that differs from the raster's (a Cartesian run on a lon/lat raster)
+    // does not prevent placement.
     ParameterSet parameters;
     parameters.setDeltaXStep(100);
     parameters.setDeltaYStep(10);
     tools.setParameterSet(&parameters);
-    QVERIFY(!tools.gaugeCoordinateAt({0.5, 0.5}, &world, &error));
+    QVERIFY2(tools.gaugeCoordinateAt({0.5, 0.5}, &world, &error), qPrintable(error));
+    QCOMPARE(world, QPointF(105, 225));
     parameters.setDeltaXStep(10);
     QVERIFY(tools.gaugeCoordinateAt({0.5, 0.5}, &world, &error));
     QCOMPARE(world, QPointF(105, 225));
@@ -143,6 +152,38 @@ void WorkspaceMapToolsTests::annotationsEditAndRemoveTransactionally()
     QVERIFY(tools.removeAnnotation(original.front().id));
     QVERIFY(tools.annotations().isEmpty());
     QCOMPARE(changes, 3);
+}
+
+void WorkspaceMapToolsTests::labelsAreEditedWhereTheyAreOnTheMap()
+{
+    QGraphicsScene scene;
+    scene.setSceneRect(0, 0, 4, 3);
+    QGraphicsView view(&scene);
+    view.resize(400, 300);
+    view.scale(50, 50);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    WorkspaceMapTools tools(&view, &scene);
+    QString error;
+    QVERIFY(tools.addAnnotation(QStringLiteral("Harbor"), {2, 1}, &error));
+    // The edit dialog opens on the label and is answered by this responder.
+    int dialogs = 0;
+    QTimer respond;
+    connect(&respond, &QTimer::timeout, this, [&dialogs] {
+        if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            ++dialogs;
+            dialog->reject();
+        }
+    });
+    respond.start(5);
+    const QPoint label = view.mapFromScene(WorkspaceMapTools::sampleToScene({2, 1}));
+    QTest::mouseDClick(view.viewport(), Qt::LeftButton, {}, label);
+    QTRY_COMPARE(dialogs, 1);
+    // Away from any label a double-click is ordinary navigation.
+    QTest::mouseDClick(view.viewport(), Qt::LeftButton, {}, view.mapFromScene(WorkspaceMapTools::sampleToScene({0, 2})));
+    QTest::qWait(50);
+    QCOMPARE(dialogs, 1);
+    QCOMPARE(tools.annotations().size(), 1);
 }
 
 void WorkspaceMapToolsTests::profilePickingUsesSampleCoordinatesAndCancelPreservesExisting()

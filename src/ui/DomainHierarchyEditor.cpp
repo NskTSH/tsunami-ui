@@ -1,4 +1,5 @@
 #include "DomainHierarchyEditor.h"
+#include "DecimalSpinBox.h"
 
 #include "model/DomainPreparationSpec.h"
 
@@ -34,7 +35,7 @@ QSpinBox* Integer(const char* name, int minimum, int maximum, int initial)
 }
 QDoubleSpinBox* Number(const char* name, double minimum, double maximum, double initial)
 {
-    auto* edit = new QDoubleSpinBox;
+    auto* edit = new DecimalSpinBox;
     edit->setObjectName(QString::fromLatin1(name));
     edit->setKeyboardTracking(false);
     edit->setDecimals(6);
@@ -132,7 +133,7 @@ DomainHierarchyEditor::DomainHierarchyEditor(QWidget* parent) : QWidget(parent)
     status_->setObjectName(QStringLiteral("domainHierarchyStatus"));
     status_->setWordWrap(true);
     layout->addWidget(status_);
-    connect(tree_, &QTreeWidget::itemSelectionChanged, this, &DomainHierarchyEditor::loadSelection);
+    connect(tree_, &QTreeWidget::currentItemChanged, this, &DomainHierarchyEditor::changeSelection);
     connect(add, &QPushButton::clicked, this, &DomainHierarchyEditor::addChild);
     connect(remove_, &QPushButton::clicked, this, [this] {
         QString error;
@@ -162,7 +163,7 @@ QJsonObject DomainHierarchyEditor::definition() const { return definition_; }
 
 bool DomainHierarchyEditor::setDefinition(const QJsonObject& definition, QString* error)
 {
-    return publish(definition, error);
+    return publish(definition, error, selectedId());
 }
 
 void DomainHierarchyEditor::setRootGrid(int rows, int columns)
@@ -192,6 +193,7 @@ bool DomainHierarchyEditor::hasPreparationFeatures() const
 bool DomainHierarchyEditor::publish(const QJsonObject& candidate, QString* error, const QString& selected)
 {
     if (!DomainPreparationSpec::validateDefinition(candidate, rootRows_, rootColumns_, error)) return false;
+    const QString previous = editingId_;
     definition_ = candidate;
     draftChanged_ = false;
     updating_ = true;
@@ -206,6 +208,7 @@ bool DomainHierarchyEditor::publish(const QJsonObject& candidate, QString* error
     rebuildTree(selected);
     refreshValidation();
     emit definitionChanged();
+    if (selectedId() != previous) emit selectionChanged(selectedId());
     return true;
 }
 
@@ -302,6 +305,25 @@ QString DomainHierarchyEditor::selectedId() const
     return tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QStringLiteral("root");
 }
 
+QTreeWidgetItem* DomainHierarchyEditor::itemForId(const QString& id) const
+{
+    if (id == QLatin1String("root")) return tree_->topLevelItem(0);
+    const auto items = tree_->findItems(id, Qt::MatchExactly | Qt::MatchRecursive);
+    for (auto* item : items)
+        if (item->data(0, Qt::UserRole).toString() == id) return item;
+    return nullptr;
+}
+
+bool DomainHierarchyEditor::setSelectedId(const QString& id)
+{
+    auto* item = itemForId(id);
+    if (!item) return false;
+    tree_->setCurrentItem(item);
+    if (selectedId() != id) return false;
+    tree_->scrollToItem(tree_->currentItem());
+    return true;
+}
+
 void DomainHierarchyEditor::rebuildTree(const QString& selected)
 {
     updating_ = true;
@@ -331,40 +353,55 @@ void DomainHierarchyEditor::rebuildTree(const QString& selected)
     loadSelection();
 }
 
-void DomainHierarchyEditor::loadSelection()
+void DomainHierarchyEditor::changeSelection()
 {
     if (updating_) return;
-    if (draftChanged_) {
-        const QString requested = selectedId();
-        QString error;
-        if (!updateLevel(editingId_, editedLevel(), &error)) {
-            const QSignalBlocker blocker(tree_);
-            const auto items = tree_->findItems(editingId_, Qt::MatchExactly | Qt::MatchRecursive);
-            if (!items.isEmpty()) tree_->setCurrentItem(items.front());
-            status_->setText(error);
-            return;
-        }
-        rebuildTree(requested);
+    const QString requested = selectedId();
+    if (requested == editingId_) return;
+    const auto restoreSelection = [this] {
+        const QSignalBlocker blocker(tree_);
+        tree_->setCurrentItem(itemForId(editingId_));
+    };
+    bool allowed = true;
+    emit selectionChangeRequested(requested, &allowed);
+    if (!allowed) {
+        restoreSelection();
         return;
     }
+    if (draftChanged_) {
+        QJsonObject candidate;
+        QString error;
+        if (!updatedDefinition(editingId_, editedLevel(), candidate, &error) ||
+            !publish(candidate, &error, requested)) {
+            restoreSelection();
+            status_->setText(error);
+        }
+        return;
+    }
+    loadSelection();
+    emit selectionChanged(selectedId());
+}
+
+void DomainHierarchyEditor::loadSelection()
+{
     updating_ = true;
     draftChanged_ = false;
     const QString selected = selectedId();
     editingId_ = selected;
     const auto levels = definition_.value("levels").toArray();
     parent_->clear();
-    parent_->addItem(QStringLiteral("root"));
+    parent_->addItem(tr("root"), QStringLiteral("root"));
     QJsonObject current;
     for (const auto& value : levels) {
         const auto level = value.toObject();
         if (level.value("id").toString() == selected) current = level;
-        else parent_->addItem(level.value("id").toString());
+        else parent_->addItem(level.value("id").toString(), level.value("id").toString());
     }
     regionForm_->setEnabled(!current.isEmpty());
     remove_->setEnabled(!current.isEmpty());
     if (!current.isEmpty()) {
         id_->setText(selected);
-        parent_->setCurrentText(current.value("parent").toString());
+        parent_->setCurrentIndex(parent_->findData(current.value("parent").toString()));
         row_->setValue(current.value("row").toInt());
         column_->setValue(current.value("column").toInt());
         rows_->setValue(current.value("rows").toInt());
@@ -381,7 +418,7 @@ QJsonObject DomainHierarchyEditor::editedLevel() const
         bool ok=false;const int value=edit->locale().toInt(edit->cleanText(),&ok);
         return edit->hasAcceptableInput() && ok?value:edit->value();
     };
-    return {{"id", id_->text().trimmed()}, {"parent", parent_->currentText()},
+    return {{"id", id_->text().trimmed()}, {"parent", parent_->currentData().toString()},
         {"row", integer(row_)}, {"column", integer(column_)}, {"rows", integer(rows_)},
         {"columns", integer(columns_)}, {"ratio", integer(ratio_)}};
 }

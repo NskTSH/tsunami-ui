@@ -31,6 +31,7 @@ private slots:
     void removeBranchKeepsSibling();
     void controlsApplyRegionAndAdaptiveCriteria();
     void addChildButtonCreatesValidIdentifier();
+    void selectedRegionSurvivesDefinitionReload();
 };
 
 void DomainHierarchyEditorTests::siblingsGrandchildrenAndDefinitionRoundTrip()
@@ -149,6 +150,29 @@ void DomainHierarchyEditorTests::addChildButtonCreatesValidIdentifier()
     QCOMPARE(levels.size(), 2);
     QCOMPARE(levels.at(1).toObject().value("parent").toString(), levels.at(0).toObject().value("id").toString());
     QVERIFY2(editor.validationError().isEmpty(), qPrintable(editor.validationError()));
+}
+
+void DomainHierarchyEditorTests::selectedRegionSurvivesDefinitionReload()
+{
+    DomainHierarchyEditor editor;
+    editor.setRootGrid(20, 30);
+    QVERIFY(editor.addLevel(Level("west", "root", 2, 2, 5, 5)));
+    QVERIFY(editor.addLevel(Level("child", "west", 1, 1)));
+    QVERIFY(editor.setSelectedId("root"));
+    QSignalSpy selected(&editor, &DomainHierarchyEditor::selectionChanged);
+    QVERIFY(editor.setSelectedId("child"));
+    QCOMPARE(selected.count(), 1);
+    QCOMPARE(selected.first().first().toString(), QStringLiteral("child"));
+    QVERIFY(editor.setDefinition(editor.definition()));
+    QCOMPARE(editor.selectedId(), QStringLiteral("child"));
+    QVERIFY(!editor.setSelectedId("unknown"));
+    QCOMPARE(editor.selectedId(), QStringLiteral("child"));
+    QCOMPARE(selected.count(), 1);
+    auto empty = editor.definition();
+    empty.insert("levels", QJsonArray{});
+    QVERIFY(editor.setDefinition(empty));
+    QCOMPARE(editor.selectedId(), QStringLiteral("root"));
+    QCOMPARE(selected.count(), 2);
 }
 
 QTEST_MAIN(DomainHierarchyEditorTests)

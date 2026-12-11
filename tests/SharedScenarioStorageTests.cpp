@@ -1,3 +1,4 @@
+#include "LegacyWorkspaceJson.h"
 #include "SharedScenarioStorageFixtures_p.h"
 #include "model/Hdf5ProjectArchive.h"
 #include "model/ProjectAssetPromotion.h"
@@ -628,7 +629,7 @@ void SharedScenarioStorageTests::legacyAbsentBindingsAndSchemaFiveRemainReadable
     document.execution().bathymetryFile = path;
     WorkspaceLayerData layer; layer.id = "legacy-terrain"; layer.name = "Legacy"; layer.kind = WorkspaceLayerKind::Bathymetry; layer.sourcePath = path;
     QVERIFY(document.upsertLayer(layer, &error));
-    auto encoded = QJsonDocument::fromJson(document.encode(&error)).object(); encoded.insert("schema_version", 5); encoded.remove("scenario_draft");
+    auto encoded = QJsonDocument::fromJson(document.encode(&error)).object(); DropSchemaSevenFields(encoded); encoded.insert("schema_version", 5); encoded.remove("scenario_draft");
     auto layers = encoded.value("layers").toArray();
     for (qsizetype index = 0; index < layers.size(); ++index) { auto value = layers[index].toObject(); value.remove("raster_source"); layers[index] = value; }
     encoded.insert("layers", layers); const QString legacy = root.path("legacy.json"); QVERIFY(Write(legacy, QJsonDocument(encoded).toJson()));

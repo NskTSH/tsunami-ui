@@ -1,6 +1,11 @@
 #include "GridViewerWidget.h"
 #include "GridScene.h"
 #include "GradientEditor.h"
+#include "ColorSchemeCatalog.h"
+#include "ColorSchemeEditor.h"
+#include "LayerPropertiesWidget.h"
+#include "MapLegend.h"
+#include "MapToolBox.h"
 #include "AnimationPlayer.h"
 #include "ProfileTool.h"
 #include "CoastHistogramTool.h"
@@ -12,6 +17,7 @@
 #include "model/ResultDataset.h"
 #include "model/ParameterSet.h"
 #include "model/Project.h"
+#include "model/ProjectStorage.h"
 #include "geo/TileProvider.h"
 
 #include <QGraphicsView>
@@ -25,6 +31,8 @@
 #include <QComboBox>
 #include <QPushButton>
 #include <QLineEdit>
+#include <QLineF>
+#include <QKeySequence>
 #include <QSpinBox>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -42,81 +50,60 @@
 #include <QList>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QToolButton>
+#include <QFrame>
+#include <QKeyEvent>
+#include <QResizeEvent>
+#include <QTimer>
+#include "HybridOverlay.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
-// Custom view with mouse tracking, wheel zoom, and rubber band finish callback
+namespace {
+
+// One line of text shortened in the middle to the available width; the whole
+// text (with an explanation) is the tooltip.
+class ElidedLabel final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+    void setFullText(const QString& text, const QString& toolTip)
+    {
+        full_ = text;
+        setToolTip(toolTip);
+        elide();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QLabel::resizeEvent(event);
+        elide();
+    }
+    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+
+private:
+    void elide() { setText(fontMetrics().elidedText(full_, Qt::ElideMiddle, std::max(0, contentsRect().width()))); }
+    QString full_;
+};
+
+} // namespace
+
+// Map view with mouse tracking and wheel zoom.
 class TrackingGraphicsView : public QGraphicsView
 {
-private:
-    bool mousePressed_ = false;
-    bool mouseMoved_ = false;
-    QPoint pressPos_;
-
 public:
     using QGraphicsView::QGraphicsView;
     std::function<void(QPointF)> onMouseMove;
-    std::function<void()> onRubberBandFinished;
-    std::function<void(QPointF)> onMouseClick;
     std::function<void()> onCameraChanged;
 
 protected:
-    void mousePressEvent(QMouseEvent* event) override {
-        // Non-left presses are dropped only while a left drag is in progress, so
-        // a stray right-click cannot abort a rubber band.
-        if (mousePressed_ && event->button() != Qt::LeftButton) {
-            return;
-        }
-
-        // Tracks the LEFT button only. Setting it for any button would latch it
-        // on a bare right-click, whose release the guard above then drops.
-        if (event->button() == Qt::LeftButton) {
-            mousePressed_ = true;
-            mouseMoved_ = false;
-            pressPos_ = event->pos();
-        }
-
-        QGraphicsView::mousePressEvent(event);
-    }
-
     void mouseMoveEvent(QMouseEvent* event) override {
-        if (mousePressed_ && !mouseMoved_) {
-            int distance = (event->pos() - pressPos_).manhattanLength();
-            if (distance > QApplication::startDragDistance()) {
-                mouseMoved_ = true;
-            }
-        }
-
         QGraphicsView::mouseMoveEvent(event);
         if (onMouseMove) {
             onMouseMove(mapToScene(event->pos()));
-        }
-    }
-
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        // Non-left buttons are ignored only while the left button is actually
-        // down, so that a stray right-click cannot abort a rubber-band drag.
-        // Outside a drag they must reach QGraphicsView like any other event.
-        if (mousePressed_ && event->button() != Qt::LeftButton) {
-            return;
-        }
-
-        QGraphicsView::mouseReleaseEvent(event);
-
-        const bool wasRubberBand = (dragMode() == QGraphicsView::RubberBandDrag &&
-                                    mousePressed_ &&
-                                    mouseMoved_);
-
-        if (event->button() == Qt::LeftButton) {
-            mousePressed_ = false;
-        }
-
-        if (wasRubberBand && onRubberBandFinished) {
-            onRubberBandFinished();
-        }
-        else if (onMouseClick && event->button() == Qt::LeftButton) {
-            onMouseClick(mapToScene(event->pos()));
         }
     }
 
@@ -139,6 +126,22 @@ GridViewerWidget::~GridViewerWidget()
     // Unwind the worker before either the shared source or the private preview
     // can be destroyed.
     cancelBackgroundWork();
+    // Child teardown detaches the scene from the view, which moves the scroll
+    // bars of a zoomed map; no camera change may reach the window then, since
+    // it is being destroyed itself.
+    blockSignals(true);
+    if (view_) {
+        view_->removeEventFilter(this);
+        view_->viewport()->removeEventFilter(this);
+        view_->horizontalScrollBar()->disconnect(this);
+        view_->verticalScrollBar()->disconnect(this);
+    }
+    // The properties may live on in a dock: they must not ask this map any more.
+    if (layerProperties_) {
+        layerProperties_->disconnect(this);
+        layerProperties_->setDataRangeProvider({});
+        layerProperties_->bind(nullptr, {});
+    }
 }
 
 void GridViewerWidget::setupUI()
@@ -151,17 +154,15 @@ void GridViewerWidget::setupUI()
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(2);
 
-    // Create gradient and scene BEFORE toolbar (toolbar connects to them)
     gradient_ = new GradientEditor(this);
     scene_ = new GridScene(this);
     scene_->setShowSources(false);
-
-    setupToolbar();
-    mainLayout->addWidget(toolbar_);
-    resultContextLabel_ = new QLabel(tr("No result selected"), this);
-    resultContextLabel_->setObjectName(QStringLiteral("activeResultContext"));
-    resultContextLabel_->setWordWrap(true);
-    mainLayout->addWidget(resultContextLabel_);
+    // How each line overlay is drawn until its layer style says otherwise.
+    lineDefaults_.insert(MapOverlayRole::ComputationalGrid, {scene_->subgridColor(), scene_->subgridWidth()});
+    lineDefaults_.insert(MapOverlayRole::Shoreline, {scene_->shorelineColor(), scene_->shorelineWidth()});
+    lineDefaults_.insert(MapOverlayRole::HybridLines, {scene_->stripSeamColor(), scene_->stripSeamWidth()});
+    lineDefaults_.insert(MapOverlayRole::HybridMesh, {scene_->dgMeshColor(), scene_->dgMeshWidth()});
+    lineDefaults_.insert(MapOverlayRole::HybridGrid, {scene_->cellGridColor(), scene_->cellGridWidth()});
 
     // Map + gradient legend side by side (the central working area)
     auto* mapRow = new QHBoxLayout;
@@ -174,15 +175,21 @@ void GridViewerWidget::setupUI()
     view_->setDragMode(QGraphicsView::ScrollHandDrag);
     view_->setMouseTracking(true);
     mapTools_ = new WorkspaceMapTools(view_, scene_, this);
-    mainLayout->addWidget(mapTools_->toolsWidget());
     buildingMapTools_ = new BuildingMapTools(view_, scene_, this);
-    mainLayout->addWidget(buildingMapTools_->toolsWidget());
     domainMapTools_ = new DomainMapTools(view_, scene_, this);
-    mainLayout->addWidget(domainMapTools_->toolsWidget());
+
+    setupToolbar();
+    mapRow->addWidget(toolBox_);
+    setupToolHint();
+
+    // The selected result is named in the status line under the map.
+    resultContextLabel_ = new ElidedLabel(this);
+    resultContextLabel_->setObjectName(QStringLiteral("activeResultContext"));
+    setResultContext(tr("No result selected"));
+    // Why building editing is unavailable: shown by the tool hint, not as a row.
     buildingMapStatus_ = new QLabel(tr("Building map: load registered terrain and declare its source CRS/datum."), this);
     buildingMapStatus_->setObjectName(QStringLiteral("buildingMapContext"));
-    buildingMapStatus_->setWordWrap(true);
-    mainLayout->addWidget(buildingMapStatus_);
+    buildingMapStatus_->hide();
     const auto settleDomain = [this](bool* allowed) {
         if (!allowed || !*allowed) return;
         if (domainMapTools_->hasPendingInteraction()) emit prepareDomainInteractionChange(allowed);
@@ -209,7 +216,31 @@ void GridViewerWidget::setupUI()
         }
         if (*allowed) buildingMapTools_->cancelInteraction();
     });
+    connect(mapTools_, &WorkspaceMapTools::profilePolylineChanged, this, [this](const QVector<QPointF>& points) {
+        if (workspaceProject_ && !stepToolsAvailable_) workspaceProject_->setProfilePolyline(workspaceViewId_, points);
+    });
+    connect(mapTools_, &WorkspaceMapTools::annotationsChanged, this, [this](const QList<WorkspaceAnnotation>& items) {
+        if (workspaceProject_ && !stepToolsAvailable_) workspaceProject_->setAnnotations(items);
+    });
+    connect(mapTools_, &WorkspaceMapTools::gaugePlaced, this, [this](double x, double y) {
+        // The main map routes placement through GaugePanel, which also selects
+        // the new row. Secondary maps publish to the same project document.
+        if (!workspaceProject_ || stepToolsAvailable_) return;
+        auto gauges = workspaceProject_->document().gauges();
+        qsizetype ordinal = 1;
+        QString id;
+        do {
+            id = QStringLiteral("gauge-%1").arg(ordinal++);
+        } while (std::any_of(gauges.cbegin(), gauges.cend(), [&id](const auto& gauge) { return gauge.id == id; }));
+        gauges.append({id, x, y});
+        QString error;
+        if (!workspaceProject_->setGauges(gauges, &error)) {
+            gestureMessage_ = error;
+            refreshToolHint();
+        }
+    });
     auto notifyCamera = [this]() {
+        reportMapViewport();
         if (!restoringCamera_) emit cameraChanged(viewCenter(), viewZoom());
     };
     trackView->onCameraChanged = notifyCamera;
@@ -217,92 +248,31 @@ void GridViewerWidget::setupUI()
     connect(view_->verticalScrollBar(), &QScrollBar::valueChanged, this, notifyCamera);
     trackView->onMouseMove = [this](QPointF pos) { updateStatusLabel(pos); };
 
-    // Track rubber band selection coordinates. Qt reports null endpoints when it
-    // tears the band down, which is the only case worth ignoring here; a real
-    // endpoint may legitimately be (0,0), the grid origin.
-    connect(trackView, &QGraphicsView::rubberBandChanged, this,
-            [this](QRect viewportRect, QPointF fromScene, QPointF toScene) {
-        if (viewportRect.isNull()) return;
-        hasRubberBand_ = true;
-        lastRubberFrom_ = fromScene;
-        lastRubberTo_ = toScene;
-    });
-
-    // When rubber band finished, send region to coast tool
-    trackView->onRubberBandFinished = [this]() {
-        if (!grid_ || !grid_->isLoaded()) {
-            return;
-        }
-
-        if (!hasRubberBand_) {
-            return;
-        }
-        hasRubberBand_ = false;
-
-        int rMin = static_cast<int>(std::min(lastRubberFrom_.y(), lastRubberTo_.y()));
-        int rMax = static_cast<int>(std::max(lastRubberFrom_.y(), lastRubberTo_.y()));
-        int cMin = static_cast<int>(std::min(lastRubberFrom_.x(), lastRubberTo_.x()));
-        int cMax = static_cast<int>(std::max(lastRubberFrom_.x(), lastRubberTo_.x()));
-
-        int rows = grid_->rows();
-        int cols = grid_->cols();
-        rMin = std::max(0, std::min(rMin, rows - 1));
-        rMax = std::max(0, std::min(rMax, rows - 1));
-        cMin = std::max(0, std::min(cMin, cols - 1));
-        cMax = std::max(0, std::min(cMax, cols - 1));
-
-        // A drag too thin to cover a cell in either axis selects nothing. Drop
-        // whatever was selected before rather than leaving it on screen looking
-        // like the result of this drag.
-        if (cMin == cMax || rMin == rMax) {
-            clearSelection();
-            return;
-        }
-
-        QRectF rect(cMin, rMin, cMax - cMin + 1, rMax - rMin + 1);
-        scene_->setSelectedRegion(rect);
-
-        // Remembered so the scan can be re-armed if the result set underneath
-        // this selection is later replaced.
-        hasSelection_ = true;
-        selRowMin_ = rMin; selRowMax_ = rMax;
-        selColMin_ = cMin; selColMax_ = cMax;
-
-        // setRegion first: it bumps the selection id, so the scan is tagged with
-        // the id the tool actually holds rather than a predicted one.
-        coastTool_->setRegion(rMin, rMax, cMin, cMax);
-        startRegionScan(rMin, rMax, cMin, cMax);
-    };
-
-    // Click outside the selected area to deselect
-    trackView->onMouseClick = [this, trackView](QPointF pos) {
-        if (trackView->dragMode() != QGraphicsView::RubberBandDrag) {
-            return;
-        }
-
-        if (!scene_->hasSelectedRegion()) {
-            return;
-        }
-
-        QRectF selectionRect = scene_->selectionRegion();
-        if (selectionRect.contains(pos)) {
-            return;
-        }
-
-        clearSelection();
-    };
-
     mapRow->addWidget(view_, 1);
-    mapRow->addWidget(gradient_);  // gradient bar right of map
+    // The colour model of the map and of exported legends; not shown beside the
+    // map any more (the legend is a layer property drawn over the map).
+    gradient_->hide();
+    gradient_->resize(90, 260);
     mainLayout->addLayout(mapRow, 1);
 
+    // Status line: cursor position and value on the left, selected result on the right.
+    auto* statusRow = new QHBoxLayout;
+    statusRow->setContentsMargins(4, 0, 4, 0);
     coordLabel_ = new QLabel(this);
-    mainLayout->addWidget(coordLabel_);
+    coordLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    statusRow->addWidget(coordLabel_, 1);
+    statusRow->addWidget(resultContextLabel_, 1);
+    mainLayout->addLayout(statusRow);
 
     // Dock-hosted panels: created here, placed into docks by MainWindow.
     setupLayerTree();
 
+    // The time row under the map, shown while the selected result has frames.
     animPlayer_ = new AnimationPlayer(this);
+    animPlayer_->setObjectName(QStringLiteral("mapTimeline"));
+    animPlayer_->setVisible(false);
+    mainLayout->insertWidget(mainLayout->count() - 1, animPlayer_);
+    connect(animPlayer_, &AnimationPlayer::animatableChanged, animPlayer_, &QWidget::setVisible);
     connect(animPlayer_, &AnimationPlayer::selectionInvalidated, this, [this] {
         // Decodes/cache entries may be shared by another window. Cancel this
         // view's publication token without cancelling somebody else's reader.
@@ -325,8 +295,11 @@ void GridViewerWidget::setupUI()
                 } else onFrameChanged(animPlayer_->currentTimestep(), generation);
             });
 
-    profileTool_ = new ProfileTool(this);
-    coastTool_ = new CoastHistogramTool(this);
+    auto* analysisPanels = new QWidget(this);
+    analysisPanels->hide();   // MainWindow places each panel into a dock.
+    profileTool_ = new ProfileTool(analysisPanels);
+    coastTool_ = new CoastHistogramTool(analysisPanels);
+    connect(coastTool_, &CoastHistogramTool::outlineChanged, this, &GridViewerWidget::updateAnalysisOutlines);
 
     connect(coastTool_, &CoastHistogramTool::coastlineCellsCalculated, this, [this](const QVector<QPointF>& points) {
         if (scene_) {
@@ -352,150 +325,78 @@ void GridViewerWidget::setupUI()
         scene_->setGradient(gradient_);
         scene_->rebuildRaster();
     });
+    connect(gradient_, &GradientEditor::editRequested, this, [this] { openPaletteWindow(); });
 
     scene_->setGradient(gradient_);
 }
 
 void GridViewerWidget::setupToolbar()
 {
-    toolbar_ = new QToolBar(this);
-
-    // Gradient preset selector
-    toolbar_->addWidget(new QLabel(tr(" Palette: ")));
-    presetCombo_ = new QComboBox;
-    presetCombo_->addItems({"ocean", "terrain", "diverging", "hot"});
-    connect(presetCombo_, &QComboBox::currentTextChanged, this,
-            [this](const QString& palette) {
-                if (applyingResultPresentation_) return;
-                if (workspaceProject_ && !activeResultLayerId_.isEmpty()) {
-                    const auto* view = workspaceProject_->view(workspaceViewId_);
-                    if (!view) return;
-                    for (const auto& state : view->layers) {
-                        if (state.layerId != activeResultLayerId_) continue;
-                        WorkspaceLayerState changed = state;
-                        changed.palette = palette;
-                        workspaceProject_->setLayerState(workspaceViewId_, changed);
-                        return;
-                    }
-                }
-                gradient_->loadPreset(palette);
-            });
-    toolbar_->addWidget(presetCombo_);
-
-    toolbar_->addSeparator();
-
-    // Select Region button for coast histogram
-    auto* selectRegionBtn = new QPushButton(tr("Select Region"));
-    selectRegionBtn->setCheckable(true);
-    connect(selectRegionBtn, &QPushButton::toggled, this, [this](bool on) {
-        if (on)
-            view_->setDragMode(QGraphicsView::RubberBandDrag);
-        else
-            view_->setDragMode(QGraphicsView::ScrollHandDrag);
-    });
-    toolbar_->addWidget(selectRegionBtn);
-
-    toolbar_->addSeparator();
-
-    // Helper: tell ResultDataset about grid dimensions for auto-transpose
-    auto syncGridDims = [this]() {
-        if (results_ && grid_ && grid_->isLoaded())
-            results_->setExpectedGridDims(grid_->rows(), grid_->cols());
+    toolBox_ = new MapToolBox(this);
+    auto* navigation = new QToolBar(this);
+    navigation->setObjectName(QStringLiteral("mapViewToolbar"));
+    auto* analysis = qobject_cast<QToolBar*>(mapTools_->toolsWidget());
+    auto* domain = qobject_cast<QToolBar*>(domainMapTools_->toolsWidget());
+    auto* buildings = qobject_cast<QToolBar*>(buildingMapTools_->toolsWidget());
+    const auto configure = [this](QAction* action, const char* icon, const char* shortcut) {
+        toolBox_->configureAction(action, QString::fromLatin1(icon), QKeySequence(QString::fromLatin1(shortcut)));
     };
-
-    // Load results — directory
-    auto* loadResultsDirBtn = new QPushButton(tr("Load Dir..."));
-    connect(loadResultsDirBtn, &QPushButton::clicked, this, [this, syncGridDims]() {
-        ApplicationStateRepository state;
-        const QString last = state.lastDirectory(
-            PersistentDialogDirectory::ResultDirectory);
-        QString dir = QFileDialog::getExistingDirectory(this, tr("Select Result Directory"), last);
-        if (!dir.isEmpty() && results_) {
-            state.setLastDirectory(
-                PersistentDialogDirectory::ResultDirectory, dir);
-            if (workspaceProject_) {
-                emit resultPackageOpenRequested(dir, {});
-                return;
-            }
-            if (workspaceProject_) workspaceProject_->beginSharedDataChange();
-            // A scan may still be reading the dataset that is about to be
-            // re-indexed underneath it.
-            cancelBackgroundWork();
-            syncGridDims();
-            coordLabel_->setText(tr("Scanning %1...").arg(dir));
-            QString loadError;
-            if (!results_->loadRunPackage(dir, {}, &loadError)) {
-                if (workspaceProject_) workspaceProject_->finishSharedDataChange();
-                coordLabel_->setText(tr("Rejected result package: %1").arg(loadError));
-                QMessageBox::warning(
-                    this, tr("Rejected result package"), loadError);
-                return;
-            }
-            if (workspaceProject_) {
-                workspaceProject_->setResultDirectory(dir);
-                QString layerError;
-                const QStringList added = workspaceProject_->addResultPackageLayers(
-                    results_->runId(), dir, &layerError);
-                workspaceProject_->finishSharedDataChange();
-                if (added.isEmpty()) {
-                    coordLabel_->setText(
-                        tr("Result fields could not be added: %1").arg(layerError));
-                    QMessageBox::warning(
-                        this, tr("Result Layer Error"), layerError);
-                    return;
-                }
-                QString selected = added.front();
-                for (const QString& layerId : added) {
-                    const auto* layer = workspaceProject_->document().layer(layerId);
-                    if (layer && layer->datasetId == QStringLiteral("state_eta_max")) {
-                        selected = layerId;
-                        break;
-                    }
-                }
-                if (!selectWorkspaceResult(selected, {}, &layerError))
-                    coordLabel_->setText(layerError);
-            }
-            if (workspaceProject_) return;
-            if (standaloneResults_) clearWorkspaceResult();
-            animPlayer_->setResultDataset(results_);
-            addResultLayer(QFileInfo(dir).fileName() + tr(" (%1 frames)").arg(results_->frameCount()));
-            coordLabel_->setText(tr("Loaded: %1 frames from %2")
-                .arg(results_->frameCount()).arg(QFileInfo(dir).fileName()));
-
-            // Loading a directory does not move the animation player off frame
-            // 0, so nothing emits frameChanged and nothing would repaint: the
-            // map would keep showing the previous result set while the tools
-            // showed this one.
-            showFirstResultFrame();
-
-            // These are different frames, so any scale measured over the
-            // previous result set no longer describes them.
-            onResultSourceChanged();
-        }
+    const auto add = [this, &configure](QToolBar* section, const QString& text, const char* name,
+                                       const char* icon, const char* shortcut, bool checkable, auto callback) {
+        auto* action = section->addAction(text, this, callback);
+        action->setObjectName(QString::fromLatin1(name));
+        action->setCheckable(checkable);
+        configure(action, icon, shortcut);
+        return action;
+    };
+    panAction_ = add(navigation, tr("Pan"), "mapPanAction", "pan", "Esc", true,
+        [this] { cancelActiveTool(); });
+    add(navigation, tr("Zoom in"), "mapZoomInAction", "zoom-in", "Alt+Shift+I", false, [this] {
+        view_->scale(1.25, 1.25);
+        reportMapViewport();
+        emit cameraChanged(viewCenter(), viewZoom());
     });
-    toolbar_->addWidget(loadResultsDirBtn);
-
-    // Standalone files are unsaved previews owned by this window.
-    auto* loadResultFileBtn = new QPushButton(tr("Load File..."));
-    connect(loadResultFileBtn, &QPushButton::clicked, this, [this]() {
-        ApplicationStateRepository state;
-        const QString last = state.lastDirectory(
-            PersistentDialogDirectory::ResultFile);
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("Open Result File"), last,
-            tr("Text Files (*.txt);;All Files (*)"));
-        if (path.isEmpty()) return;
-        QString error;
-        if (!openStandaloneResult(path, &error)) {
-            QMessageBox::warning(this, tr("Rejected result file"), error);
-            return;
-        }
-        state.setLastDirectory(PersistentDialogDirectory::ResultFile,
-                               QFileInfo(path).absolutePath());
+    add(navigation, tr("Zoom out"), "mapZoomOutAction", "zoom-out", "Alt+Shift+O", false, [this] {
+        view_->scale(0.8, 0.8);
+        reportMapViewport();
+        emit cameraChanged(viewCenter(), viewZoom());
     });
-    toolbar_->addWidget(loadResultFileBtn);
+    zoomRectangleAction_ = add(navigation, tr("Zoom to rectangle"), "mapZoomRectangleAction", "zoom-box", "Alt+Shift+X", true,
+        [this] { activateCanvasTool(CanvasTool::ZoomRectangle); });
+    auto* fit = add(navigation, tr("Fit whole grid"), "mapFitAction", "fit", "Alt+Shift+F", false, [this] {
+        view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
+        reportMapViewport();
+        emit cameraChanged(viewCenter(), viewZoom());
+    });
+    // Keep the command name used by the existing map-capture entry points.
+    fit->setText(tr("Fit"));
+    struct ExistingTool { QToolBar* section; const char* name; const char* icon; const char* shortcut; };
+    const ExistingTool tools[] = {
+        {analysis, "drawMapProfileAction", "profile", "Alt+Shift+P"},
+        {analysis, "placeMapGaugeAction", "gauge", "Alt+Shift+G"},
+        {analysis, "addMapAnnotationAction", "label", "Alt+Shift+L"},
+        {domain, "domainMapChooseTarget", "target", "Alt+Shift+T"},
+        {domain, "domainMapDraw", "domain-draw", "Alt+Shift+D"},
+        {domain, "domainMapMove", "domain-move", "Alt+Shift+U"},
+        {domain, "domainMapResize", "domain-resize", "Alt+Shift+R"},
+        {buildings, "buildingMapSelect", "building-select", "Alt+Shift+S"},
+        {buildings, "buildingMapDraw", "building-draw", "Alt+Shift+B"},
+        {buildings, "buildingMapMoveVertex", "building-vertex", "Alt+Shift+V"},
+        {buildings, "buildingMapMoveBuilding", "building-move", "Alt+Shift+N"},
+    };
+    for (const auto& tool : tools)
+        configure(tool.section->findChild<QAction*>(QString::fromLatin1(tool.name)), tool.icon, tool.shortcut);
+    regionAction_ = add(analysis, tr("Coastal maximum heights in a polygon"), "regionHistogramAction",
+                        "coast", "Alt+Shift+C", true, [this] { activateCanvasTool(CanvasTool::CoastPolygon); });
+    measureAction_ = add(analysis, tr("Measure distance"), "mapMeasureDistanceAction",
+                         "measure", "Alt+Shift+M", true, [this] { activateCanvasTool(CanvasTool::Measure); });
+    toolBox_->addSection(navigation, false);
+    toolBox_->addSection(analysis);
+    toolBox_->setModelToolbars(domain, buildings);
+    panAction_->setChecked(true);
 
-    computationalMeshAction_ = toolbar_->addAction(tr("Mesh / grid"));
+    // Overlay switches; the layer tree shows them as checkable layers.
+    computationalMeshAction_ = new QAction(tr("Computational mesh / grid"), this);
     computationalMeshAction_->setObjectName(QStringLiteral("computationalMeshToggle"));
     computationalMeshAction_->setCheckable(true);
     computationalMeshAction_->setToolTip(tr("Show the computed triangular mesh or nested grid outlines"));
@@ -506,27 +407,432 @@ void GridViewerWidget::setupToolbar()
             subgridItem_->setCheckState(0, visible ? Qt::Checked : Qt::Unchecked);
         }
     });
+    setupHybridActions();
+}
 
-    toolbar_->addSeparator();
+void GridViewerWidget::setupToolHint()
+{
+    // Shown over the top of the map while a tool is active (its hint, Finish,
+    // Remove, Cancel), and briefly after an action reports a result or refusal.
+    toolHint_ = new QFrame(view_);
+    toolHint_->setObjectName(QStringLiteral("mapToolHint"));
+    toolHint_->setStyleSheet(QStringLiteral(
+        "QFrame#mapToolHint { background: palette(window); border: 1px solid palette(mid); border-radius: 6px; }"));
+    auto* layout = new QHBoxLayout(toolHint_);
+    layout->setContentsMargins(10, 4, 4, 4);
+    layout->setSpacing(6);
+    toolHintText_ = new QLabel(toolHint_);
+    toolHintText_->setObjectName(QStringLiteral("mapToolHintText"));
+    toolHintText_->setWordWrap(true);
+    toolHintText_->setTextFormat(Qt::PlainText);
+    layout->addWidget(toolHintText_, 1);
+    const auto button = [this, layout](const QString& text, const QString& name, const QString& tip) {
+        auto* item = new QPushButton(text, toolHint_);
+        item->setObjectName(name);
+        item->setToolTip(tip);
+        item->setFocusPolicy(Qt::NoFocus);   // keys keep going to the map
+        layout->addWidget(item);
+        return item;
+    };
+    toolHintFinish_ = button(tr("Finish"), QStringLiteral("mapToolFinish"), tr("Enter, or double-click on the map"));
+    toolHintRemove_ = button(tr("Remove"), QStringLiteral("mapToolRemove"), tr("Delete"));
+    toolHintCancel_ = button(tr("Cancel"), QStringLiteral("mapToolCancel"), tr("Esc, or right-click on the map"));
+    connect(toolHintFinish_, &QPushButton::clicked, this, [this] {
+        if (canvasTool_ != CanvasTool::Pan) finishCanvasTool();
+        else if (mapTools_->toolActive()) mapTools_->finishTool();
+        else if (buildingToolActive()) buildingMapTools_->finishPolygon();
+        else if (domainToolActive()) domainMapTools_->finishInteraction();
+    });
+    connect(toolHintRemove_, &QPushButton::clicked, this, [this] { buildingMapTools_->removeSelected(); });
+    connect(toolHintCancel_, &QPushButton::clicked, this, &GridViewerWidget::cancelActiveTool);
+    toolHint_->hide();
+    toolHintTimer_ = new QTimer(this);
+    toolHintTimer_->setSingleShot(true);
+    toolHintTimer_->setInterval(8000);
+    connect(toolHintTimer_, &QTimer::timeout, this, [this] {
+        dismissedToolHint_ = toolHintText_->text();
+        refreshToolHint();
+    });
+    view_->installEventFilter(this);
+    view_->viewport()->installEventFilter(this);
 
-    // Zoom controls
-    auto* zoomInAct = toolbar_->addAction(tr("Zoom +"));
-    connect(zoomInAct, &QAction::triggered, this, [this]() {
-        view_->scale(1.25, 1.25);
-    });
-    auto* zoomOutAct = toolbar_->addAction(tr("Zoom -"));
-    connect(zoomOutAct, &QAction::triggered, this, [this]() {
-        view_->scale(0.8, 0.8);
-    });
-    auto* fitAct = toolbar_->addAction(tr("Fit"));
-    connect(fitAct, &QAction::triggered, this, [this]() {
-        view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
-    });
+    const auto stateChanged = [this] {
+        if (mapTools_->toolActive() || buildingToolActive() || domainToolActive()) {
+            gestureMessage_.clear();
+            if (canvasTool_ != CanvasTool::Pan) {
+                setCanvasTool(CanvasTool::Pan);
+                return;
+            }
+        }
+        syncToolState();
+    };
+    connect(mapTools_, &WorkspaceMapTools::toolStateChanged, this, stateChanged);
+    connect(buildingMapTools_, &BuildingMapTools::toolStateChanged, this, stateChanged);
+    connect(buildingMapTools_, &BuildingMapTools::interactionChanged, this, stateChanged);
+    connect(buildingMapTools_, &BuildingMapTools::buildingSelected, this, stateChanged);
+    connect(domainMapTools_, &DomainMapTools::toolStateChanged, this, stateChanged);
+    connect(domainMapTools_, &DomainMapTools::interactionChanged, this, stateChanged);
+    setToolGroup(MapToolGroup::Analysis);
+}
+
+void GridViewerWidget::setStepToolsAvailable(const bool available)
+{
+    stepToolsAvailable_ = available;
+    setToolGroup(toolGroup_);
+}
+
+void GridViewerWidget::setToolGroup(MapToolGroup group)
+{
+    const bool domainVisible = stepToolsAvailable_ && group == MapToolGroup::Domain;
+    const bool buildingsVisible = stepToolsAvailable_ && group == MapToolGroup::Buildings;
+    // Keep an unapplied model edit available for settlement, with map input
+    // paused until the user returns to its step.
+    domainMapTools_->setMapInputPaused(!stepToolsAvailable_ ||
+        (!domainVisible && domainMapTools_->hasPendingInteraction()));
+    buildingMapTools_->setMapInputPaused(!stepToolsAvailable_ ||
+        (!buildingsVisible && buildingMapTools_->hasPendingInteraction()));
+    if (!domainVisible && domainMapTools_->toolActive() && !domainMapTools_->hasPendingInteraction())
+        domainMapTools_->cancelInteraction();
+    if (!buildingsVisible && buildingMapTools_->toolActive() && !buildingMapTools_->hasPendingInteraction())
+        buildingMapTools_->cancelInteraction();
+    toolGroup_ = group;
+    toolBox_->setModelSections(domainVisible, buildingsVisible);
+    dismissedToolHint_.clear();
+    syncToolState();
+}
+
+bool GridViewerWidget::domainToolActive() const
+{
+    return domainMapTools_->toolActive() && !domainMapTools_->mapInputPaused();
+}
+
+bool GridViewerWidget::buildingToolActive() const
+{
+    return buildingMapTools_->toolActive() && !buildingMapTools_->mapInputPaused();
+}
+
+void GridViewerWidget::activateCanvasTool(CanvasTool tool)
+{
+    if (canvasTool_ == tool) {
+        syncToolState();
+        view_->setFocus(Qt::ShortcutFocusReason);
+        return;
+    }
+    bool allowed = true;
+    if (domainMapTools_->hasPendingInteraction()) emit prepareDomainInteractionChange(&allowed);
+    if (allowed && !domainMapTools_->hasPendingInteraction() && buildingMapTools_->hasPendingInteraction())
+        emit prepareBuildingInteractionChange(&allowed);
+    if (!allowed || domainMapTools_->hasPendingInteraction() || buildingMapTools_->hasPendingInteraction()) {
+        syncToolState();
+        return;
+    }
+    if (mapTools_->toolActive()) mapTools_->cancelInteraction();
+    if (buildingMapTools_->toolActive()) buildingMapTools_->cancelInteraction();
+    if (domainMapTools_->toolActive()) domainMapTools_->cancelInteraction();
+    gestureMessage_.clear();
+    setCanvasTool(tool);
+    view_->setFocus(Qt::ShortcutFocusReason);
+}
+
+void GridViewerWidget::setCanvasTool(CanvasTool tool)
+{
+    canvasTool_ = tool;
+    gestureVertices_.clear();
+    gestureCursor_.reset();
+    rectangleStart_.reset();
+    updateAnalysisOutlines();
+    syncToolState();
+}
+
+void GridViewerWidget::syncToolState()
+{
+    const bool delegated = mapTools_->toolActive() || buildingToolActive() || domainToolActive();
+    const bool pan = canvasTool_ == CanvasTool::Pan && !delegated;
+    panAction_->setChecked(pan);
+    zoomRectangleAction_->setChecked(canvasTool_ == CanvasTool::ZoomRectangle);
+    regionAction_->setChecked(canvasTool_ == CanvasTool::CoastPolygon);
+    measureAction_->setChecked(canvasTool_ == CanvasTool::Measure);
+    view_->setDragMode(pan ? QGraphicsView::ScrollHandDrag : QGraphicsView::NoDrag);
+    view_->viewport()->setCursor(pan ? Qt::OpenHandCursor : Qt::CrossCursor);
+    refreshToolHint();
+}
+
+void GridViewerWidget::cancelActiveTool()
+{
+    gestureMessage_.clear();
+    if (mapTools_->toolActive()) mapTools_->cancelInteraction();
+    if (buildingToolActive()) buildingMapTools_->discardInteraction();
+    if (domainToolActive()) domainMapTools_->cancelInteraction();
+    setCanvasTool(CanvasTool::Pan);
+    view_->setFocus(Qt::ShortcutFocusReason);
+}
+
+QString GridViewerWidget::terrainCoordinateReference() const
+{
+    if (workspaceProject_) {
+        const QString path = workspaceProject_->bathymetryPath();
+        for (const WorkspaceLayerData& layer : workspaceProject_->layers()) {
+            if (layer.kind == WorkspaceLayerKind::Bathymetry && layer.rasterSource && layer.rasterSource->terrain &&
+                ProjectStorage::sameFilePath(layer.sourcePath, path))
+                return layer.rasterSource->terrain->horizontalCrs.trimmed().toUpper();
+        }
+    }
+    return {};
+}
+
+QString GridViewerWidget::measurementText() const
+{
+    if (gestureVertices_.isEmpty()) return {};
+    const QString crs = terrainCoordinateReference();
+    const bool spherical = mapParameters_ && mapParameters_->coordSystem() == CoordSystem::Spherical;
+    double length = 0.0;
+    auto from = gestureVertices_.constFirst();
+    for (const QPointF& point : gestureVertices_) {
+        const auto km = WorkspaceMapTools::sceneDistanceKm(grid_, crs, spherical, from, point);
+        if (!km) return tr("Distance in kilometres requires a grid with a supported coordinate reference.");
+        length += *km;
+        from = point;
+    }
+    return tr("Distance: %L1 km").arg(length, 0, 'f', 3);
+}
+
+void GridViewerWidget::finishCanvasTool()
+{
+    if (canvasTool_ == CanvasTool::Measure && gestureVertices_.size() >= 2) {
+        gestureMessage_ = measurementText();
+        setCanvasTool(CanvasTool::Pan);
+    } else if (canvasTool_ == CanvasTool::CoastPolygon && gestureVertices_.size() >= 3) {
+        const QPolygonF polygon = gestureVertices_;
+        const QPointF origin = polygon.constFirst();
+        // A series of clicks along one line cannot enclose any grid cells.
+        bool enclosesArea = false;
+        const QPointF baseline = polygon.at(1) - origin;
+        for (const QPointF& point : polygon) {
+            const QPointF offset = point - origin;
+            if (std::abs(baseline.x() * offset.y() - baseline.y() * offset.x()) > 1e-9) {
+                enclosesArea = true;
+                break;
+            }
+        }
+        if (!enclosesArea) {
+            gestureMessage_ = tr("Choose at least three vertices that enclose an area.");
+            refreshToolHint();
+            return;
+        }
+        coastTool_->setCoordinateReference(terrainCoordinateReference(),
+            mapParameters_ && mapParameters_->coordSystem() == CoordSystem::Spherical);
+        coastTool_->setPolygon(polygon);
+        setCanvasTool(CanvasTool::Pan);
+        startRegionScan();
+        emit coastAnalysisRequested();
+    }
+}
+
+void GridViewerWidget::updateAnalysisOutlines()
+{
+    QPainterPath preview;
+    if (rectangleStart_ && gestureCursor_) {
+        preview.addRect(QRectF(*rectangleStart_, *gestureCursor_).normalized());
+    } else if (!gestureVertices_.isEmpty()) {
+        preview.moveTo(gestureVertices_.constFirst());
+        for (const QPointF& point : gestureVertices_) preview.lineTo(point);
+        if (gestureCursor_) preview.lineTo(*gestureCursor_);
+        if (canvasTool_ == CanvasTool::CoastPolygon && gestureVertices_.size() >= 2) preview.closeSubpath();
+    }
+    const QPolygonF coast = coastTool_ && coastTool_->outlineVisible() ? coastTool_->polygon() : QPolygonF();
+    mapTools_->setAnalysisOutlines(coast, preview);
+}
+
+bool GridViewerWidget::handleCanvasMouse(QMouseEvent* event)
+{
+    const auto type = event->type();
+    const bool left = event->button() == Qt::LeftButton;
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick)
+        consumeGestureRelease_ = false;
+    if (type == QEvent::MouseButtonRelease && left && consumeGestureRelease_) {
+        consumeGestureRelease_ = false;
+        if (canvasTool_ == CanvasTool::Pan) return true;
+    }
+    if (canvasTool_ == CanvasTool::Pan) return false;
+    if (type == QEvent::MouseButtonPress && event->button() == Qt::RightButton) {
+        cancelActiveTool();
+        return true;
+    }
+    QPointF point = view_->mapToScene(event->position().toPoint());
+    if (canvasTool_ != CanvasTool::ZoomRectangle) {
+        if (!grid_ || !grid_->isLoaded()) {
+            gestureMessage_ = tr("Load a calculation grid before picking map points.");
+            refreshToolHint();
+            return true;
+        }
+        point.setX(std::clamp(point.x(), 0.0, double(grid_->cols())));
+        point.setY(std::clamp(point.y(), 0.0, double(grid_->rows())));
+    }
+    if (type == QEvent::MouseMove) {
+        gestureCursor_ = point;
+        updateAnalysisOutlines();
+        updateStatusLabel(point);
+    } else if (left && (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick)) {
+        consumeGestureRelease_ = true;
+        gestureMessage_.clear();
+        if (canvasTool_ == CanvasTool::ZoomRectangle ||
+            (canvasTool_ == CanvasTool::CoastPolygon && event->modifiers().testFlag(Qt::ShiftModifier))) {
+            rectangleStart_ = point;
+            gestureCursor_ = point;
+        } else {
+            if (gestureVertices_.isEmpty() || gestureVertices_.constLast() != point) gestureVertices_.append(point);
+            if (type == QEvent::MouseButtonDblClick) finishCanvasTool();
+        }
+        updateAnalysisOutlines();
+        refreshToolHint();
+    } else if (left && type == QEvent::MouseButtonRelease && rectangleStart_) {
+        const QRectF box = QRectF(*rectangleStart_, point).normalized();
+        rectangleStart_.reset();
+        if (box.width() > 0.0 && box.height() > 0.0) {
+            if (canvasTool_ == CanvasTool::ZoomRectangle) {
+                const QRect pixels = view_->mapFromScene(box).boundingRect();
+                if (pixels.width() >= 5 && pixels.height() >= 5) {
+                    view_->fitInView(box, Qt::KeepAspectRatio);
+                    reportMapViewport();
+                    emit cameraChanged(viewCenter(), viewZoom());
+                    setCanvasTool(CanvasTool::Pan);
+                }
+            } else {
+                gestureVertices_ = QPolygonF{box.topLeft(), box.topRight(), box.bottomRight(), box.bottomLeft()};
+                finishCanvasTool();
+            }
+        }
+        updateAnalysisOutlines();
+        refreshToolHint();
+    }
+    return true;
+}
+
+void GridViewerWidget::refreshToolHint()
+{
+    if (!toolHint_) return;
+    QString text;
+    bool active = true, finish = false, remove = false;
+    if (canvasTool_ != CanvasTool::Pan) {
+        switch (canvasTool_) {
+        case CanvasTool::ZoomRectangle:
+            text = tr("Drag a rectangle to zoom in. Esc returns to Pan.");
+            break;
+        case CanvasTool::CoastPolygon:
+            text = tr("Click polygon vertices. Enter or double-click finishes, Backspace removes a vertex. Shift-drag draws a rectangle.");
+            finish = gestureVertices_.size() >= 3;
+            break;
+        case CanvasTool::Measure:
+            text = tr("Click points along the route. Enter or double-click finishes, Backspace removes a point.");
+            if (const QString length = measurementText(); !length.isEmpty()) text = length + QLatin1Char('\n') + text;
+            finish = gestureVertices_.size() >= 2;
+            break;
+        case CanvasTool::Pan:
+            break;
+        }
+        if (!gestureMessage_.isEmpty()) text = gestureMessage_ + QLatin1Char('\n') + text;
+    } else if (mapTools_->toolActive()) {
+        text = mapTools_->statusText();
+        finish = mapTools_->canFinishTool();
+    } else if (buildingToolActive()) {
+        text = buildingMapTools_->statusText();
+        finish = buildingMapTools_->canFinishTool();
+        remove = buildingMapTools_->canRemoveTool();
+    } else if (domainToolActive()) {
+        text = domainMapTools_->statusText();
+        finish = domainMapTools_->canFinishTool();
+    } else {
+        active = false;
+        text = gestureMessage_.isEmpty() ? mapTools_->statusText() : gestureMessage_;
+        if (text.isEmpty() && stepToolsAvailable_ && toolGroup_ == MapToolGroup::Buildings) {
+            text = buildingMapTools_->statusText();
+            if (text.isEmpty() && !buildingMapTools_->editingAvailable()) text = buildingMapStatus_->text();
+        } else if (text.isEmpty() && stepToolsAvailable_ && toolGroup_ == MapToolGroup::Domain) {
+            text = domainMapTools_->statusText();
+            if (text.isEmpty() && !domainMapTools_->editingAvailable())
+                text = tr("Region editing needs the verified source terrain on the map (see Data Sources).");
+        }
+    }
+    if (!active && (text.isEmpty() || text == dismissedToolHint_)) {
+        toolHintTimer_->stop();
+        toolHint_->hide();
+        return;
+    }
+    if (active) dismissedToolHint_.clear();
+    toolHintText_->setText(text.isEmpty() ? tr("Esc cancels the tool.") : text);
+    toolHintFinish_->setVisible(active && finish);
+    toolHintRemove_->setVisible(active && remove);
+    toolHintCancel_->setVisible(active);
+    if (active) toolHintTimer_->stop();
+    else toolHintTimer_->start();
+    placeToolHint();
+    toolHint_->show();
+    toolHint_->raise();
+}
+
+void GridViewerWidget::placeToolHint()
+{
+    if (!toolHint_ || !view_) return;
+    const QRect area = view_->viewport()->geometry();
+    const int width = std::min(area.width() - 16, 640);
+    if (width <= 0) return;
+    toolHint_->setFixedWidth(width);
+    toolHint_->adjustSize();
+    toolHint_->move(area.left() + (area.width() - toolHint_->width()) / 2, area.top() + 8);
+}
+
+bool GridViewerWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == view_) {
+        if (event->type() == QEvent::Resize) {
+            placeToolHint();
+            // After the view has taken its new size.
+            QTimer::singleShot(0, this, &GridViewerWidget::reportMapViewport);
+        }
+        if (event->type() == QEvent::DevicePixelRatioChange)
+            QTimer::singleShot(0, this, &GridViewerWidget::reportMapViewport);
+    }
+    if (watched == view_ || watched == view_->viewport()) {
+        if (event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent*>(event)->key();
+            if (key == Qt::Key_Escape) { cancelActiveTool(); return true; }
+            if (canvasTool_ != CanvasTool::Pan && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+                finishCanvasTool();
+                return true;
+            }
+            if (canvasTool_ != CanvasTool::Pan && key == Qt::Key_Backspace) {
+                if (!gestureVertices_.isEmpty()) gestureVertices_.removeLast();
+                gestureMessage_.clear();
+                updateAnalysisOutlines();
+                refreshToolHint();
+                return true;
+            }
+        }
+        if (watched == view_->viewport()) {
+            const auto type = event->type();
+            if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease ||
+                type == QEvent::MouseButtonDblClick || type == QEvent::MouseMove) {
+                if (handleCanvasMouse(static_cast<QMouseEvent*>(event))) return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void GridViewerWidget::setResultContext(const QString& text, const QString& explanation)
+{
+    static_cast<ElidedLabel*>(resultContextLabel_)->setFullText(text,
+        explanation.isEmpty() ? text : text + QStringLiteral("\n\n") + explanation);
 }
 
 void GridViewerWidget::setupLayerTree()
 {
+    // The former per-window layer tree. The window shows the object tree and the
+    // layer list instead; this one stays hidden and keeps the legacy controls
+    // (bathymetry/result/parameter files outside a project) working.
     layerTree_ = new QTreeWidget(this);
+    layerTree_->setObjectName(QStringLiteral("legacyLayerTree"));
+    layerTree_->hide();
     layerTree_->setHeaderLabel(tr("Layers"));
     layerTree_->setMinimumWidth(140);
     layerTree_->setIndentation(16);
@@ -550,6 +856,21 @@ void GridViewerWidget::setupLayerTree()
     catBathymetry_  = makeCategory(tr("Bathymetry Controls"));
     catResults_     = makeCategory(tr("Results"));
     catParameters_  = makeCategory(tr("Parameters"));
+    // Drawn over every field: computational mesh, shoreline, an opened MC/DG overlay.
+    catOverlays_    = makeCategory(tr("Map overlays"));
+    const auto overlay = [this](const QString& text, bool checked, const QString& tip) {
+        auto* item = new QTreeWidgetItem(catOverlays_);
+        item->setText(0, text);
+        item->setToolTip(0, tip);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        item->setCheckState(0, checked ? Qt::Checked : Qt::Unchecked);
+        return item;
+    };
+    subgridItem_ = overlay(tr("Computational mesh / grid"), computationalMeshAction_->isChecked(),
+        tr("Computed triangular mesh or nested grid outlines. Double-click to change the colour."));
+    subgridItem_->setIcon(0, colorIcon(Qt::yellow));
+    shorelineItem_ = overlay(tr("Shoreline"), scene_->showShoreline(), tr("Water / land boundary of the open terrain"));
+    catOverlays_->setExpanded(true);
 
     // Connections
     connect(layerTree_, &QTreeWidget::itemChanged,
@@ -565,6 +886,28 @@ void GridViewerWidget::setupLayerTree()
                                layer->kind != WorkspaceLayerKind::TimeFrame)) return;
                 QString error;
                 if (!selectWorkspaceResult(id, {}, &error)) coordLabel_->setText(error);
+            });
+
+    // The property grid of the layer under the cursor of the tree.
+    layerProperties_ = new LayerPropertiesWidget(this);
+    layerProperties_->setDataRangeProvider([this](const QString& id) -> LayerPropertiesWidget::DataRange {
+        if (id.isEmpty()) return std::nullopt;
+        if (id == activeResultLayerId_ && activeFrame_)
+            return std::make_pair(std::make_pair(activeFrame_->minVal, activeFrame_->maxVal), activeResultUnits_);
+        const WorkspaceLayerData* layer = workspaceProject_ ? workspaceProject_->document().layer(id) : nullptr;
+        // The automatic bathymetry scale runs over the water depths.
+        if (layer && layer->kind == WorkspaceLayerKind::Bathymetry && grid_ && grid_->isLoaded())
+            return std::make_pair(std::make_pair(0.0, grid_->maxValue()), QStringLiteral("m"));
+        return std::nullopt;
+    });
+    connect(layerProperties_, &LayerPropertiesWidget::paletteWindowRequested,
+            this, [this](const QString& id) { openPaletteWindow(id); });
+    layerProperties_->setLineDefaultsProvider([this](const QString& role) { return defaultLineStyle(role); });
+    connect(layerTree_, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
+                if (workspaceSyncing_) return;
+                inspectedLayerId_ = current ? current->data(0, Qt::UserRole).toString() : QString();
+                if (layerProperties_) layerProperties_->setLayer(inspectedLayerId_);
             });
 
     layerTree_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -610,6 +953,7 @@ void GridViewerWidget::addBathymetryLayer(const QString& filename)
 
     catBathymetry_->setExpanded(true);
     bathItem_->setExpanded(true);
+    rehostLegacyItems();
 }
 
 void GridViewerWidget::removeBathymetryLayer()
@@ -631,6 +975,7 @@ void GridViewerWidget::removeBathymetryLayer()
 void GridViewerWidget::removeBathymetryLayerItem()
 {
     if (!bathItem_) return;
+    parkLegacyItems();   // hosted children go with their group
     bathIsoAutoItem_ = nullptr;
     bathIsoItem_ = nullptr;
     delete bathItem_;
@@ -663,6 +1008,7 @@ void GridViewerWidget::addResultLayer(const QString& filename)
 
     catResults_->setExpanded(true);
     resultItem_->setExpanded(true);
+    rehostLegacyItems();
 }
 
 void GridViewerWidget::removeResultLayer()
@@ -686,15 +1032,27 @@ void GridViewerWidget::bindWorkspace(Project* project, const QString& viewId)
     workspaceProject_ = project;
     workspaceViewId_ = viewId;
     if (workspaceProject_) {
+        const auto syncMarkers = [this] {
+            mapTools_->setGauges(workspaceProject_->document().gauges());
+            mapTools_->setAnnotations(workspaceProject_->document().annotations());
+        };
+        syncMarkers();
+        connect(workspaceProject_, &Project::projectChanged, this, syncMarkers);
+        if (const auto* view = workspaceProject_->view(workspaceViewId_))
+            mapTools_->setProfilePolyline(view->profilePolyline);
         connect(workspaceProject_, &Project::sharedDataAboutToChange,
                 this, &GridViewerWidget::clearWorkspaceResult);
         connect(workspaceProject_, &Project::layersChanged,
                 this, &GridViewerWidget::syncWorkspaceLayerTree, Qt::QueuedConnection);
         connect(workspaceProject_, &Project::viewChanged, this,
                 [this](const QString& changedView) {
-                    if (changedView == workspaceViewId_) syncWorkspaceLayerTree();
+                    if (!workspaceProject_ || changedView != workspaceViewId_) return;
+                    if (const auto* view = workspaceProject_->view(workspaceViewId_))
+                        mapTools_->setProfilePolyline(view->profilePolyline);
+                    syncWorkspaceLayerTree();
                 }, Qt::QueuedConnection);
     }
+    if (layerProperties_) layerProperties_->bind(project, viewId);
     syncWorkspaceLayerTree();
 }
 
@@ -781,8 +1139,8 @@ bool GridViewerWidget::openStandaloneResult(const QString& path, QString* error)
     activeResultUnits_ = tr("unknown");
     activeResultDescription_ = tr("Standalone preview: %1 | units unknown | physical time unavailable")
         .arg(QFileInfo(path).fileName());
-    resultContextLabel_->setText(activeResultDescription_);
-    resultContextLabel_->setToolTip(tr("This preview is not saved in the project. Select a document result layer to return to its map."));
+    setResultContext(activeResultDescription_,
+        tr("This preview is not saved in the project. Select a document result layer to return to its map."));
     animPlayer_->setSelectedDataset(standaloneResults_.get(), datasetId);
     gradient_->setEnabled(true);
     gradient_->setRange(frame->minVal, frame->maxVal);
@@ -803,6 +1161,7 @@ bool GridViewerWidget::openStandaloneResult(const QString& path, QString* error)
     addResultLayer(tr("Standalone preview: %1").arg(QFileInfo(path).fileName()));
     coordLabel_->setText(tr("Loaded standalone preview (%1x%2)")
                             .arg(frame->rows).arg(frame->cols));
+    emit previewChanged(QFileInfo(path).fileName());
     emit terrainContextChanged();
     if (error) error->clear();
     return true;
@@ -872,16 +1231,20 @@ bool GridViewerWidget::presentWorkspaceResult(
         activeResultDescription_ += tr(" | Duration uses right-endpoint wet intervals");
     if (metadata->datasetType == QStringLiteral("scientific_unreliable_region_mask"))
         activeResultDescription_ += tr(" | 1 marks output without scientific qualification");
-    resultContextLabel_->setText(tr("Selected: %1").arg(activeResultDescription_));
-    resultContextLabel_->setToolTip(tr("Legend, cursor probe and analysis use this selected layer. Other visible layers may be composited on the map."));
+    setResultContext(tr("Selected: %1").arg(activeResultDescription_),
+        tr("Legend, cursor probe and analysis use this selected layer. Other visible layers may be composited on the map."));
     applyingResultPresentation_ = true;
-    presetCombo_->setCurrentText(state.palette);
+    // The layer's own range is the scale here, not limits of an earlier preview.
+    gradient_->setDefinedLimits(std::nullopt);
     gradient_->loadPreset(state.palette);
     gradient_->setRange(state.rangeMinimum.value_or(frame->minVal),
                         state.rangeMaximum.value_or(frame->maxVal));
-    // Workspace palettes/ranges are edited through their persisted layer controls.
-    gradient_->setEnabled(false);
+    // Workspace palettes/ranges persist in the layer; the legend only shows them
+    // and opens the palette window bound to the layer.
+    gradient_->setEnabled(true);
     applyingResultPresentation_ = false;
+    scene_->setDgFieldPalette(state.palette, state.rangeMinimum.value_or(frame->minVal),
+                              state.rangeMaximum.value_or(frame->maxVal));
     scene_->setOverlayData(frame->values, frame->rows, frame->cols,
                            frame->minVal, frame->maxVal);
     profileTool_->setFrameData(frame->values, frame->rows, frame->cols);
@@ -894,10 +1257,11 @@ bool GridViewerWidget::presentWorkspaceResult(
         coastTool_->setEtaMaxData(frame->values, frame->rows, frame->cols);
         if (coastTool_->hasRegion()) coastTool_->updateEtaMaxData();
     }
-    if ((seriesChanged || regionScanPending_) && hasSelection_ && activeCoastSupported_)
-        startRegionScan(selRowMin_, selRowMax_, selColMin_, selColMax_);
+    if ((seriesChanged || regionScanPending_) && coastTool_->hasRegion() && activeCoastSupported_)
+        startRegionScan();
     regionScanPending_ = false;
     coordLabel_->clear();
+    if (layerProperties_) layerProperties_->refresh();
     emit terrainContextChanged();
     return true;
 }
@@ -908,14 +1272,14 @@ void GridViewerWidget::presentWorkspaceResultLoading(const QString& layerId,
     if (!generation) generation = prepareWorkspaceResultPresentation(layerId, dataset, datasetId);
     if (!acceptWorkspaceResultPresentation(layerId, dataset, datasetId, generation)) return;
     cancelBackgroundWork();
-    regionScanPending_ = hasSelection_;
+    regionScanPending_ = coastTool_->hasRegion();
     activeResults_ = dataset;
     activeResultLayerId_ = layerId;
     activeDatasetId_ = datasetId;
     activeFrame_.reset();
     activeCoastSupported_ = false;
     activeResultDescription_ = tr("Loading %1 / %2").arg(dataset->runId(), datasetId);
-    resultContextLabel_->setText(activeResultDescription_);
+    setResultContext(activeResultDescription_);
     profileTool_->clearFrameData();
     coastTool_->clearEtaMaxData();
     scene_->clearOverlay();
@@ -938,6 +1302,7 @@ void GridViewerWidget::clearWorkspaceResult()
     if (standaloneResults_) {
         standaloneResults_.reset();
         removeResultLayerItem();
+        emit previewChanged({});
     }
     profileTool_->clearFrameData();
     profileTool_->setResultContext({}, {});
@@ -945,7 +1310,7 @@ void GridViewerWidget::clearWorkspaceResult()
     scene_->clearOverlay();
     gradient_->setEnabled(true);
     if (grid_ && grid_->isLoaded()) gradient_->setRange(grid_->minValue(), grid_->maxValue());
-    resultContextLabel_->setText(tr("No visible result selected"));
+    setResultContext(tr("No visible result selected"));
     coordLabel_->clear();
     emit terrainContextChanged();
 }
@@ -954,6 +1319,8 @@ void GridViewerWidget::syncWorkspaceLayerTree()
 {
     if (workspaceSyncing_ || !catDocument_) return;
     workspaceSyncing_ = true;
+    // The controls hosted by document layers survive their rebuild.
+    parkLegacyItems();
     qDeleteAll(catDocument_->takeChildren());
     if (!workspaceProject_) {
         workspaceSyncing_ = false;
@@ -993,13 +1360,212 @@ void GridViewerWidget::syncWorkspaceLayerTree()
         parent->addChild(item);
     }
     catDocument_->setExpanded(true);
+    rehostLegacyItems();
     for (QTreeWidgetItem* item : items) {
         if (item->data(0, Qt::UserRole + 1).toString() == QStringLiteral("group"))
             item->setExpanded(true);
     }
-    if (items.contains(view->resultSelection.layerId))
-        layerTree_->setCurrentItem(items.value(view->resultSelection.layerId));
+    // The properties keep the layer being inspected; a new result selection,
+    // or a removed layer, moves them to the selected result (or the terrain).
+    const QString selection = view->resultSelection.layerId;
+    QString inspected = inspectedLayerId_;
+    if (selection != syncedSelection_ || !items.contains(inspected)) inspected = selection;
+    if (!items.contains(inspected)) inspected = paletteTargetLayerId();
+    syncedSelection_ = selection;
+    const QString previous = inspectedLayerId_;
+    inspectedLayerId_ = items.contains(inspected) ? inspected : QString();
+    if (!inspectedLayerId_.isEmpty()) layerTree_->setCurrentItem(items.value(inspectedLayerId_));
+    if (layerProperties_) layerProperties_->setLayer(inspectedLayerId_);
     workspaceSyncing_ = false;
+    if (previous != inspectedLayerId_) emit inspectedLayerChanged(inspectedLayerId_);
+}
+
+void GridViewerWidget::presentLegends(const QVector<LegendRequest>& legends)
+{
+    QHash<QString, const LegendRequest*> byCorner;
+    for (const LegendRequest& legend : legends) {
+        const QString corner = legend.corner.isEmpty() ? QStringLiteral("bottom_right") : legend.corner;
+        byCorner.insert(corner, &legend);   // the layer drawn above wins its corner
+    }
+    const QHash<QString, MapLegend::Corner> corners{
+        {QStringLiteral("top_left"), MapLegend::Corner::TopLeft},
+        {QStringLiteral("top_right"), MapLegend::Corner::TopRight},
+        {QStringLiteral("bottom_left"), MapLegend::Corner::BottomLeft},
+        {QStringLiteral("bottom_right"), MapLegend::Corner::BottomRight}};
+    for (auto it = corners.cbegin(); it != corners.cend(); ++it) {
+        const LegendRequest* request = byCorner.value(it.key());
+        MapLegend* legend = legends_.value(it.key());
+        if (!request) {
+            if (legend) legend->hide();
+            legendLayers_.remove(it.key());
+            continue;
+        }
+        if (!legend) {
+            legend = new MapLegend(view_->viewport());
+            legend->setObjectName(QStringLiteral("mapLegend-") + it.key());
+            legend->setCorner(it.value());
+            const QString corner = it.key();
+            connect(legend, &MapLegend::paletteWindowRequested, this, [this, corner] {
+                openPaletteWindow(legendLayers_.value(corner));
+            });
+            legends_.insert(it.key(), legend);
+        }
+        legendLayers_.insert(it.key(), request->layerId);
+        legend->setScheme(ColorScheme::fromReference(request->palette));
+        legend->setRange(request->minimum, request->maximum);
+        legend->setTitle(request->title);
+        legend->setUnit(request->unit);
+        legend->show();
+        legend->raise();
+    }
+    if (toolHint_) toolHint_->raise();
+}
+
+std::pair<QColor, double> GridViewerWidget::defaultLineStyle(const QString& role) const
+{
+    return lineDefaults_.value(role, {QColor(30, 30, 30), 1.0});
+}
+
+void GridViewerWidget::inspectLayer(const QString& layerId)
+{
+    inspectedLayerId_ = layerId;
+    if (layerProperties_) layerProperties_->setLayer(layerId);
+}
+
+bool GridViewerWidget::presentMapOverlays(const MapOverlayPresentation& overlays, QString* error)
+{
+    if (error) error->clear();
+    const auto colourOf = [](const QJsonObject& style, const QString& key, const QColor& fallback) {
+        const QString text = style.value(key).toString();
+        return QColor::isValidColorName(text) ? QColor::fromString(text) : fallback;
+    };
+    // Line colour and width of each line overlay (the scene's own defaults when
+    // the style names none). Each change redraws a part of the scene: only what differs.
+    const auto line = [this, &colourOf](const QString& role, const QJsonObject& style,
+                                        QColor (GridScene::*colour)() const, void (GridScene::*setColour)(const QColor&),
+                                        double (GridScene::*width)() const, void (GridScene::*setWidth)(double)) {
+        const auto [defaultColour, defaultWidth] = defaultLineStyle(role);
+        const QColor wantedColour = colourOf(style, WorkspaceLayerStyle::LineColor, defaultColour);
+        const double wantedWidth = style.value(WorkspaceLayerStyle::LineWidth).toDouble(defaultWidth);
+        if ((scene_->*colour)() != wantedColour) (scene_->*setColour)(wantedColour);
+        if (std::abs((scene_->*width)() - wantedWidth) > 1e-9) (scene_->*setWidth)(wantedWidth);
+    };
+    line(MapOverlayRole::ComputationalGrid, overlays.gridStyle, &GridScene::subgridColor, &GridScene::setSubgridColor,
+         &GridScene::subgridWidth, &GridScene::setSubgridWidth);
+    line(MapOverlayRole::Shoreline, overlays.shorelineStyle, &GridScene::shorelineColor, &GridScene::setShorelineColor,
+         &GridScene::shorelineWidth, &GridScene::setShorelineWidth);
+    line(MapOverlayRole::HybridLines, overlays.linesStyle, &GridScene::stripSeamColor, &GridScene::setStripSeamColor,
+         &GridScene::stripSeamWidth, &GridScene::setStripSeamWidth);
+    line(MapOverlayRole::HybridMesh, overlays.meshStyle, &GridScene::dgMeshColor, &GridScene::setDgMeshColor,
+         &GridScene::dgMeshWidth, &GridScene::setDgMeshWidth);
+    line(MapOverlayRole::HybridGrid, overlays.cellsStyle, &GridScene::cellGridColor, &GridScene::setCellGridColor,
+         &GridScene::cellGridWidth, &GridScene::setCellGridWidth);
+    scene_->setOverlayOrder(overlays.order);
+    if (computationalMeshAction_->isChecked() != overlays.grid) computationalMeshAction_->setChecked(overlays.grid);
+    if (scene_->showShoreline() != overlays.shoreline) scene_->setShowShoreline(overlays.shoreline);
+    mapTools_->setSourcesZ(overlays.order.value(MapOverlayRole::Sources, 5.0));
+    mapTools_->setSourcesVisible(overlays.sources);
+    if (maskShown_ != overlays.mask) {
+        maskShown_ = overlays.mask;
+        scene_->setShowComputationMask(overlays.mask);
+    }
+
+    // Terrain isolines: a style of the bathymetry layer.
+    const bool isolines = overlays.bathymetryStyle.value(WorkspaceLayerStyle::Isolines).toBool(false);
+    const QColor isolineColour = colourOf(overlays.bathymetryStyle, WorkspaceLayerStyle::IsolineColor, QColor(40, 40, 40));
+    const int isolineCount = overlays.bathymetryStyle.value(WorkspaceLayerStyle::IsolineCount).toInt(10);
+    if (isolines && (isolineCount != isolineCount_ || !isolinesShown_)) {
+        scene_->autoComputeBathIsolineLevels(isolineCount);
+        isolineCount_ = isolineCount;
+    }
+    if (isolineColour != appliedIsolineColour_) {
+        appliedIsolineColour_ = isolineColour;
+        scene_->setBathIsolineColor(isolineColour);
+    }
+    if (isolines != isolinesShown_) scene_->setShowBathIsolines(isolines);
+    isolinesShown_ = isolines;
+
+    bool loaded = true;
+    if (overlays.hybridPath.isEmpty()) {
+        if (!hybridOverlayPath_.isEmpty()) {
+            removeHybridOverlay();
+            hybridOverlayPath_.clear();
+        }
+    } else if (overlays.hybridPath == failedHybridPath_) {
+        // Not retried until the description or the terrain changes; nothing
+        // of another overlay stays on the map meanwhile.
+        loaded = false;
+        if (error) *error = failedHybridReason_;
+        if (!hybridOverlayPath_.isEmpty() || scene_->hybridOverlay()) {
+            removeHybridOverlay();
+            hybridOverlayPath_.clear();
+        }
+    } else if (hybridOverlayPath_ != overlays.hybridPath || !scene_->hybridOverlay()) {
+        QString failure;
+        if (loadHybridOverlay(overlays.hybridPath, &failure)) {
+            hybridOverlayPath_ = overlays.hybridPath;
+        } else {
+            loaded = false;
+            removeHybridOverlay();
+            hybridOverlayPath_.clear();
+            failedHybridPath_ = overlays.hybridPath;
+            failedHybridReason_ = failure;
+            if (error) *error = failure;
+        }
+    }
+    if (loaded && !hybridOverlayPath_.isEmpty()) {
+        hybridStripsAction_->setChecked(overlays.lines);
+        hybridFieldAction_->setChecked(overlays.field);
+        hybridMeshAction_->setChecked(overlays.mesh);
+        hybridGridAction_->setChecked(overlays.cells);
+    }
+    return loaded;
+}
+
+void GridViewerWidget::parkLegacyItems()
+{
+    const auto park = [](QTreeWidgetItem* item, QTreeWidgetItem* home) {
+        if (!item || !home || item->parent() == home) return;
+        if (QTreeWidgetItem* parent = item->parent()) parent->removeChild(item);
+        home->addChild(item);
+    };
+    park(bathIsoItem_, bathItem_);
+    park(sourcesItem_, paramItem_);
+    park(maskItem_, paramItem_);
+}
+
+void GridViewerWidget::rehostLegacyItems()
+{
+    // One tree: isolines belong to the document's terrain layer, sources and
+    // the computation mask to its parameters layer. The old per-file groups stay
+    // hidden unless something could not be placed (or a preview file is open).
+    QTreeWidgetItem* terrain = nullptr;
+    QTreeWidgetItem* parameters = nullptr;
+    std::function<void(QTreeWidgetItem*)> find = [&](QTreeWidgetItem* parent) {
+        for (int index = 0; index < parent->childCount(); ++index) {
+            QTreeWidgetItem* child = parent->child(index);
+            const QString kind = child->data(0, Qt::UserRole + 1).toString();
+            if (!terrain && kind == QStringLiteral("bathymetry")) terrain = child;
+            if (!parameters && kind == QStringLiteral("parameters")) parameters = child;
+            find(child);
+        }
+    };
+    if (workspaceProject_) find(catDocument_);
+    const QSignalBlocker blocker(layerTree_);
+    const auto host = [](QTreeWidgetItem* item, QTreeWidgetItem* layer) {
+        if (!item || !layer || item->parent() == layer) return;
+        if (QTreeWidgetItem* parent = item->parent()) parent->removeChild(item);
+        item->setFlags(item->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled));
+        layer->addChild(item);
+    };
+    host(bathIsoItem_, terrain);
+    host(sourcesItem_, parameters);
+    host(maskItem_, parameters);
+    if (terrain) terrain->setExpanded(true);
+    if (parameters) parameters->setExpanded(true);
+    catBathymetry_->setHidden(workspaceProject_ && (!bathItem_ || (terrain && bathItem_->childCount() == 0)));
+    catParameters_->setHidden(workspaceProject_ && (!paramItem_ || (parameters && paramItem_->childCount() == 0)));
+    catResults_->setHidden(workspaceProject_ && !resultItem_);
 }
 
 void GridViewerWidget::persistWorkspaceLayerOrder()
@@ -1051,6 +1617,7 @@ void GridViewerWidget::restoreView(const QPointF& center, const double zoom)
     view_->scale(zoom, zoom);
     view_->centerOn(center);
     restoringCamera_ = false;
+    reportMapViewport();
 }
 
 void GridViewerWidget::removeResultLayerItem()
@@ -1082,23 +1649,17 @@ void GridViewerWidget::addParameterLayer(const QString& filename)
     maskItem_->setIcon(0, colorIcon(QColor(0, 200, 0)));
     maskItem_->setFlags(maskItem_->flags() | Qt::ItemIsUserCheckable);
 
-    subgridItem_ = new QTreeWidgetItem(paramItem_);
-    subgridItem_->setText(0, tr("Computational mesh / grid lines"));
-    subgridItem_->setCheckState(0, computationalMeshAction_->isChecked() ? Qt::Checked : Qt::Unchecked);
-    subgridItem_->setIcon(0, colorIcon(Qt::yellow));
-    subgridItem_->setFlags(subgridItem_->flags() | Qt::ItemIsUserCheckable);
-    subgridItem_->setToolTip(0, tr("Double-click to change color"));
-
     catParameters_->setExpanded(true);
     paramItem_->setExpanded(true);
+    rehostLegacyItems();
 }
 
 void GridViewerWidget::removeParameterLayer()
 {
     if (!paramItem_) return;
+    parkLegacyItems();   // hosted children go with their group
     sourcesItem_ = nullptr;
     maskItem_ = nullptr;
-    subgridItem_ = nullptr;
     delete paramItem_;
     paramItem_ = nullptr;
 
@@ -1135,6 +1696,8 @@ void GridViewerWidget::onLayerItemChanged(QTreeWidgetItem* item, int)
     else if (item == sourcesItem_)   mapTools_->setSourcesVisible(on);
     else if (item == maskItem_)      scene_->setShowComputationMask(on);
     else if (item == subgridItem_)   computationalMeshAction_->setChecked(on);
+    else if (item == shorelineItem_) scene_->setShowShoreline(on);
+    else if (QAction* overlay = overlayItems_.value(item)) overlay->setChecked(on);
 }
 
 void GridViewerWidget::onLayerItemDoubleClicked(QTreeWidgetItem* item, int)
@@ -1193,13 +1756,21 @@ void GridViewerWidget::onLayerTreeContextMenu(QPoint pos)
                         workspaceProject_->setLayerState(workspaceViewId_, original);
                     });
                 QMenu* palette = menu.addMenu(tr("Palette"));
-                for (const QString& value : {
-                         QStringLiteral("ocean"), QStringLiteral("terrain"),
-                         QStringLiteral("diverging"), QStringLiteral("hot")}) {
-                    palette->addAction(value, this, [this, original, value]() mutable {
-                        original.palette = value;
-                        workspaceProject_->setLayerState(workspaceViewId_, original);
-                    });
+                palette->addAction(tr("Palette window..."), this, [this, workspaceLayerId]() {
+                    openPaletteWindow(workspaceLayerId);
+                });
+                palette->addSeparator();
+                const auto& catalog = ColorSchemeCatalog::instance();
+                const QString current = catalog.nameOfReference(original.palette);
+                for (const QString& name : catalog.names()) {
+                    const QString reference = catalog.referenceOf(name);
+                    auto* action = palette->addAction(ColorSchemePreviewIcon(name), name, this,
+                        [this, original, reference]() mutable {
+                            original.palette = reference;
+                            workspaceProject_->setLayerState(workspaceViewId_, original);
+                        });
+                    action->setCheckable(true);
+                    action->setChecked(name == current);
                 }
                 menu.addAction(tr("Set Palette Range..."), this,
                     [this, original]() mutable {
@@ -1251,6 +1822,11 @@ void GridViewerWidget::onLayerTreeContextMenu(QPoint pos)
         }
     }
 
+    if (hybridItem_ && (item == hybridItem_ || item->parent() == hybridItem_)) {
+        menu.addAction(tr("Remove MC/DG overlay"), this, [this] { removeHybridOverlay(); });
+        menu.exec(layerTree_->viewport()->mapToGlobal(pos));
+        return;
+    }
     if (item == bathItem_ || item == catBathymetry_) {
         if (bathItem_) {
             menu.addAction(tr("Remove"), this, [this]() {
@@ -1277,8 +1853,16 @@ void GridViewerWidget::onLayerTreeContextMenu(QPoint pos)
 
 void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename)
 {
+    if (canvasTool_ != CanvasTool::Pan) cancelActiveTool();
     clearSelection();
     grid_ = grid;
+    // Another terrain may fit an overlay that did not fit the previous one, and
+    // the shown one may not fit the new terrain: the next presentation checks again.
+    failedHybridPath_.clear();
+    if (!hybridOverlayPath_.isEmpty()) {
+        removeHybridOverlay();
+        hybridOverlayPath_.clear();
+    }
     mapTools_->setGridDataset(grid);
     scene_->setGridDataset(grid);
     profileTool_->setGridDataset(grid);
@@ -1312,8 +1896,17 @@ void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename
 
         scene_->rebuildRaster();
         view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
+        reportMapViewport();
     }
     emit terrainContextChanged();
+}
+
+void GridViewerWidget::reportMapViewport()
+{
+    // The OSM tiles follow what the map shows and how closely.
+    if (!view_ || !scene_ || !view_->viewport()) return;
+    scene_->setVisibleArea(view_->mapToScene(view_->viewport()->rect()).boundingRect(),
+                           viewZoom() * view_->viewport()->devicePixelRatioF());
 }
 
 bool GridViewerWidget::terrainEditingPresentation() const
@@ -1331,7 +1924,14 @@ void GridViewerWidget::setTerrainEditingPresentation(const bool allowed)
 
 void GridViewerWidget::setBuildingMapStatus(const QString& text)
 {
+    if (buildingMapStatus_->text() == text) return;
     buildingMapStatus_->setText(text);
+    // Building tools explain themselves by their tooltips and the map hint.
+    if (auto* tools = qobject_cast<QToolBar*>(buildingMapTools_->toolsWidget())) tools->setToolTip(text);
+    if (toolGroup_ == MapToolGroup::Buildings) {
+        dismissedToolHint_.clear();
+        refreshToolHint();
+    }
 }
 
 void GridViewerWidget::setResultDataset(ResultDataset* results)
@@ -1345,6 +1945,7 @@ void GridViewerWidget::setResultDataset(ResultDataset* results)
 
 void GridViewerWidget::setParameterSet(ParameterSet* params, const QString& filename)
 {
+    mapParameters_ = params;
     mapTools_->setParameterSet(params);
     scene_->setParameterSet(params);
     if (params) {
@@ -1473,7 +2074,6 @@ void GridViewerWidget::updateStatusLabel(QPointF scenePos)
 
 void GridViewerWidget::clearSelection() {
     cancelBackgroundWork();
-    hasSelection_ = false;
 
     if (scene_) {
         scene_->clearSelectionRegion();
@@ -1487,12 +2087,12 @@ void GridViewerWidget::clearSelection() {
 // Scans every frame over the selected region for the largest |eta|, so the
 // histogram keeps one scale across the whole animation instead of rescaling per
 // frame. Runs off the GUI thread: it parses each frame from disk.
-void GridViewerWidget::startRegionScan(int rowMin, int rowMax, int colMin, int colMax)
+void GridViewerWidget::startRegionScan()
 {
     cancelBackgroundWork();
 
     ResultDataset* scanDataset = activeResults_ ? activeResults_.data() : results_;
-    if (!scanDataset || !scanDataset->isLoaded() || !coastTool_ ||
+    if (!scanDataset || !scanDataset->isLoaded() || !coastTool_ || !coastTool_->hasRegion() ||
         (activeResults_ && !activeCoastSupported_)) {
         return;
     }
@@ -1511,8 +2111,9 @@ void GridViewerWidget::startRegionScan(int rowMin, int rowMax, int colMin, int c
     }
 
     regionScan_ = QtConcurrent::run(
-        [requests = std::move(requests), cancelled, rowMin, rowMax, colMin, colMax]() {
+        [requests = std::move(requests), cancelled, polygon = coastTool_->polygon()]() {
             double globalMax = 0;
+            const QRectF bounds = polygon.boundingRect();
             LoadControl control;
             control.cancelled = [cancelled]() { return cancelled->load(); };
 
@@ -1526,19 +2127,20 @@ void GridViewerWidget::startRegionScan(int rowMin, int rowMax, int colMin, int c
                 // An all-zero frame cannot hold the largest |eta|.
                 if (frame->maxVal == 0 && frame->minVal == 0) continue;
 
-                for (int r = rowMin; r <= rowMax; ++r) {
-                    for (int c = colMin; c <= colMax; ++c) {
+                const QRect cells = CoastHistogramTool::cellBounds(bounds, frame->rows, frame->cols);
+                for (int r = cells.top(); r <= cells.bottom(); ++r) {
+                    if (cancelled->load()) return 0.0;
+                    for (int c = cells.left(); c <= cells.right(); ++c) {
                         if ((c & 4095) == 0 && cancelled->load()) return 0.0;
-                        if (r >= frame->rows || c >= frame->cols) {
-                            continue;
-                        }
 
                         const size_t idx = static_cast<size_t>(r) * frame->cols + c;
                         if (idx >= frame->values.size()) {
                             continue;
                         }
 
-                        globalMax = std::max(globalMax, std::abs(frame->values[idx]));
+                        const double candidate = std::abs(frame->values[idx]);
+                        if (candidate > globalMax && CoastHistogramTool::containsCell(polygon, r, c))
+                            globalMax = candidate;
                     }
                 }
             }
@@ -1606,7 +2208,281 @@ void GridViewerWidget::onResultSourceChanged()
 
     // Re-arm against the frames now loaded, so the selection keeps a scale
     // measured over the whole animation rather than one frame.
-    if (hasSelection_) {
-        startRegionScan(selRowMin_, selRowMax_, selColMin_, selColMax_);
+    if (coastTool_->hasRegion()) {
+        startRegionScan();
     }
+}
+
+// ── Opening results (File menu) ─────────────────────────────────────────────
+
+void GridViewerWidget::openResultPackageDialog()
+{
+    ApplicationStateRepository state;
+    const QString last = state.lastDirectory(PersistentDialogDirectory::ResultDirectory);
+    const QString dir = QFileDialog::getExistingDirectory(this, tr("Open Result Package"), last);
+    if (dir.isEmpty() || !results_) return;
+    state.setLastDirectory(PersistentDialogDirectory::ResultDirectory, dir);
+    // A document window adds the package as layers.
+    if (workspaceProject_) {
+        emit resultPackageOpenRequested(dir, {});
+        return;
+    }
+    // A scan may still be reading the dataset that is about to be re-indexed underneath it.
+    cancelBackgroundWork();
+    // Tell ResultDataset about grid dimensions for auto-transpose.
+    if (grid_ && grid_->isLoaded()) results_->setExpectedGridDims(grid_->rows(), grid_->cols());
+    coordLabel_->setText(tr("Scanning %1...").arg(dir));
+    QString loadError;
+    if (!results_->loadRunPackage(dir, {}, &loadError)) {
+        coordLabel_->setText(tr("Rejected result package: %1").arg(loadError));
+        QMessageBox::warning(this, tr("Rejected result package"), loadError);
+        return;
+    }
+    if (standaloneResults_) clearWorkspaceResult();
+    animPlayer_->setResultDataset(results_);
+    addResultLayer(QFileInfo(dir).fileName() + tr(" (%1 frames)").arg(results_->frameCount()));
+    coordLabel_->setText(tr("Loaded: %1 frames from %2")
+        .arg(results_->frameCount()).arg(QFileInfo(dir).fileName()));
+    // Loading a directory does not move the animation player off frame 0, so
+    // nothing emits frameChanged and nothing would repaint: the map would keep
+    // showing the previous result set while the tools showed this one.
+    showFirstResultFrame();
+    // These are different frames, so any scale measured over the previous
+    // result set no longer describes them.
+    onResultSourceChanged();
+}
+
+void GridViewerWidget::openResultFileDialog()
+{
+    // Standalone files are unsaved previews owned by this window.
+    ApplicationStateRepository state;
+    const QString last = state.lastDirectory(PersistentDialogDirectory::ResultFile);
+    const QString path = QFileDialog::getOpenFileName(this, tr("Open Result File (Preview)"), last,
+        tr("Text Files (*.txt);;All Files (*)"));
+    if (path.isEmpty()) return;
+    QString error;
+    if (!openStandaloneResult(path, &error)) {
+        QMessageBox::warning(this, tr("Rejected result file"), error);
+        return;
+    }
+    state.setLastDirectory(PersistentDialogDirectory::ResultFile, QFileInfo(path).absolutePath());
+}
+
+// ── Palette window and combined-computation overlay ─────────────────────────
+
+std::optional<WorkspaceLayerState> GridViewerWidget::workspaceLayerState(const QString& layerId) const
+{
+    if (!workspaceProject_ || layerId.isEmpty()) return std::nullopt;
+    const WorkspaceViewState* view = workspaceProject_->view(workspaceViewId_);
+    if (!view) return std::nullopt;
+    for (const WorkspaceLayerState& state : view->layers)
+        if (state.layerId == layerId) return state;
+    return std::nullopt;
+}
+
+void GridViewerWidget::openPaletteWindow(const QString& requestedLayerId)
+{
+    ColorSchemeEditContext context;
+    const QString layerId = requestedLayerId.isEmpty() ? paletteTargetLayerId() : requestedLayerId;
+    const std::optional<WorkspaceLayerState> state = workspaceLayerState(layerId);
+    if (state) {
+        const WorkspaceLayerData* layer = workspaceProject_->document().layer(layerId);
+        context.propertyName = layer && !layer->name.isEmpty() ? layer->name : layerId;
+        context.paletteReference = state->palette;
+        if (state->rangeMinimum && state->rangeMaximum)
+            context.definedLimits = ValueRange{*state->rangeMinimum, *state->rangeMaximum};
+        if (layerId == activeResultLayerId_ && activeFrame_) {
+            context.dataLow = activeFrame_->minVal;
+            context.dataHigh = activeFrame_->maxVal;
+            context.unit = activeResultUnits_;
+        } else if (layer && layer->kind == WorkspaceLayerKind::Bathymetry && grid_ && grid_->isLoaded()) {
+            // Water cells are positive depths.
+            context.dataLow = 0.0;
+            context.dataHigh = grid_->maxValue();
+            context.unit = QStringLiteral("m");
+        }
+        const QPointer<Project> project = workspaceProject_;
+        const QPointer<GridViewerWidget> self(this);
+        const QString viewId = workspaceViewId_;
+        context.apply = [project, self, viewId, layerId](const ColorSchemeChoice& choice) {
+            if (!project) return;
+            const WorkspaceViewState* view = project->view(viewId);
+            if (!view) return;
+            for (WorkspaceLayerState changed : view->layers) {
+                if (changed.layerId != layerId) continue;
+                changed.palette = choice.reference;
+                changed.rangeMinimum = choice.limits ? std::optional<double>(choice.limits->first) : std::nullopt;
+                changed.rangeMaximum = choice.limits ? std::optional<double>(choice.limits->second) : std::nullopt;
+                QString error;
+                // Returns at once: the change replaces the document `view` points into.
+                if (!project->setLayerState(viewId, changed, &error) && self)
+                    QMessageBox::warning(self, tr("Palette"), tr("The palette was not applied: %1").arg(error));
+                return;
+            }
+        };
+    } else {
+        // Standalone preview or the legacy viewer: the legend's scheme colours it.
+        context.propertyName = activeResultDescription_.isEmpty() ? tr("Map") : activeResultDescription_;
+        context.paletteReference = gradient_->paletteReference();
+        if (activeFrame_) {
+            context.dataLow = activeFrame_->minVal;
+            context.dataHigh = activeFrame_->maxVal;
+        } else if (grid_ && grid_->isLoaded()) {
+            context.dataLow = grid_->minValue();
+            context.dataHigh = grid_->maxValue();
+        }
+        if (gradient_->hasDefinedLimits())
+            context.definedLimits = ValueRange{gradient_->rangeMin(), gradient_->rangeMax()};
+        const QPointer<GradientEditor> legend = gradient_;
+        const QPointer<GridScene> scene = scene_;
+        context.apply = [legend, scene](const ColorSchemeChoice& choice) {
+            if (!legend) return;
+            legend->setScheme(choice.scheme);
+            legend->setDefinedLimits(choice.limits);
+            if (scene && choice.limits) scene->setDgFieldPalette(choice.reference, choice.limits->first, choice.limits->second);
+        };
+    }
+    ColorSchemeDialog dialog(std::move(context), this);
+    dialog.exec();
+}
+
+void GridViewerWidget::setupHybridActions()
+{
+    // The layer tree shows these as the layers of an opened MC/DG overlay.
+    const auto toggle = [this](const QString& text, const QString& name, bool checked,
+                               void (GridScene::*setter)(bool)) {
+        auto* action = new QAction(text, this);
+        action->setObjectName(name);
+        action->setCheckable(true);
+        action->setChecked(checked);
+        action->setEnabled(false);
+        connect(action, &QAction::toggled, this, [this, setter, action](bool on) {
+            (scene_->*setter)(on);
+            if (QTreeWidgetItem* item = overlayItems_.key(action)) {
+                const QSignalBlocker blocker(layerTree_);
+                item->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
+            }
+        });
+        return action;
+    };
+    hybridStripsAction_ = toggle(tr("Lines (MC / DG)"), QStringLiteral("hybridStrips"), true, &GridScene::setShowStrips);
+    hybridMeshAction_ = toggle(tr("DG mesh"), QStringLiteral("hybridMesh"), false, &GridScene::setShowDgMesh);
+    hybridGridAction_ = toggle(tr("MC grid (zoom in)"), QStringLiteral("hybridGrid"), false, &GridScene::setShowCellGrid);
+    hybridFieldAction_ = toggle(tr("DG field on its triangles"), QStringLiteral("hybridField"), true, &GridScene::setShowDgField);
+}
+
+void GridViewerWidget::openHybridOverlayDialog()
+{
+    ApplicationStateRepository state;
+    const QString path = QFileDialog::getOpenFileName(this, tr("Open MC/DG Overlay"),
+        state.lastDirectory(PersistentDialogDirectory::ResultDirectory),
+        tr("MC/DG overlay (*.json);;All Files (*)"));
+    if (path.isEmpty()) return;
+    QString error;
+    // In a project the overlay becomes its layers (kept with the project).
+    if (workspaceProject_) {
+        auto overlay = LoadHybridOverlay(path, &error);
+        if (!overlay) {
+            QMessageBox::warning(this, tr("MC/DG overlay"), error);
+            return;
+        }
+        const QString title = overlay->title.isEmpty() ? QFileInfo(path).completeBaseName() : overlay->title;
+        if (workspaceProject_->addMapOverlayLayers(path, tr("MC/DG: %1").arg(title), &error).isEmpty())
+            QMessageBox::warning(this, tr("MC/DG overlay"), error);
+        return;
+    }
+    if (!loadHybridOverlay(path, &error))
+        QMessageBox::warning(this, tr("MC/DG overlay"), error);
+}
+
+void GridViewerWidget::removeHybridOverlay()
+{
+    scene_->setHybridOverlay(nullptr);
+    for (QAction* action : {hybridStripsAction_, hybridMeshAction_, hybridGridAction_, hybridFieldAction_})
+        action->setEnabled(false);
+    if (hybridItem_) {
+        for (int index = 0; index < hybridItem_->childCount(); ++index) overlayItems_.remove(hybridItem_->child(index));
+        delete hybridItem_;
+        hybridItem_ = nullptr;
+    }
+}
+
+bool GridViewerWidget::loadHybridOverlay(const QString& path, QString* error)
+{
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    auto overlay = LoadHybridOverlay(path, error);
+    QApplication::restoreOverrideCursor();
+    if (!overlay) return false;
+    if (grid_ && grid_->isLoaded() && (grid_->rows() != overlay->rows || grid_->cols() != overlay->columns)) {
+        if (error) *error = tr("The overlay is for a %1 x %2 grid, the open bathymetry is %3 x %4.")
+            .arg(overlay->rows).arg(overlay->columns).arg(grid_->rows()).arg(grid_->cols());
+        return false;
+    }
+    if (grid_ && grid_->isLoaded() && grid_->isGeoreferenced() && overlay->georeference) {
+        const auto& [xll, yll, cell] = *overlay->georeference;
+        const double tolerance = std::max(1e-9, cell * 1e-6);
+        if (std::abs(grid_->xllCorner() - xll) > tolerance || std::abs(grid_->yllCorner() - yll) > tolerance ||
+            std::abs(grid_->cellSize() - cell) > tolerance) {
+            if (error) *error = tr("The overlay belongs to another georeference (xllcorner %1, yllcorner %2, cellsize %3) "
+                                   "than the open bathymetry.").arg(xll, 0, 'g', 12).arg(yll, 0, 'g', 12).arg(cell, 0, 'g', 12);
+            return false;
+        }
+    }
+    scene_->setHybridOverlay(std::move(overlay));
+    for (QAction* action : {hybridStripsAction_, hybridMeshAction_, hybridGridAction_, hybridFieldAction_})
+        action->setEnabled(true);
+    // Keep the toggles and the scene in step after a reload.
+    scene_->setShowStrips(hybridStripsAction_->isChecked());
+    scene_->setShowDgMesh(hybridMeshAction_->isChecked());
+    scene_->setShowCellGrid(hybridGridAction_->isChecked());
+    scene_->setShowDgField(hybridFieldAction_->isChecked());
+    // The overlay and its parts are layers of the "Map overlays" group.
+    const QSignalBlocker blocker(layerTree_);
+    if (!hybridItem_) {
+        hybridItem_ = new QTreeWidgetItem(catOverlays_);
+        hybridItem_->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        for (QAction* action : {hybridStripsAction_, hybridFieldAction_, hybridMeshAction_, hybridGridAction_}) {
+            auto* item = new QTreeWidgetItem(hybridItem_);
+            item->setText(0, action->text());
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+            overlayItems_.insert(item, action);
+        }
+    }
+    const QString title = scene_->hybridOverlay()->title;
+    hybridItem_->setText(0, tr("MC/DG: %1").arg(title.isEmpty() ? QFileInfo(path).completeBaseName() : title));
+    hybridItem_->setToolTip(0, tr("%1\nRight-click to remove the overlay.").arg(QDir::toNativeSeparators(path)));
+    for (int index = 0; index < hybridItem_->childCount(); ++index) {
+        QTreeWidgetItem* item = hybridItem_->child(index);
+        item->setCheckState(0, overlayItems_.value(item)->isChecked() ? Qt::Checked : Qt::Unchecked);
+    }
+    hybridItem_->setExpanded(true);
+    catOverlays_->setExpanded(true);
+    return true;
+}
+
+QString GridViewerWidget::paletteTargetLayerId() const
+{
+    if (!activeResultLayerId_.isEmpty()) return activeResultLayerId_;
+    // A standalone preview is coloured by the legend itself.
+    if (!workspaceProject_ || standaloneResults_) return {};
+    const WorkspaceViewState* view = workspaceProject_->view(workspaceViewId_);
+    if (!view) return {};
+    for (const WorkspaceLayerState& state : view->layers) {
+        const WorkspaceLayerData* layer = workspaceProject_->document().layer(state.layerId);
+        if (layer && layer->kind == WorkspaceLayerKind::Bathymetry && state.visible) return state.layerId;
+    }
+    return {};
+}
+
+void GridViewerWidget::showBathymetryLegend(const QString& palette, const std::optional<double> minimum,
+                                            const std::optional<double> maximum)
+{
+    // A selected result or a preview owns the legend.
+    if (!activeResultLayerId_.isEmpty() || standaloneResults_ || !grid_ || !grid_->isLoaded()) return;
+    applyingResultPresentation_ = true;
+    gradient_->setDefinedLimits(std::nullopt);
+    gradient_->loadPreset(palette);
+    gradient_->setRange(minimum.value_or(0.0), maximum.value_or(grid_->maxValue()));
+    applyingResultPresentation_ = false;
+    if (layerProperties_) layerProperties_->refresh();
 }

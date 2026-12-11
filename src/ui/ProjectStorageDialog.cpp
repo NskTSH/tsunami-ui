@@ -12,9 +12,12 @@ ProjectStorageDialog::ProjectStorageDialog(const ProjectStorageMode current, QWi
     setWindowTitle(tr("Project data storage"));
     setMinimumWidth(460);
     auto* layout = new QVBoxLayout(this);
-    layout->addWidget(new QLabel(tr("Choose how to store data in this project:")));
+    auto* prompt = new QLabel(tr("Choose how to store data in this project:"));
+    prompt->setWordWrap(true);
+    layout->addWidget(prompt);
     mode_ = new QComboBox;
     mode_->setObjectName(QStringLiteral("projectStorageMode"));
+    mode_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     mode_->addItem(tr("External file links"), static_cast<int>(ProjectStorageMode::ExternalLinks));
     mode_->addItem(tr("Include input data; link results"), static_cast<int>(ProjectStorageMode::Hdf5EmbeddedInputs));
     mode_->addItem(tr("Include input data and results"), static_cast<int>(ProjectStorageMode::Hdf5EmbeddedAll));
@@ -49,18 +52,17 @@ void ProjectStorageDialog::updateDescription()
     switch (selectedMode()) {
     case ProjectStorageMode::ExternalLinks:
         description_->setText(tr("Store workspace settings and relative links to data files. "
-            "The project stays small. Move linked data together with the project, "
-            "or select replacement files when opening it elsewhere."));
+            "Move linked data, including MC/DG descriptions and tables, together with the project."));
         break;
     case ProjectStorageMode::EmbeddedInputs:
     case ProjectStorageMode::Hdf5EmbeddedInputs:
-        description_->setText(tr("Store bathymetry, the saved scenario, meshes and its input files "
+        description_->setText(tr("Store bathymetry, the saved scenario, MC/DG overlays and other input files "
             "inside the project. Result packages remain external links. "
             "Use this to transfer the calculation setup without large result archives."));
         break;
     case ProjectStorageMode::EmbeddedAll:
     case ProjectStorageMode::Hdf5EmbeddedAll:
-        description_->setText(tr("Store input data and all connected result packages inside one project file. "
+        description_->setText(tr("Store input data, MC/DG overlays and all connected result packages inside one project file. "
             "These datasets can be opened after their original files are removed. "
             "Saving and opening large projects may take time; both operations can be cancelled."));
         break;

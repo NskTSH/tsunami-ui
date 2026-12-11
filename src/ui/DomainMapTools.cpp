@@ -10,11 +10,13 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineF>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -43,19 +45,44 @@ private:
 DomainMapTools::DomainMapTools(QGraphicsView* view, QGraphicsScene* scene, QObject* parent)
     : QObject(parent), view_(view), scene_(scene)
 {
-    toolbar_ = new QToolBar(tr("Domain regions")); toolbar_->setObjectName("domainMapTools");
-    targets_ = new QComboBox; targets_->setObjectName("domainMapTarget"); toolbar_->addWidget(targets_);
-    const auto action = [this](const QString& label, const char* name, const auto& callback, bool editing) {
-        auto* value = toolbar_->addAction(label); value->setObjectName(QString::fromLatin1(name));
+    toolbar_ = new QToolBar(tr("Domain tools")); toolbar_->setObjectName("domainMapTools");
+    toolbar_->setMovable(false); toolbar_->setFloatable(false);
+    targets_ = new QComboBox(toolbar_); targets_->setObjectName("domainMapTarget");
+    targets_->hide();
+    targetAction_ = toolbar_->addAction(tr("Choose region to edit"));
+    targetAction_->setObjectName(QStringLiteral("domainMapChooseTarget"));
+    auto* targetButton = toolbar_->widgetForAction(targetAction_);
+    auto* targetMenu = new QMenu(targetButton);
+    connect(targetAction_, &QAction::triggered, this, [this, targetButton, targetMenu] {
+        targetMenu->clear();
+        for (int index = 0; index < targets_->count(); ++index) {
+            const QString id = targets_->itemData(index).toString();
+            auto* item = targetMenu->addAction(targets_->itemText(index), this,
+                                              [this, id] {
+                const int current = targets_->findData(id);
+                if (current >= 0) targets_->setCurrentIndex(current);
+            });
+            item->setCheckable(true);
+            item->setChecked(index == targets_->currentIndex());
+        }
+        targetMenu->popup(targetButton->mapToGlobal(QPoint(targetButton->width(), 0)));
+    });
+    // The modes are shown; Finish and Cancel appear on the map while a tool is
+    // active (and answer Enter and Esc).
+    const auto action = [this](const QString& label, const char* name, const auto& callback, bool editing,
+                               bool shown, std::optional<Mode> mode = std::nullopt) {
+        auto* value = new QAction(label, toolbar_); value->setObjectName(QString::fromLatin1(name));
         connect(value, &QAction::triggered, this, callback); if (editing) actions_.append(value);
+        if (shown) toolbar_->addAction(value);
+        if (mode) { value->setCheckable(true); modeActions_.append({value, *mode}); }
     };
-    action(tr("Navigate"), "domainMapNavigate", [this] { cancelInteraction(); }, false);
-    action(tr("Draw ROI"), "domainMapDraw", [this] { setMode(Mode::Draw); }, true);
-    action(tr("Move ROI"), "domainMapMove", [this] { setMode(Mode::Move); }, true);
-    action(tr("Resize ROI"), "domainMapResize", [this] { setMode(Mode::Resize); }, true);
-    action(tr("Finish"), "domainMapFinish", [this] { finishInteraction(); }, true);
-    action(tr("Cancel"), "domainMapCancel", [this] { cancelInteraction(); }, false);
-    status_ = new QLabel; status_->setObjectName("domainMapStatus"); status_->setWordWrap(true); toolbar_->addWidget(status_);
+    action(tr("Navigate"), "domainMapNavigate", [this] { cancelInteraction(); }, false, false);
+    action(tr("Draw ROI"), "domainMapDraw", [this] { setMode(Mode::Draw); }, true, true, Mode::Draw);
+    action(tr("Move ROI"), "domainMapMove", [this] { setMode(Mode::Move); }, true, true, Mode::Move);
+    action(tr("Resize ROI"), "domainMapResize", [this] { setMode(Mode::Resize); }, true, true, Mode::Resize);
+    action(tr("Finish"), "domainMapFinish", [this] { finishInteraction(); }, true, false);
+    action(tr("Cancel"), "domainMapCancel", [this] { cancelInteraction(); }, false, false);
+    status_ = new QLabel(toolbar_); status_->setObjectName("domainMapStatus"); status_->hide();
     connect(targets_, &QComboBox::currentIndexChanged, this, [this] {
         const QString id = targets_->currentData().toString();
         if (!setSelectedId(id)) { const QSignalBlocker blocker(targets_); targets_->setCurrentIndex(targets_->findData(selectedId_)); }
@@ -71,9 +98,15 @@ DomainMapTools::~DomainMapTools()
 }
 QWidget* DomainMapTools::toolsWidget() const { return toolbar_.data(); }
 QString DomainMapTools::statusText() const { return status_ ? status_->text() : QString(); }
-void DomainMapTools::setDiagnostic(const QString& text) { if (status_) status_->setText(text); }
+void DomainMapTools::setDiagnostic(const QString& text) { setStatus(text); }
+void DomainMapTools::setStatus(const QString& text)
+{
+    if (status_) status_->setText(text);
+    for (const auto& [action, mode] : modeActions_) if (action) { const QSignalBlocker blocker(action); action->setChecked(mode_ == mode); }
+    emit toolStateChanged();
+}
 bool DomainMapTools::fail(QString* error, const QString& message)
-{ if (error) *error = message; if (status_) status_->setText(message); emit validationFailed(message); return false; }
+{ if (error) *error = message; setStatus(message); emit validationFailed(message); return false; }
 const DomainMapTools::Region* DomainMapTools::selected() const
 {
     for (const auto& region : regions_) if (region.id == selectedId_) return &region;
@@ -85,6 +118,7 @@ void DomainMapTools::updateActions()
 {
     for (const auto& action : actions_) if (action) action->setEnabled(editingAvailable());
     if (targets_) targets_->setEnabled(editable_ && !suspended_);
+    if (targetAction_) targetAction_->setEnabled(editable_ && !suspended_ && targets_->count() > 0);
 }
 void DomainMapTools::setContext(GridDataset* grid, const QVector<Region>& regions, bool editable, bool preservePending)
 {
@@ -141,7 +175,7 @@ bool DomainMapTools::setMode(Mode mode, QString* error)
     if (!editingAvailable()) return fail(error, tr("The source context changed while activating ROI tools. Verify the displayed source again."));
     if (hasPendingInteraction()) return fail(error, tr("Finish or cancel the pending ROI first."));
     mode_ = mode; if (view_) { view_->viewport()->setCursor(Qt::CrossCursor); view_->setFocus(); }
-    if (status_) status_->setText(tr("Drag a cell-aligned rectangle, its interior to move, or a corner to resize. Esc cancels."));
+    setStatus(tr("Drag a cell-aligned rectangle, its interior to move, or a corner to resize. Esc cancels."));
     refreshOverlay(); return true;
 }
 QPoint DomainMapTools::parentPosition(const Region& region, const QPointF& scene) const
@@ -204,13 +238,14 @@ void DomainMapTools::cancelInteraction()
 {
     const bool pending = hasPendingInteraction(); if(pending)emit proposalEdited(); original_.reset(); proposal_.reset(); dragging_ = false; suspended_ = false; mode_ = Mode::Navigate;
     if (view_) view_->viewport()->unsetCursor();
-    if (status_) status_->clear();
+    setStatus({});
     if (pending) emit interactionChanged(false);
     updateActions(); refreshOverlay();
 }
 bool DomainMapTools::eventFilter(QObject* watched, QEvent* event)
 {
-    if (!view_ || (watched != view_ && watched != view_->viewport())) return QObject::eventFilter(watched, event);
+    if (mapInputPaused_ || !view_ || (watched != view_ && watched != view_->viewport()))
+        return QObject::eventFilter(watched, event);
     if (event->type() == QEvent::KeyPress && mode_ != Mode::Navigate) {
         auto* key = static_cast<QKeyEvent*>(event);
         if (key->key() == Qt::Key_Escape) { cancelInteraction(); return true; }

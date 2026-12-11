@@ -17,8 +17,10 @@
 #include <windows.h>
 #endif
 
+// No apostrophe in this message: moc tokenizes skipped lines, reads it as an
+// unterminated character literal and then finds no Q_OBJECT class at all.
 #ifndef NSKTSH_TEST_RASTER_CLOSE_CHILD
-#error Bind the dedicated child target's exact absolute target-file path.
+#error Bind the exact absolute target-file path of the dedicated child target.
 #endif
 
 namespace {

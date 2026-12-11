@@ -11,6 +11,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <cmath>
 #include <limits>
 
@@ -23,64 +24,69 @@ AnimationPlayer::AnimationPlayer(QWidget* parent)
 
 void AnimationPlayer::setupUI()
 {
-    auto* layout = new QVBoxLayout(this);
+    // One slim row under the map: transport, the time slider, the frame/time,
+    // speed, how frames are paced and Loop.
+    auto* row = new QHBoxLayout(this);
+    row->setContentsMargins(4, 2, 4, 2);
+    row->setSpacing(4);
 
-    // Transport controls
-    auto* transport = new QHBoxLayout;
-
-    stepBackBtn_ = new QPushButton(tr("|<"));
-    stepBackBtn_->setObjectName(QStringLiteral("timelineStepBackButton"));
-    stepBackBtn_->setFixedWidth(32);
+    const auto transportButton = [this, row](QStyle::StandardPixmap icon, const QString& tip, const QString& name) {
+        auto* button = new QPushButton(this);
+        button->setObjectName(name);
+        button->setIcon(style()->standardIcon(icon));
+        button->setToolTip(tip);
+        button->setFlat(true);
+        button->setFixedSize(26, 24);
+        row->addWidget(button);
+        return button;
+    };
+    stepBackBtn_ = transportButton(QStyle::SP_MediaSkipBackward, tr("Previous frame"), QStringLiteral("timelineStepBackButton"));
     connect(stepBackBtn_, &QPushButton::clicked, this, &AnimationPlayer::stepBack);
-    transport->addWidget(stepBackBtn_);
-
-    playBtn_ = new QPushButton(tr("Play"));
-    playBtn_->setObjectName(QStringLiteral("timelinePlayButton"));
+    playBtn_ = transportButton(QStyle::SP_MediaPlay, tr("Play"), QStringLiteral("timelinePlayButton"));
     connect(playBtn_, &QPushButton::clicked, this, &AnimationPlayer::play);
-    transport->addWidget(playBtn_);
-
-    pauseBtn_ = new QPushButton(tr("Pause"));
-    pauseBtn_->setObjectName(QStringLiteral("timelinePauseButton"));
+    pauseBtn_ = transportButton(QStyle::SP_MediaPause, tr("Pause"), QStringLiteral("timelinePauseButton"));
     connect(pauseBtn_, &QPushButton::clicked, this, &AnimationPlayer::pause);
-    transport->addWidget(pauseBtn_);
-
-    stopBtn_ = new QPushButton(tr("Stop"));
-    stopBtn_->setObjectName(QStringLiteral("timelineStopButton"));
+    stopBtn_ = transportButton(QStyle::SP_MediaStop, tr("Stop and return to the first frame"), QStringLiteral("timelineStopButton"));
     connect(stopBtn_, &QPushButton::clicked, this, &AnimationPlayer::stop);
-    transport->addWidget(stopBtn_);
-
-    stepFwdBtn_ = new QPushButton(tr(">|"));
-    stepFwdBtn_->setObjectName(QStringLiteral("timelineStepForwardButton"));
-    stepFwdBtn_->setFixedWidth(32);
+    stepFwdBtn_ = transportButton(QStyle::SP_MediaSkipForward, tr("Next frame"), QStringLiteral("timelineStepForwardButton"));
     connect(stepFwdBtn_, &QPushButton::clicked, this, &AnimationPlayer::stepForward);
-    transport->addWidget(stepFwdBtn_);
 
-    transport->addWidget(new QLabel(tr("Speed:")));
+    // Scrub bar
+    scrubBar_ = new QSlider(Qt::Horizontal);
+    scrubBar_->setObjectName(QStringLiteral("timelineSlider"));
+    scrubBar_->setMinimum(0);
+    connect(scrubBar_, &QSlider::valueChanged, this, &AnimationPlayer::seekToFrame);
+    row->addWidget(scrubBar_, 1);
+
+    frameLabel_ = new QLabel(tr("Frame: 0/0"));
+    frameLabel_->setObjectName(QStringLiteral("timelineFrameLabel"));
+    frameLabel_->setMinimumWidth(120);
+    frameLabel_->setMaximumWidth(360);
+    frameLabel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    row->addWidget(frameLabel_);
+
     speedSpin_ = new QDoubleSpinBox;
     speedSpin_->setObjectName(QStringLiteral("timelineSpeed"));
     speedSpin_->setRange(0.5, 10.0);
     speedSpin_->setValue(1.0);
     speedSpin_->setSingleStep(0.5);
     speedSpin_->setSuffix("x");
+    speedSpin_->setToolTip(tr("Playback speed"));
     connect(speedSpin_, &QDoubleSpinBox::valueChanged, this, [this](double speed) {
         schedule_.setSpeed(speed, now());
         if (playing_) { if (mode_ == PlaybackMode::PhysicalTime) onTimerTick(); else armTimer(); }
         updateLabels();
         emit playbackSettingsChanged();
     });
-    transport->addWidget(speedSpin_);
+    row->addWidget(speedSpin_);
 
-    transport->addStretch();
-    layout->addLayout(transport);
-
-    auto* timing = new QHBoxLayout;
-    timing->addWidget(new QLabel(tr("Playback:")));
     modeCombo_ = new QComboBox;
     modeCombo_->setObjectName(QStringLiteral("timelinePlaybackMode"));
-    modeCombo_->setMinimumContentsLength(12);
-    modeCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    modeCombo_->addItem(tr("Frame index (10 frames/s at 1x)"));
-    modeCombo_->addItem(tr("Physical time (simulation seconds)"));
+    modeCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    modeCombo_->addItem(tr("By frame"));
+    modeCombo_->setItemData(0, tr("Frame index: 10 frames per second at 1x"), Qt::ToolTipRole);
+    modeCombo_->addItem(tr("By time"));
+    modeCombo_->setItemData(1, tr("Physical time: simulation seconds"), Qt::ToolTipRole);
     connect(modeCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
         const auto mode = index == 1 ? PlaybackMode::PhysicalTime : PlaybackMode::FrameIndex;
         if (mode_ == mode) return;
@@ -92,7 +98,7 @@ void AnimationPlayer::setupUI()
         updateLabels();
         emit playbackSettingsChanged();
     });
-    timing->addWidget(modeCombo_, 1);
+    row->addWidget(modeCombo_);
     loopCheck_ = new QCheckBox(tr("Loop"));
     loopCheck_->setObjectName(QStringLiteral("timelineLoop"));
     loopCheck_->setChecked(true);
@@ -102,23 +108,7 @@ void AnimationPlayer::setupUI()
         updateLabels();
         emit playbackSettingsChanged();
     });
-    timing->addWidget(loopCheck_);
-    layout->addLayout(timing);
-
-    // Scrub bar
-    auto* scrubLayout = new QHBoxLayout;
-    scrubBar_ = new QSlider(Qt::Horizontal);
-    scrubBar_->setObjectName(QStringLiteral("timelineSlider"));
-    scrubBar_->setMinimum(0);
-    connect(scrubBar_, &QSlider::valueChanged, this, &AnimationPlayer::seekToFrame);
-    scrubLayout->addWidget(scrubBar_);
-
-    frameLabel_ = new QLabel(tr("Frame: 0/0"));
-    frameLabel_->setObjectName(QStringLiteral("timelineFrameLabel"));
-    frameLabel_->setWordWrap(true);
-    frameLabel_->setMinimumWidth(120);
-    scrubLayout->addWidget(frameLabel_);
-    layout->addLayout(scrubLayout);
+    row->addWidget(loopCheck_);
 
     // Timer
     timer_ = new QTimer(this);
@@ -185,7 +175,10 @@ void AnimationPlayer::setSelectedDataset(ResultDataset* results, const QString& 
     if (currentIndex_ < 0) currentIndex_ = 0;
     const auto metadata = results_ ? results_->datasetMetadata(currentDatasetId()) : std::nullopt;
     const bool staticField = metadata && metadata->isStatic();
+    const bool wasAnimatable = seriesAnimatable_;
     seriesAnimatable_ = datasetIds_.size() > 1 && !staticField;
+    if (wasAnimatable != seriesAnimatable_)
+        QMetaObject::invokeMethod(this, [this] { emit animatableChanged(seriesAnimatable_); }, Qt::QueuedConnection);
     AnimationPlaybackSchedule physical;
     physicalAvailable_ = seriesAnimatable_ && instantaneous && physical.configure(physicalTimes_);
     physicalUnavailableReason_ = physicalAvailable_ ? QString()
@@ -418,12 +411,12 @@ void AnimationPlayer::updateLabels()
     if (mode_ == PlaybackMode::PhysicalTime)
         qualifier += physicalAvailable_ ? tr("; physical-time playback") : tr("; physical playback unavailable: %1").arg(physicalUnavailableReason_);
     else qualifier += tr("; frame-index playback");
-    frameLabel_->setText(tr("%1 | %2 | %3 | %4 | Run: %5")
-                            .arg(metadata->displayName(),
-                                 metadata->units.isEmpty() ? tr("Units unknown") : metadata->units,
-                                 time, qualifier,
-                                 results_->runId().isEmpty() ? tr("unavailable") : results_->runId()));
-    frameLabel_->setToolTip(metadata->requiresInundationMask()
-        ? tr("Values apply to observed inundated land. Use the land and inundation-extent masks; zero outside the extent is not an observed value.")
-        : QString());
+    // The row shows the time and the frame; the field, unit and run are in the tooltip.
+    frameLabel_->setText(tr("%1 | %2").arg(time, qualifier));
+    QString tip = tr("%1 | %2 | Run: %3")
+        .arg(metadata->displayName(), metadata->units.isEmpty() ? tr("Units unknown") : metadata->units,
+             results_->runId().isEmpty() ? tr("unavailable") : results_->runId());
+    if (metadata->requiresInundationMask())
+        tip += QStringLiteral("\n") + tr("Values apply to observed inundated land. Use the land and inundation-extent masks; zero outside the extent is not an observed value.");
+    frameLabel_->setToolTip(tip);
 }

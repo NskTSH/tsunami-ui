@@ -53,6 +53,13 @@ public:
     // action (Browse/Check Solver), separate from project restoration.
     bool setSolverLibraryPath(const QString& path, bool inspect = false, QString* error = nullptr);
     void setProjectInputsAvailable(bool available);
+    // The project holds an accepted scenario; launching runs an immutable
+    // snapshot of it that the window hands over in prepareLaunch.
+    void setSharedScenarioAvailable(bool available);
+    // The RunConfig of the current launch or model check (prepareLaunch only).
+    void useScenarioSnapshot(const QString& path) { scenarioSnapshot_ = path; }
+    // Why the window did not let a launch start (shown in the status line).
+    void reportLaunchProblem(const QString& text);
     void setModelPreparationError(const QString& error);
     void setModelDraft(const ModelDraft& draft);
     void invalidateModelCheck();
@@ -84,6 +91,10 @@ signals:
                                           const QString& expectedManifestSha256);
     void restoreRunInputsRequested(const QString& parametersPath, const QString& bathymetryPath);
     void restoreRunGaugesRequested(const QList<GaugeDefinition>& gauges);
+    // Repeat with changes of a run with a parameter file: its profile and gauges
+    // belong to the project only together with its inputs (all or nothing).
+    void restoreRunRequested(const RunProfile& profile, const QList<GaugeDefinition>& gauges,
+                             const QString& parametersPath, const QString& bathymetryPath);
     void solverRunDraftRequested(ProjectStorageDocument storage, const QString& repeatedFrom);
     void historyOperationFinished(bool success, const QString& selectionKey);
     void historySnapshotStarted();
@@ -113,6 +124,8 @@ private:
     void setupUI();
     bool startSolverInspection(const QString& path, QString* error);
     SolverRunOptions solverOptions(ProjectMountLeaseSet sourceLifetime) const;
+    // The selected profile, with the scenario snapshot of this launch as its RunConfig.
+    RunProfile launchProfile() const;
     void showModelCheck(const QJsonObject& report);
     void launchSolverLibrary(ProjectMountLeaseSet sourceLifetime);
     void startSolverLibraryJob(SolverRunOptions options);
@@ -219,6 +232,8 @@ private:
     std::optional<RunRequest> activeRequest_;
     bool cancellationRequested_ = false;
     bool projectInputsAvailable_ = true;
+    bool sharedScenarioAvailable_ = false;
+    QString scenarioSnapshot_;
     bool reattached_ = false;
     std::optional<RunnerProcessIdentity> reattachedProcess_;
     std::unique_ptr<RunDispatchClaim> dispatchClaim_;

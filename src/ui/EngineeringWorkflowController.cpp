@@ -75,13 +75,13 @@ QSharedPointer<EngineeringWorkflowController> EngineeringWorkflowController::cre
     ScenarioAuthoringCoordinator* settlement, ApplicationRetirementCoordinator& retirement,
     const RetirementProjectToken& projectToken, QString* error)
 {
-    if (!settlement || settlement->thread() != QThread::currentThread()) { fail(error, QStringLiteral("Engineering controller requires an owner-thread authoring coordinator.")); return {}; }
-    if (retirement.projectOwner(projectToken).data() != settlement->project()) { fail(error, QStringLiteral("Engineering retirement token belongs to another Project.")); return {}; }
+    if (!settlement || settlement->thread() != QThread::currentThread()) { fail(error, EngineeringWorkflowController::tr("Engineering controller requires an owner-thread authoring coordinator.")); return {}; }
+    if (retirement.projectOwner(projectToken).data() != settlement->project()) { fail(error, EngineeringWorkflowController::tr("Engineering retirement token belongs to another Project.")); return {}; }
     if (!settlement->attachRetirement(&retirement, projectToken, error)) return {};
     const QString key = QStringLiteral("engineering-workflow");
     if (const auto existing = retirement.participantOwner(projectToken, key)) {
         const auto controller = qSharedPointerDynamicCast<EngineeringWorkflowController>(existing);
-        if (!controller || controller->settlement() != settlement) { fail(error, QStringLiteral("Engineering retirement registration belongs to another coordinator.")); return {}; }
+        if (!controller || controller->settlement() != settlement) { fail(error, EngineeringWorkflowController::tr("Engineering retirement registration belongs to another coordinator.")); return {}; }
         return controller;
     }
     auto controller = QSharedPointer<EngineeringWorkflowController>(new EngineeringWorkflowController(settlement));
@@ -97,10 +97,10 @@ bool EngineeringWorkflowController::isStopped() const { return !watcher_ && !wai
 void EngineeringWorkflowController::setCacheBaseForTests(const QString& value) { if (!isBusy()) cacheBase_ = value; }
 bool EngineeringWorkflowController::admit(QString* error) const
 {
-    if (QThread::currentThread() != thread() || !settlement_ || !settlement_->project()) return fail(error, QStringLiteral("Engineering action requires its live Project owner thread."));
-    if (retiring_ || !retirement_ || !retirement_->isAdmissionOpen(retirementToken_)) return fail(error, QStringLiteral("Engineering admission is closed by application retirement."));
-    if (serial_ == std::numeric_limits<quint64>::max()) return fail(error, QStringLiteral("Engineering operation serial is exhausted."));
-    return (!isBusy() && !settlement_->isBusy()) || fail(error, QStringLiteral("Wait for the current authoring/engineering operation or cancel it first."));
+    if (QThread::currentThread() != thread() || !settlement_ || !settlement_->project()) return fail(error, EngineeringWorkflowController::tr("Engineering action requires its live Project owner thread."));
+    if (retiring_ || !retirement_ || !retirement_->isAdmissionOpen(retirementToken_)) return fail(error, EngineeringWorkflowController::tr("Engineering admission is closed by application retirement."));
+    if (serial_ == std::numeric_limits<quint64>::max()) return fail(error, EngineeringWorkflowController::tr("Engineering operation serial is exhausted."));
+    return (!isBusy() && !settlement_->isBusy()) || fail(error, EngineeringWorkflowController::tr("Wait for the current authoring/engineering operation or cancel it first."));
 }
 LoadControl EngineeringWorkflowController::controlFor(const std::shared_ptr<Work>& work) const
 {
@@ -129,7 +129,7 @@ bool EngineeringWorkflowController::startRead(const QString& operation,
             // global-pool thread/TLS exit. HDF-capable source work belongs to D's
             // dedicated native-exit retirement group, never this participant.
             if (!work->taskQuiescent->load(std::memory_order_acquire)) {
-                self->diagnostic_ = QStringLiteral("Engineering pure-task quiescence was not proved; retirement remains blocked.");
+                self->diagnostic_ = EngineeringWorkflowController::tr("Engineering pure-task quiescence was not proved; retirement remains blocked.");
                 emit self->operationFinished(work->serial, work->operation, false, self->diagnostic_); return;
             }
             self->watcher_ = nullptr; self->finish(work, success && !work->cancel->load(), work->error);
@@ -147,7 +147,7 @@ bool EngineeringWorkflowController::startRead(const QString& operation,
             work.reset(); control = {}; execute = {};
             try { success = !load.isCancelled() && executeTask(*values, load); }
             catch (const std::exception& exception) { values->error = QString::fromUtf8(exception.what()); }
-            catch (...) { values->error = QStringLiteral("Engineering worker failed without publishing a result."); }
+            catch (...) { values->error = EngineeringWorkflowController::tr("Engineering worker failed without publishing a result."); }
         }
         quiescent->store(true, std::memory_order_release); return success;
     }));
@@ -164,14 +164,14 @@ bool EngineeringWorkflowController::startEdit(const QString& operation,
     progressTimer_.start(); emit operationStarted(work->serial, operation); emit busyChanged(true);
     const auto result = settlement_->settle(error, [work, execute = std::move(execute), ownControl](const WorkspaceDocument& accepted,
         ScenarioAuthoringWorkerValues& values, QString* failure, const LoadControl& outer) {
-        if (QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread()) return fail(failure, QStringLiteral("Source transforms must execute on a worker."));
+        if (QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread()) return fail(failure, EngineeringWorkflowController::tr("Source transforms must execute on a worker."));
         LoadControl control; control.cancelled = [outer, ownControl] { return outer.isCancelled() || ownControl.isCancelled(); };
         control.progress = [outer, ownControl](const LoadProgress& progress) { outer.report(progress); ownControl.report(progress); };
         try {
             const bool success = !control.isCancelled() && execute(accepted, values, *work, failure, control);
             work->transformed = success && !control.isCancelled(); return work->transformed;
         } catch (const std::exception& exception) { return fail(failure, QString::fromUtf8(exception.what())); }
-        catch (...) { return fail(failure, QStringLiteral("Engineering source transform failed.")); }
+        catch (...) { return fail(failure, EngineeringWorkflowController::tr("Engineering source transform failed.")); }
     }, [self, work](bool success, const QString& failure) {
         // Owner-only completion belongs to THIS Pending invocation. The global
         // settled signal is observation-only and can describe another view's
@@ -181,7 +181,7 @@ bool EngineeringWorkflowController::startEdit(const QString& operation,
         self->finish(work, success && work->transformed && !work->cancel->load(), failure);
     });
     if (result == ScenarioAuthoringCoordinator::StartResult::Rejected) {
-        waitingSettlement_ = false; finish(work, false, error ? *error : QStringLiteral("Pending views could not settle.")); return false;
+        waitingSettlement_ = false; finish(work, false, error ? *error : EngineeringWorkflowController::tr("Pending views could not settle.")); return false;
     }
     if (result == ScenarioAuthoringCoordinator::StartResult::Completed) {
         waitingSettlement_ = false; finish(work, work->transformed && !work->cancel->load(), error ? *error : QString());
@@ -215,7 +215,7 @@ bool EngineeringWorkflowController::createStructural(const QString& id, const QS
     const auto cache = cacheBase_;
     return startEdit("structural-create", [id, assetId, form, cache](const WorkspaceDocument&, ScenarioAuthoringWorkerValues& values, Work& work, QString* failure, const LoadControl& control) {
         ModelDraft model; if (!deferredModel(values.model, model, failure)) return false;
-        const auto* selected = building(model, id); if (!selected) return fail(failure, QStringLiteral("Selected building was removed."));
+        const auto* selected = building(model, id); if (!selected) return fail(failure, EngineeringWorkflowController::tr("Selected building was removed."));
         auto body = form; body.objectId = id; body.horizontalCrs = selected->horizontalCrs; body.verticalDatum = selected->verticalDatum;
         body.authoringGeometrySha256 = QString::fromLatin1(engineeringGeometrySha256(*selected, failure));
         if (!body.validate(failure) || !body.validateBasis(model.rfProfile, failure)) return false;
@@ -240,7 +240,7 @@ bool EngineeringWorkflowController::importStructural(const QString& id, const QS
     return startEdit("structural-import", [id, assetId, path, cache](const WorkspaceDocument&, ScenarioAuthoringWorkerValues& values, Work& work, QString* failure, const LoadControl& control) {
         ModelDraft model; QByteArray bytes; StructuralModelAsset body;
         if (!deferredModel(values.model, model, failure) || !EngineeringAssetIo::readSelectedModel(path, bytes, failure, control) || !StructuralModelAsset::fromJsonBytes(bytes, body, failure)) return false;
-        const auto* selected = building(model, id); if (!selected) return fail(failure, QStringLiteral("Selected building was removed."));
+        const auto* selected = building(model, id); if (!selected) return fail(failure, EngineeringWorkflowController::tr("Selected building was removed."));
         StructuralModelAssetRef reference{assetId, body.modelId, body.modelRevision, {path, sha(bytes), static_cast<quint64>(bytes.size())}};
         if (!reference.validateAgainst(body, *selected, sha(bytes), bytes.size(), failure) || !body.validateBasis(model.rfProfile, failure)) return false;
         ProjectMountLease lifetime;
@@ -274,11 +274,11 @@ bool EngineeringWorkflowController::openRecorded(const QString& path, const QStr
 bool EngineeringWorkflowController::bindRecorded(const QString& id, const QString& caseId,
     const QString& rfCaseId, const QString& actionId, const QString& basis, QString* error)
 {
-    if (!recorded_) return fail(error, QStringLiteral("Open an admitted recorded building-load package first."));
+    if (!recorded_) return fail(error, EngineeringWorkflowController::tr("Open an admitted recorded building-load package first."));
     const auto source = recorded_; const auto cache = cacheBase_;
     return startEdit("recorded-bind", [id, caseId, rfCaseId, actionId, basis, source, cache](const WorkspaceDocument&, ScenarioAuthoringWorkerValues& values, Work& work, QString* failure, const LoadControl& control) {
-        ModelDraft model; if (!deferredModel(values.model, model, failure) || !model.engineering) return fail(failure, QStringLiteral("Create/import the building's structural model first."));
-        auto* selectedPlan = plan(*model.engineering, id); if (!selectedPlan) return fail(failure, QStringLiteral("Selected building has no engineering plan."));
+        ModelDraft model; if (!deferredModel(values.model, model, failure) || !model.engineering) return fail(failure, EngineeringWorkflowController::tr("Create/import the building's structural model first."));
+        auto* selectedPlan = plan(*model.engineering, id); if (!selectedPlan) return fail(failure, EngineeringWorkflowController::tr("Selected building has no engineering plan."));
         EngineeringLoadSnapshot snapshot;
         if (!EngineeringLoadSnapshot::capture(*source->series, id, source->geometryArtifactSha256, source->loadsArtifactSha256, snapshot, failure)) return false;
         const auto bytes = snapshot.encode(failure); EngineeringAssetLocator locator; ProjectMountLease lifetime;
@@ -296,10 +296,10 @@ bool EngineeringWorkflowController::exportRequest(const QString& id, const QStri
     return startEdit("request-export", [id, destination](const WorkspaceDocument&, ScenarioAuthoringWorkerValues& values, Work& work, QString* failure, const LoadControl& control) {
         ModelDraft model; if (!deferredModel(values.model, model, failure) || !model.validate(failure) || !model.engineering) return false;
         const auto* selected = building(model, id); auto draft = *model.engineering; const auto* selectedPlan = plan(draft, id);
-        if (!selected || !selectedPlan) return fail(failure, QStringLiteral("Choose a building with an engineering plan."));
+        if (!selected || !selectedPlan) return fail(failure, EngineeringWorkflowController::tr("Choose a building with an engineering plan."));
         EngineeringDraft one; one.plans = {*selectedPlan};
         for (const auto& item : draft.models) if (item.assetId == selectedPlan->modelAssetId) one.models.append(item);
-        if (one.models.size() != 1) return fail(failure, QStringLiteral("The selected structural model is missing."));
+        if (one.models.size() != 1) return fail(failure, EngineeringWorkflowController::tr("The selected structural model is missing."));
         QByteArray modelBytes; if (!EngineeringAssetIo::readExact(one.models[0].asset, StructuralModelAsset::MaximumBytes, modelBytes, failure, control)) return false;
         QMap<QString, EngineeringLoadSnapshot> snapshots;
         for (const auto& binding : selectedPlan->caseBindings) if (binding.recorded) {
@@ -325,7 +325,7 @@ bool EngineeringWorkflowController::openExactRequest(const QString& directory, Q
 }
 bool EngineeringWorkflowController::importResponse(const QString& directory, QString* error)
 {
-    if (!request_) return fail(error, QStringLiteral("Export or open the exact immutable request package before importing its response."));
+    if (!request_) return fail(error, EngineeringWorkflowController::tr("Export or open the exact immutable request package before importing its response."));
     const auto request = requestBytes_;
     return startRead("response-import", [directory, request](Work& work, const LoadControl& control) {
         EngineeringPackageBytes response; EngineeringResult result; EngineeringCompleteness summary;

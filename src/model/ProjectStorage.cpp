@@ -23,6 +23,35 @@
 #include <functional>
 #include <utility>
 
+bool HybridOverlayFormat::Decode(const QByteArray& bytes, const QString& path,
+                                 QJsonObject& root, QString* error)
+{
+    QJsonParseError parse{};
+    const auto document = QJsonDocument::fromJson(bytes, &parse);
+    if (parse.error != QJsonParseError::NoError || !document.isObject()) {
+        if (error) *error = QCoreApplication::translate("HybridOverlay", "%1 is not a JSON object.").arg(path);
+        return false;
+    }
+    root = document.object();
+    if (root.value(QStringLiteral("format")).toString() != QStringLiteral("nsktsh-hybrid-overlay") ||
+        root.value(QStringLiteral("version")).toInt() != 1) {
+        if (error) *error = QCoreApplication::translate("HybridOverlay",
+            "%1 is not an nsktsh-hybrid-overlay version 1.").arg(path);
+        return false;
+    }
+    return true;
+}
+
+std::array<QString, 3> HybridOverlayFormat::TablePaths(const QJsonObject& mesh)
+{
+    std::array<QString, 3> names{
+        mesh.value(QStringLiteral("nodes")).toString(),
+        mesh.value(QStringLiteral("triangles")).toString(),
+        mesh.value(QStringLiteral("element_values")).toString()};
+    for (auto& name : names) name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    return names;
+}
+
 namespace {
 
 constexpr quint64 MaximumProjectFileBytes = 72ULL * 1024 * 1024 * 1024;
@@ -39,7 +68,7 @@ bool DurableProjectDestination(const QString& absolutePath, QString* error)
     QString root;
     if (!ProjectAssetPromotion::validatePath(absolutePath, true, error) ||
         !ProjectMountStore::managedRoot(absolutePath, root, error)) return false;
-    return root.isEmpty() || Fail(error, QStringLiteral("Save the project outside its private workspace."));
+    return root.isEmpty() || Fail(error, ProjectStorage::tr("Save the project outside its private workspace."));
 }
 
 QString PathKey(const QString& path)
@@ -78,7 +107,7 @@ bool NoSymlinkAncestors(const QString& path, QString* error)
     for (;;) {
         const QFileInfo info(current);
         if (info.isSymLink() || info.isJunction())
-            return Fail(error, QStringLiteral("Project data must not traverse a symbolic link: %1").arg(path));
+            return Fail(error, ProjectStorage::tr("Project data must not traverse a symbolic link: %1").arg(path));
         const QString parent = info.absolutePath();
         if (parent == current) break;
         current = parent;
@@ -88,13 +117,13 @@ bool NoSymlinkAncestors(const QString& path, QString* error)
 
 bool SafeSource(const QString& path, bool directory, QString* error)
 {
-    if (SecretPath(path)) return Fail(error, QStringLiteral("Secret files cannot be included as project data."));
+    if (SecretPath(path)) return Fail(error, ProjectStorage::tr("Secret files cannot be included as project data."));
     if (!NoSymlinkAncestors(path, error)) return false;
     const QFileInfo info(path);
     if (!info.exists() || (directory ? !info.isDir() : !info.isFile()))
-        return Fail(error, QStringLiteral("Project data is unavailable: %1").arg(path));
+        return Fail(error, ProjectStorage::tr("Project data is unavailable: %1").arg(path));
     if (!directory && (info.size() < 0 || static_cast<quint64>(info.size()) > ProjectArchive::MaximumFileBytes))
-        return Fail(error, QStringLiteral("Project data exceeds the per-file size limit: %1").arg(path));
+        return Fail(error, ProjectStorage::tr("Project data exceeds the per-file size limit: %1").arg(path));
     return true;
 }
 
@@ -105,8 +134,8 @@ bool ReadBounded(const QString& path, qint64 limit, QByteArray& bytes,
     QFile file(path);
     if (QFileInfo(path).size() > limit || !file.open(QIODevice::ReadOnly) ||
         !LoadIo::ReadDocument(file, limit, bytes, control, QStringLiteral("project_metadata_read")))
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project storage cancelled.")
-            : QStringLiteral("Cannot read bounded project metadata: %1").arg(path));
+        return Fail(error, control.isCancelled() ? ProjectStorage::tr("Project storage cancelled.")
+            : ProjectStorage::tr("Cannot read bounded project metadata: %1").arg(path));
     return true;
 }
 
@@ -132,26 +161,26 @@ bool HashExactFile(QFile& file, quint64 expectedBytes, QString& result,
 {
     if (expectedBytes > ProjectArchive::MaximumFileBytes || file.size() < 0 ||
         static_cast<quint64>(file.size()) != expectedBytes)
-        return Fail(error, QStringLiteral("Project dependency changed before hashing: %1").arg(file.fileName()));
+        return Fail(error, ProjectStorage::tr("Project dependency changed before hashing: %1").arg(file.fileName()));
     QCryptographicHash hash(QCryptographicHash::Sha256);
     quint64 completed = 0;
     while (completed < expectedBytes) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+        if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
         const qint64 wanted = static_cast<qint64>(qMin<quint64>(
             static_cast<quint64>(LoadIo::ChunkBytes), expectedBytes - completed));
         const QByteArray bytes = file.read(wanted);
         if (bytes.isEmpty())
-            return Fail(error, QStringLiteral("Project dependency changed or could not be read: %1").arg(file.fileName()));
+            return Fail(error, ProjectStorage::tr("Project dependency changed or could not be read: %1").arg(file.fileName()));
         hash.addData(bytes);
         completed += static_cast<quint64>(bytes.size());
         control.report({QStringLiteral("project_asset_hash"), file.fileName(), completed, expectedBytes, 0, 0});
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+        if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
     }
     // Probe only one extra byte. A file growing continuously must not keep the
     // collector hashing past the size admitted before the first read.
     if (!file.read(1).isEmpty() || file.error() != QFile::NoError || file.size() < 0 ||
         static_cast<quint64>(file.size()) != expectedBytes)
-        return Fail(error, QStringLiteral("Project dependency changed while hashing: %1").arg(file.fileName()));
+        return Fail(error, ProjectStorage::tr("Project dependency changed while hashing: %1").arg(file.fileName()));
     result = QString::fromLatin1(hash.result().toHex());
     return true;
 }
@@ -176,13 +205,60 @@ bool SafeRelative(const QString& path)
 QString Confined(const QString& relative, const QDir& directory, QString* error)
 {
     if (!SafeRelative(relative)) {
-        Fail(error, QStringLiteral("Project package contains an unsafe dependency path: %1").arg(relative));
+        Fail(error, ProjectStorage::tr("Project package contains an unsafe dependency path: %1").arg(relative));
         return {};
     }
     const QString absolute = QDir::cleanPath(directory.absoluteFilePath(relative));
     const QString prefix = directory.absolutePath() + QLatin1Char('/');
     if (!absolute.startsWith(prefix, Qt::CaseInsensitive) || !SafeSource(absolute, false, error)) return {};
     return absolute;
+}
+
+bool IsFileOverlay(const WorkspaceLayerData& layer)
+{
+    return layer.kind == WorkspaceLayerKind::MapOverlay && !layer.sourcePath.isEmpty() &&
+        MapOverlayRole::IsHybrid(layer.datasetId);
+}
+
+struct OverlaySources
+{
+    QByteArray description;
+    QStringList tables;
+    qsizetype parentDirectories = 0;
+};
+
+bool ReadOverlaySources(const QString& path, OverlaySources& sources, QString* error,
+                        const LoadControl& control)
+{
+    QJsonObject description;
+    if (!ReadBounded(path, HybridOverlayFormat::MaximumDescriptionBytes, sources.description, error, control) ||
+        !HybridOverlayFormat::Decode(sources.description, path, description, error)) return false;
+    const auto mesh = description.value(QStringLiteral("mesh")).toObject();
+    if (mesh.isEmpty()) return true;
+    const auto names = HybridOverlayFormat::TablePaths(mesh);
+    if (names[0].isEmpty() || names[1].isEmpty())
+        return Fail(error, ProjectStorage::tr("The MC/DG overlay has no node or triangle table: %1").arg(path));
+    QSet<QString> usedPaths;
+    for (const auto& name : names) {
+        if (name.isEmpty()) continue;
+        const QString relative = QDir::cleanPath(name);
+        QStringView tail(relative);
+        qsizetype parents = 0;
+        while (tail.startsWith(QLatin1String("../"))) {
+            tail = tail.sliced(3);
+            ++parents;
+        }
+        if (!SafeRelative(tail.toString()))
+            return Fail(error, ProjectStorage::tr("The MC/DG overlay requires a portable relative table path: %1").arg(name));
+        sources.parentDirectories = qMax(sources.parentDirectories, parents);
+        if (sources.tables.contains(relative)) continue;
+        const QString portableKey = relative.normalized(QString::NormalizationForm_C).toCaseFolded();
+        if (usedPaths.contains(portableKey))
+            return Fail(error, ProjectStorage::tr("The MC/DG overlay has conflicting table paths: %1").arg(name));
+        sources.tables.append(relative);
+        usedPaths.insert(portableKey);
+    }
+    return true;
 }
 
 bool TransformPaths(WorkspaceDocument& document,
@@ -252,7 +328,7 @@ public:
             if (!SafeSource(path, false, error_)) return false;
             const auto size = QFileInfo(path).size();
             if (size < 0 || static_cast<quint64>(size) != layer.rasterSource->encodedBytes)
-                return Fail(error_, QStringLiteral("Typed source encoded size differs from its captured project binding."));
+                return Fail(error_, ProjectStorage::tr("Typed source encoded size differs from its captured project binding."));
             if (file(path, layer.rasterSource->sourceSha256).isEmpty()) return false;
         }
         if (document.modelDraft().engineering) {
@@ -262,7 +338,7 @@ public:
                     const QString path = absolute(value);
                     const QString key = Identity(path);
                     if (!paths_.contains(key) && bytes > ProjectArchive::MaximumTotalBytes - totalBytes_)
-                        return Fail(error_, QStringLiteral("Engineering dependencies exceed the existing64GiB archive total."));
+                        return Fail(error_, ProjectStorage::tr("Engineering dependencies exceed the existing64GiB archive total."));
                     if (!SafeSource(path, false, error_) ||
                         !WorkspaceScenarioStorage::VerifyEngineeringBytes(path, role, hash, bytes,
                             ProjectArchive::MaximumFileBytes, control_, error_,
@@ -284,7 +360,9 @@ public:
             if (layer.sourcePath.isEmpty() || layer.kind == WorkspaceLayerKind::Group ||
                 layer.kind == WorkspaceLayerKind::Parameters || layer.kind == WorkspaceLayerKind::Annotation) continue;
             const QString path = absolute(layer.sourcePath);
-            if (layer.kind == WorkspaceLayerKind::ResultField || layer.kind == WorkspaceLayerKind::TimeFrame) {
+            if (IsFileOverlay(layer)) {
+                if (!overlay(path)) return false;
+            } else if (layer.kind == WorkspaceLayerKind::ResultField || layer.kind == WorkspaceLayerKind::TimeFrame) {
                 if ((mode_ == ProjectStorageMode::EmbeddedAll || mode_ == ProjectStorageMode::Hdf5EmbeddedAll) && result(path).isEmpty()) return false;
             } else if (file(path).isEmpty()) return false;
         }
@@ -295,6 +373,7 @@ public:
                 if (!notDestination(path)) { valid = false; return value; }
                 if (machine) return path;
                 const QString key = Identity(path);
+                if (overlays_.contains(key)) return overlays_.value(key);
                 if (paths_.contains(key)) return paths_.value(key);
                 if (packages_.contains(key)) return packages_.value(key);
                 return QStringLiteral("external:") + destinationBase_.relativeFilePath(path);
@@ -304,12 +383,12 @@ public:
     }
 
 private:
-    bool cancelled() { return Fail(error_, QStringLiteral("Project storage cancelled.")); }
+    bool cancelled() { return Fail(error_, ProjectStorage::tr("Project storage cancelled.")); }
 
     bool notDestination(const QString& path)
     {
         return Identity(path) != Identity(destination_) ||
-            Fail(error_, QStringLiteral("The project destination would overwrite a referenced data file: %1").arg(path));
+            Fail(error_, ProjectStorage::tr("The project destination would overwrite a referenced data file: %1").arg(path));
     }
 
     QString folder(const QString& kind)
@@ -338,14 +417,14 @@ private:
         if (control_.isCancelled()) return cancelled();
         if (!SafeRelative(archivePath) || !SafeSource(source, false, error_) || !notDestination(source)) return false;
         if (!expected.isEmpty() && !HashString(expected))
-            return Fail(error_, QStringLiteral("Project dependency has an invalid SHA-256: %1").arg(source));
+            return Fail(error_, ProjectStorage::tr("Project dependency has an invalid SHA-256: %1").arg(source));
         const QString key = Identity(source);
         const QString archiveKey = archivePath.toCaseFolded();
         const quint64 size = static_cast<quint64>(memory ? memory->size()
             : capturedSize >= 0 ? capturedSize : QFileInfo(source).size());
         if (!archivePaths_.contains(archiveKey) &&
             (plan_.files.size() >= ProjectArchive::MaximumFiles - 2 || size > ProjectArchive::MaximumTotalBytes - totalBytes_))
-            return Fail(error_, QStringLiteral("Project dependencies exceed the archive resource limits."));
+            return Fail(error_, ProjectStorage::tr("Project dependencies exceed the archive resource limits."));
         QString hash;
         if (memory) hash = HashBytes(*memory);
         else {
@@ -354,19 +433,19 @@ private:
             if (!HashExactFile(input, size, hash, error_, control_)) return false;
         }
         if (!expected.isEmpty() && hash != expected.toLower())
-            return Fail(error_, QStringLiteral("Project dependency SHA-256 mismatch: %1").arg(source));
+            return Fail(error_, ProjectStorage::tr("Project dependency SHA-256 mismatch: %1").arg(source));
         if (hashes_.contains(key) && hashes_.value(key) != hash)
-            return Fail(error_, QStringLiteral("Project dependency changed while collecting: %1").arg(source));
+            return Fail(error_, ProjectStorage::tr("Project dependency changed while collecting: %1").arg(source));
         if (sizes_.contains(key) && sizes_.value(key) != size)
-            return Fail(error_, QStringLiteral("Project dependency changed encoded size while collecting."));
+            return Fail(error_, ProjectStorage::tr("Project dependency changed encoded size while collecting."));
         hashes_.insert(key, hash); sizes_.insert(key, size);
         if (archivePaths_.contains(archiveKey)) {
             if (archivePaths_.value(archiveKey) != key)
-                return Fail(error_, QStringLiteral("Project archive dependency paths collide: %1").arg(archivePath));
+                return Fail(error_, ProjectStorage::tr("Project archive dependency paths collide: %1").arg(archivePath));
             return true;
         }
         if (plan_.files.size() >= ProjectArchive::MaximumFiles - 2 || size > ProjectArchive::MaximumTotalBytes - totalBytes_)
-            return Fail(error_, QStringLiteral("Project dependencies exceed the archive resource limits."));
+            return Fail(error_, ProjectStorage::tr("Project dependencies exceed the archive resource limits."));
         totalBytes_ += size;
         ProjectArchiveFile entry;
         entry.archivePath = archivePath;
@@ -385,10 +464,10 @@ private:
         const QString key = Identity(source);
         if (paths_.contains(key)) {
             if (capturedSize >= 0 && (!sizes_.contains(key) || sizes_.value(key) != static_cast<quint64>(capturedSize))) {
-                Fail(error_, QStringLiteral("Engineering dependency encoded size contradicts an already collected file.")); return {};
+                Fail(error_, ProjectStorage::tr("Engineering dependency encoded size contradicts an already collected file.")); return {};
             }
             if (!expected.isEmpty() && (!HashString(expected) || hashes_.value(key) != expected.toLower())) {
-                Fail(error_, QStringLiteral("Project dependency SHA-256 mismatch: %1").arg(source));
+                Fail(error_, ProjectStorage::tr("Project dependency SHA-256 mismatch: %1").arg(source));
                 return {};
             }
             return paths_.value(key);
@@ -397,19 +476,54 @@ private:
         return admit(source, name, expected, nullptr, false, capturedSize) ? name : QString();
     }
 
+    bool overlay(const QString& source)
+    {
+        const QString key = Identity(source);
+        if (overlays_.contains(key)) return true;
+        OverlaySources sources;
+        if (!ReadOverlaySources(source, sources, error_, control_)) return false;
+        const QDir original = QFileInfo(source).absoluteDir();
+        // Keep real ancestor names when a table uses "..". Invented names
+        // could collide with a sibling table or change how two paths alias.
+        QDir ancestor = original;
+        QStringList relativeDirectory;
+        for (qsizetype i = 0; i < sources.parentDirectories; ++i) {
+            const QString name = ancestor.dirName();
+            if (!SafeRelative(name) || !ancestor.cdUp())
+                return Fail(error_, ProjectStorage::tr("Cannot preserve the MC/DG overlay directory layout: %1").arg(source));
+            relativeDirectory.prepend(name);
+        }
+        relativeDirectory.prepend(folder(QStringLiteral("overlay")));
+        const QString directory = relativeDirectory.join(QLatin1Char('/'));
+        for (const auto& relative : sources.tables) {
+            const QString table = Absolute(relative, original);
+            const QString entry = QDir::cleanPath(directory + QLatin1Char('/') + relative);
+            const qint64 size = QFileInfo(table).size();
+            if (size > HybridOverlayFormat::MaximumTableBytes)
+                return Fail(error_, ProjectStorage::tr("The MC/DG table exceeds the overlay size limit: %1").arg(table));
+            if (!admit(table, entry, {}, nullptr, false, size)) return false;
+        }
+        // Verify that the exact description whose references were collected
+        // is the file subsequently streamed into the archive.
+        const QString description = directory + QLatin1Char('/') + basename(source);
+        if (!admit(source, description, HashBytes(sources.description))) return false;
+        overlays_.insert(key, description);
+        return true;
+    }
+
     QString prepared(const QString& source, const QString& expected)
     {
         const QString key = Identity(source);
         if (prepared_.contains(key)) return file(source, expected);
         if (!expected.isEmpty() && !HashString(expected)) {
-            Fail(error_, QStringLiteral("Project dependency has an invalid SHA-256: %1").arg(source));
+            Fail(error_, ProjectStorage::tr("Project dependency has an invalid SHA-256: %1").arg(source));
             return {};
         }
         QByteArray bytes;
         if (!ReadBounded(source, ProjectArchive::MaximumManifestBytes, bytes, error_, control_)) return {};
         const QString capturedHash = HashBytes(bytes);
         if (!expected.isEmpty() && capturedHash != expected.toLower()) {
-            Fail(error_, QStringLiteral("Project dependency SHA-256 mismatch: %1").arg(source));
+            Fail(error_, ProjectStorage::tr("Project dependency SHA-256 mismatch: %1").arg(source));
             return {};
         }
         QJsonParseError parseError;
@@ -419,7 +533,7 @@ private:
         if (parseError.error != QJsonParseError::NoError || !json.isObject() ||
             (version != QJsonValue(1) && version != QJsonValue(2)) ||
             manifest.value(QStringLiteral("kind")).toString() != QLatin1String("nsktsh-prepared-domain")) {
-            Fail(error_, QStringLiteral("Cannot include an unsupported prepared-domain package."));
+            Fail(error_, ProjectStorage::tr("Cannot include an unsupported prepared-domain package."));
             return {};
         }
         const QString prefix = folder(QStringLiteral("prepared"));
@@ -429,7 +543,7 @@ private:
         if (!hierarchy.isUndefined() && !hierarchy.isNull()) {
             const auto levels = hierarchy.toObject().value(QStringLiteral("levels"));
             if (!hierarchy.isObject() || !levels.isArray() || levels.toArray().size() > 31) {
-                Fail(error_, QStringLiteral("Prepared-domain hierarchy dependency list is invalid."));
+                Fail(error_, ProjectStorage::tr("Prepared-domain hierarchy dependency list is invalid."));
                 return {};
             }
             for (const auto& level : levels.toArray()) records.append(level.toObject().value(QStringLiteral("grid")).toObject());
@@ -441,7 +555,7 @@ private:
             const QString hash = record.value(QStringLiteral("sha256")).toString();
             const QString path = Confined(relative, directory, error_);
             if (path.isEmpty() || !HashString(hash) || !admit(path, prefix + QLatin1Char('/') + relative, hash, nullptr, true)) {
-                if (path.isEmpty() || !HashString(hash)) Fail(error_, QStringLiteral("Prepared-domain dependency binding is invalid."));
+                if (path.isEmpty() || !HashString(hash)) Fail(error_, ProjectStorage::tr("Prepared-domain dependency binding is invalid."));
                 return {};
             }
         }
@@ -477,7 +591,7 @@ private:
         QJsonParseError parseError;
         const auto json = QJsonDocument::fromJson(bytes, &parseError);
         if (parseError.error != QJsonParseError::NoError || !json.isObject())
-            return Fail(error_, QStringLiteral("Cannot include invalid RunConfig JSON."));
+            return Fail(error_, ProjectStorage::tr("Cannot include invalid RunConfig JSON."));
         const QString structure = ScenarioDocument::validateStructure(json.object());
         if (!structure.isEmpty()) return Fail(error_, structure);
         auto configuration = ScenarioDocument::resolveInputPaths(json.object(), QFileInfo(source).absolutePath());
@@ -491,11 +605,11 @@ private:
         }
         const QString archivePath = folder(QStringLiteral("scenario")) + QLatin1Char('/') + basename(source);
         for (qsizetype i = 0; i < inputs.size(); ++i) {
-            if (!inputs.at(i).isObject()) return Fail(error_, QStringLiteral("RunConfig input must be an object."));
+            if (!inputs.at(i).isObject()) return Fail(error_, ProjectStorage::tr("RunConfig input must be an object."));
             auto input = inputs.at(i).toObject();
             const QString path = input.value(QStringLiteral("path")).toString();
             if (path.isEmpty() || Identity(path) == Identity(source))
-                return Fail(error_, QStringLiteral("RunConfig input is missing or refers to its own configuration."));
+                return Fail(error_, ProjectStorage::tr("RunConfig input is missing or refers to its own configuration."));
             const QString archived = file(path, input.value(QStringLiteral("sha256")).toString());
             if (archived.isEmpty()) return false;
             input.insert(QStringLiteral("path"), ArchiveRelative(archivePath, archived));
@@ -509,7 +623,7 @@ private:
             const QString key = Identity(path);
             const QString declared = record.value(QStringLiteral("sha256")).toString();
             if (!paths_.contains(key) || (!declared.isEmpty() && hashes_.value(key) != declared.toLower()))
-                return Fail(error_, QStringLiteral("RunConfig alias does not match a registered input: %1").arg(path));
+                return Fail(error_, ProjectStorage::tr("RunConfig alias does not match a registered input: %1").arg(path));
             record.insert(QStringLiteral("path"), ArchiveRelative(archivePath, paths_.value(key)));
             return true;
         };
@@ -548,7 +662,7 @@ private:
         if (!notDestination(source)) return false;
         if (plan_.files.size() >= ProjectArchive::MaximumFiles - 2 ||
             static_cast<quint64>(relocated.size()) > ProjectArchive::MaximumTotalBytes - totalBytes_)
-            return Fail(error_, QStringLiteral("Project dependencies exceed the archive resource limits."));
+            return Fail(error_, ProjectStorage::tr("Project dependencies exceed the archive resource limits."));
         ProjectArchiveFile entry;
         entry.archivePath = archivePath;
         entry.bytes = relocated;
@@ -573,18 +687,18 @@ private:
         // no-secret/no-symlink checks. Each admitted artifact is hashed below.
         const auto manifest = TerminalRunManifest::load(source, {}, ManifestVerification::ContractOnly, control_);
         if (!manifest.isValid() || !manifest.succeeded()) {
-            Fail(error_, manifest.error().isEmpty() ? QStringLiteral("Only completed result packages can be embedded.") : manifest.error());
+            Fail(error_, manifest.error().isEmpty() ? ProjectStorage::tr("Only completed result packages can be embedded.") : manifest.error());
             return {};
         }
         if (manifest.manifestSha256() != capturedHash) {
-            Fail(error_, QStringLiteral("Result manifest changed while collecting project data."));
+            Fail(error_, ProjectStorage::tr("Result manifest changed while collecting project data."));
             return {};
         }
         const auto raw = QJsonDocument::fromJson(bytes).object();
         const auto records = raw.value(QStringLiteral("artifacts")).toArray();
         if (records.size() != manifest.artifacts().size() || raw.value(QStringLiteral("run_id")).toString() != manifest.runId() ||
             raw.value(QStringLiteral("terminal_outcome")).toObject().value(QStringLiteral("status")).toString() != manifest.status()) {
-            Fail(error_, QStringLiteral("Result manifest changed while collecting project data."));
+            Fail(error_, ProjectStorage::tr("Result manifest changed while collecting project data."));
             return {};
         }
         const QString prefix = folder(QStringLiteral("result"));
@@ -595,7 +709,7 @@ private:
                 record.value(QStringLiteral("path")).toString() != artifact.relativePath ||
                 record.value(QStringLiteral("sha256")).toString() != artifact.sha256 ||
                 record.value(QStringLiteral("size_bytes")).toDouble(-1) != static_cast<double>(artifact.sizeBytes)) {
-                Fail(error_, QStringLiteral("Result manifest changed while collecting project data."));
+                Fail(error_, ProjectStorage::tr("Result manifest changed while collecting project data."));
                 return {};
             }
             const QString path = Confined(artifact.relativePath, QDir(source), error_);
@@ -619,6 +733,7 @@ private:
     QHash<QString, quint64> sizes_;
     QHash<QString, QString> archivePaths_;
     QSet<QString> prepared_;
+    QHash<QString, QString> overlays_;
     quint64 totalBytes_ = 0;
     int nextId_ = 0;
 };
@@ -640,33 +755,33 @@ bool ProjectStorage::captureRevision(const QString& path, ProjectFileRevision& o
                                      QString* error, const LoadControl& control)
 {
     if (error) error->clear();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
     if (SecretPath(path) || !NoSymlinkAncestors(path, error))
-        return Fail(error, QStringLiteral("Project revision source is unavailable or unsafe."));
+        return Fail(error, ProjectStorage::tr("Project revision source is unavailable or unsafe."));
     const QFileInfo before(path);
     if (!before.isFile() || before.size() < 0 || static_cast<quint64>(before.size()) > MaximumProjectFileBytes)
-        return Fail(error, QStringLiteral("Project revision source is missing or exceeds 72 GiB."));
+        return Fail(error, ProjectStorage::tr("Project revision source is missing or exceeds 72 GiB."));
     const qint64 expected = before.size();
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) return Fail(error, file.errorString());
     QCryptographicHash digest(QCryptographicHash::Sha256);
     qint64 completed = 0;
     while (completed < expected) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+        if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
         const qint64 wanted = qMin(LoadIo::ChunkBytes, expected - completed);
         const QByteArray bytes = file.read(wanted);
-        if (bytes.size() != wanted) return Fail(error, QStringLiteral("Project changed while checking its revision."));
+        if (bytes.size() != wanted) return Fail(error, ProjectStorage::tr("Project changed while checking its revision."));
         digest.addData(bytes);
         completed += bytes.size();
         control.report({QStringLiteral("project_revision_hash"), path,
             static_cast<quint64>(completed), static_cast<quint64>(expected), 0, 0});
     }
     const QFileInfo after(path);
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
     if (!file.read(1).isEmpty() || file.error() != QFile::NoError || file.size() != expected ||
         after.size() != expected || after.lastModified() != before.lastModified() ||
         after.canonicalFilePath() != before.canonicalFilePath() || !NoSymlinkAncestors(path, error))
-        return Fail(error, QStringLiteral("Project changed while checking its revision."));
+        return Fail(error, ProjectStorage::tr("Project changed while checking its revision."));
     output = {QFileInfo(path).absoluteFilePath(), expected, QString::fromLatin1(digest.result().toHex())};
     return true;
 }
@@ -677,13 +792,13 @@ bool CheckRevision(const QString& destination, const ProjectFileRevision& expect
 {
     ProjectFileRevision current;
     if (!ProjectStorage::captureRevision(destination, current, error, control)) {
-        if (!control.isCancelled()) return Fail(error, QStringLiteral(
+        if (!control.isCancelled()) return Fail(error, ProjectStorage::tr(
             "Project changed on disk or is no longer available. Reopen it or save edits under another filename."));
         return false;
     }
     if (!ProjectStorage::sameFilePath(expected.path, destination) || current.size != expected.size ||
         current.sha256.compare(expected.sha256, Qt::CaseInsensitive) != 0)
-        return Fail(error, QStringLiteral("Project changed on disk. Reopen it or save edits under another filename."));
+        return Fail(error, ProjectStorage::tr("Project changed on disk. Reopen it or save edits under another filename."));
     return true;
 }
 
@@ -691,9 +806,9 @@ bool CheckPublication(const QString& destination, const ProjectFileRevision& exp
                       QString* error, const LoadControl& control)
 {
     if (expected.isValid()) return CheckRevision(destination, expected, error, control);
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
     if (QFileInfo::exists(destination) || QFileInfo(destination).isSymLink())
-        return Fail(error, QStringLiteral("Project destination appeared during saving. Choose another filename or retry Save As."));
+        return Fail(error, ProjectStorage::tr("Project destination appeared during saving. Choose another filename or retry Save As."));
     return true;
 }
 
@@ -714,36 +829,36 @@ bool PublishContainer(const QString& staged, const QString& destination,
     QSaveFile output(destination);
     output.setDirectWriteFallback(false);
     if (!input.open(QIODevice::ReadOnly | QIODevice::Unbuffered) || !output.open(QIODevice::WriteOnly))
-        return Fail(error, QStringLiteral("Cannot publish the staged project atomically."));
+        return Fail(error, ProjectStorage::tr("Cannot publish the staged project atomically."));
     const qint64 expectedBytes = input.size();
     if (expectedBytes < 0 || static_cast<quint64>(expectedBytes) > MaximumProjectFileBytes)
-        return Fail(error, QStringLiteral("Staged project exceeds 72 GiB."));
+        return Fail(error, ProjectStorage::tr("Staged project exceeds 72 GiB."));
     QCryptographicHash digest(QCryptographicHash::Sha256);
     qint64 completed = 0;
     while (completed < expectedBytes) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+        if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
         const qint64 wanted = qMin(LoadIo::ChunkBytes, expectedBytes - completed);
         QStorageInfo volume(QFileInfo(destination).absolutePath());
         volume.refresh();
         if (!volume.isValid() || !volume.isReady() || volume.bytesAvailable() < 0 ||
             static_cast<quint64>(volume.bytesAvailable()) < ProjectDiskReserve + static_cast<quint64>(wanted))
-            return Fail(error, QStringLiteral("Insufficient space to publish the project and preserve its disk reserve."));
+            return Fail(error, ProjectStorage::tr("Insufficient space to publish the project and preserve its disk reserve."));
         const QByteArray bytes = input.read(wanted);
         if (bytes.size() != wanted || output.write(bytes) != bytes.size())
-            return Fail(error, QStringLiteral("Cannot copy the staged project."));
+            return Fail(error, ProjectStorage::tr("Cannot copy the staged project."));
         digest.addData(bytes);
         completed += bytes.size();
         control.report({QStringLiteral("project_save_publish"), destination,
             static_cast<quint64>(completed), static_cast<quint64>(expectedBytes), 0, 0});
     }
     if (!input.read(1).isEmpty() || input.error() != QFile::NoError || input.size() != expectedBytes)
-        return Fail(error, QStringLiteral("Staged project changed while being published."));
+        return Fail(error, ProjectStorage::tr("Staged project changed while being published."));
     if (!CheckPublication(destination, expected, error, control)) return false;
     QStorageInfo finalVolume(QFileInfo(destination).absolutePath());
     finalVolume.refresh();
     if (!finalVolume.isValid() || !finalVolume.isReady() || finalVolume.bytesAvailable() < 0 ||
         static_cast<quint64>(finalVolume.bytesAvailable()) < ProjectDiskReserve)
-        return Fail(error, QStringLiteral("Insufficient space to commit the project and preserve its disk reserve."));
+        return Fail(error, ProjectStorage::tr("Insufficient space to commit the project and preserve its disk reserve."));
     if (promotion) promotion->beginPublication();
     if (!output.commit()) return Fail(error, output.errorString());
     if (promotion) promotion->commit();
@@ -765,6 +880,24 @@ QString ProjectStorage::modeId(ProjectStorageMode mode)
     return {};
 }
 
+QStringList ProjectStorage::externalHybridOverlayLinks(const WorkspaceDocument& document,
+    const QString& sourceProjectPath, const ProjectStorageMode mode)
+{
+    if (mode != ProjectStorageMode::ExternalLinks) return {};
+    const QDir base = sourceProjectPath.isEmpty() ? QDir::current() : QFileInfo(sourceProjectPath).absoluteDir();
+    QStringList links;
+    QSet<QString> seen;
+    for (const auto& layer : document.layers()) if (IsFileOverlay(layer)) {
+        const QString path = Absolute(layer.sourcePath, base);
+        const QString key = Identity(path);
+        if (!seen.contains(key)) {
+            links.append(path);
+            seen.insert(key);
+        }
+    }
+    return links;
+}
+
 bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
                                            const QString& sourceProjectPath,
                                            ProjectMountLeaseSet& output,
@@ -780,7 +913,7 @@ bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
             return value;
         }, error)) return false;
     if (paths.size() > ProjectArchive::MaximumFiles)
-        return Fail(error, QStringLiteral("Registered project source paths exceed the existing 20000-entry ownership bound."));
+        return Fail(error, ProjectStorage::tr("Registered project source paths exceed the existing 20000-entry ownership bound."));
     ProjectMountLeaseSet candidate;
     // Protect the configuration file itself before reading its dependency list.
     if (!ProjectMountStore::retainPaths(paths, candidate, error, control)) return false;
@@ -788,7 +921,7 @@ bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
     const QString configPath = configured.isEmpty() ? QString() : Absolute(configured, base);
     if (!document.scenarioDraft() && !configPath.isEmpty() && QFileInfo(configPath).isFile()) {
         if (SecretPath(configPath) || !NoSymlinkAncestors(configPath, error))
-            return Fail(error, QStringLiteral("Project configuration reference is unsafe."));
+            return Fail(error, ProjectStorage::tr("Project configuration reference is unsafe."));
         QByteArray bytes;
         QString readError;
         if (ReadBounded(configPath, WorkspaceDocument::MaximumDocumentBytes, bytes, &readError, control)) {
@@ -816,13 +949,13 @@ bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
                     if (!path.isEmpty()) dependencies.append(path);
                 }
                 if (dependencies.size() > ProjectArchive::MaximumFiles - paths.size())
-                    return Fail(error, QStringLiteral("Registered canonical source paths exceed the existing 20000-entry ownership bound."));
+                    return Fail(error, ProjectStorage::tr("Registered canonical source paths exceed the existing 20000-entry ownership bound."));
                 ProjectMountLeaseSet additional;
                 if (!ProjectMountStore::retainPaths(dependencies, additional, error, control)) return false;
                 candidate.insert(candidate.end(), additional.begin(), additional.end());
             }
         } else if (control.isCancelled()) {
-            return Fail(error, QStringLiteral("Project source retention cancelled."));
+            return Fail(error, ProjectStorage::tr("Project source retention cancelled."));
         }
     }
     if (document.modelDraft().engineering) {
@@ -839,7 +972,7 @@ bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
                 const auto key = WorkspaceScenarioStorage::LocatorKey(path, base);
                 if (!checked.contains(key)) {
                     if (bytes > ProjectAssetPromotion::MaximumBytes - managedBytes)
-                        return Fail(error, QStringLiteral("Managed engineering references exceed the existing64GiB bound."));
+                        return Fail(error, ProjectStorage::tr("Managed engineering references exceed the existing64GiB bound."));
                     managedBytes += bytes; checked.insert(key);
                 }
                 return SafeSource(path, false, error) &&
@@ -848,7 +981,7 @@ bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
                         [&] { return SafeSource(path, false, error); });
             }, error)) return false;
     }
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project source retention cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project source retention cancelled."));
     output = std::move(candidate);
     return true;
 }
@@ -858,8 +991,8 @@ bool ProjectStorage::prepare(const WorkspaceDocument& document, const QString& s
                              ProjectStoragePlan& output, QString* error, const LoadControl& control)
 {
     if (error) error->clear();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
-    if (destination.trimmed().isEmpty() || modeId(mode).isEmpty()) return Fail(error, QStringLiteral("Choose a project destination and storage mode."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
+    if (destination.trimmed().isEmpty() || modeId(mode).isEmpty()) return Fail(error, ProjectStorage::tr("Choose a project destination and storage mode."));
     const QString destinationAbsolute = QFileInfo(destination).absoluteFilePath();
     if (!DurableProjectDestination(destinationAbsolute, error)) return false;
     const QDir sourceBase = sourceProjectPath.isEmpty() ? QDir::current() : QFileInfo(sourceProjectPath).absoluteDir();
@@ -880,14 +1013,14 @@ bool ProjectStorage::prepare(const WorkspaceDocument& document, const QString& s
                 if (!absolute.isEmpty() && Identity(absolute) == Identity(destinationAbsolute)) alias = true;
                 return absolute.isEmpty() ? QString() : machine ? absolute : to.relativeFilePath(absolute);
             }, error)) return false;
-        if (alias) return Fail(error, QStringLiteral("The project destination would overwrite a referenced data file."));
+        if (alias) return Fail(error, ProjectStorage::tr("The project destination would overwrite a referenced data file."));
     } else {
         Collector collector(sourceProjectPath, destination, mode, plan, error, control);
         if (!collector.collect(candidate)) return false;
     }
     plan.workspaceBytes = candidate.encode(error);
     if (plan.workspaceBytes.isEmpty()) return false;
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
     output = std::move(plan);
     return true;
 }
@@ -898,20 +1031,20 @@ bool ProjectStorage::write(const ProjectStoragePlan& plan, const QString& destin
                            ProjectFileRevision* writtenRevision)
 {
     if (error) error->clear();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
     if (!DurableProjectDestination(QFileInfo(destination).absoluteFilePath(), error)) return false;
     if (plan.workspaceBytes.isEmpty() || plan.workspaceBytes.size() > WorkspaceDocument::MaximumDocumentBytes)
-        return Fail(error, QStringLiteral("Project workspace metadata is empty or oversized."));
+        return Fail(error, ProjectStorage::tr("Project workspace metadata is empty or oversized."));
     WorkspaceDocument checked;
     bool migrated = false;
     if (!WorkspaceDocument::decode(plan.workspaceBytes, &checked, &migrated, error)) return false;
     const QFileInfo target(destination);
     if (destination.isEmpty() || SecretPath(destination) || !NoSymlinkAncestors(destination, error) ||
         !target.absoluteDir().exists() || (target.exists() && !target.isFile()) || modeId(plan.mode).isEmpty())
-        return Fail(error, QStringLiteral("Project destination is unavailable or unsafe."));
+        return Fail(error, ProjectStorage::tr("Project destination is unavailable or unsafe."));
     const bool supplied = !expectedRevision.path.isEmpty() || expectedRevision.size != -1 || !expectedRevision.sha256.isEmpty();
     if (supplied && (!expectedRevision.isValid() || !sameFilePath(expectedRevision.path, destination)))
-        return Fail(error, QStringLiteral("Project revision does not match its save destination."));
+        return Fail(error, ProjectStorage::tr("Project revision does not match its save destination."));
     // All callers, including explicit unguarded exports, cooperate on the same
     // destination. No waiting on the GUI thread, and no age-based lock stealing.
     const QString lockPath = target.absoluteDir().filePath(QStringLiteral(".nsktsh-project-save-%1.lock")
@@ -919,7 +1052,7 @@ bool ProjectStorage::write(const ProjectStoragePlan& plan, const QString& destin
     if (!NoSymlinkAncestors(lockPath, error)) return false;
     QLockFile lock(NativeFilePath(lockPath));
     lock.setStaleLockTime(0);
-    if (!lock.tryLock(0)) return Fail(error, QStringLiteral("Another project save is active for this destination. Retry after it finishes."));
+    if (!lock.tryLock(0)) return Fail(error, ProjectStorage::tr("Another project save is active for this destination. Retry after it finishes."));
     ProjectFileRevision expected = expectedRevision;
     const bool guarded = supplied || writtenRevision || plan.promotion;
     if (supplied && !CheckRevision(destination, expected, error, control)) return false;
@@ -930,40 +1063,40 @@ bool ProjectStorage::write(const ProjectStoragePlan& plan, const QString& destin
         if (!guarded) return WriteContainer(plan, destination, error, control);
         for (const auto& entry : plan.files)
             if (!entry.inMemory && sameFilePath(entry.sourcePath, destination))
-                return Fail(error, QStringLiteral("Project input aliases its save destination."));
+                return Fail(error, ProjectStorage::tr("Project input aliases its save destination."));
         // QTemporaryFile retains its native handle across close() on Windows;
         // a codec's QSaveFile cannot replace that reserved filename. Reserve a
         // private directory instead, then give the codec a fresh child path.
         QTemporaryDir staging(target.absoluteDir().filePath(QStringLiteral(".nsktsh-project-save-XXXXXX")));
-        if (!staging.isValid()) return Fail(error, QStringLiteral("Cannot create private project save staging."));
+        if (!staging.isValid()) return Fail(error, ProjectStorage::tr("Cannot create private project save staging."));
         const QString staged = staging.filePath(QStringLiteral("project.tsunamiproj"));
         if (!WriteContainer(plan, staged, error, control)) return false;
         return PublishContainer(staged, destination, expected, writtenRevision, error, control, plan.promotion);
     }
-    if (!plan.files.isEmpty()) return Fail(error, QStringLiteral("External-link projects cannot contain embedded archive entries."));
+    if (!plan.files.isEmpty()) return Fail(error, ProjectStorage::tr("External-link projects cannot contain embedded archive entries."));
     QStorageInfo initialVolume(target.absolutePath());
     initialVolume.refresh();
     if (!initialVolume.isValid() || !initialVolume.isReady() || initialVolume.bytesAvailable() < 0 ||
         static_cast<quint64>(initialVolume.bytesAvailable()) < ProjectDiskReserve + static_cast<quint64>(plan.workspaceBytes.size()))
-        return Fail(error, QStringLiteral("Insufficient space to write the project and preserve its disk reserve."));
+        return Fail(error, ProjectStorage::tr("Insufficient space to write the project and preserve its disk reserve."));
     QSaveFile file(destination);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly)) return Fail(error, file.errorString());
     if (file.write(plan.workspaceBytes) != plan.workspaceBytes.size() || control.isCancelled()) {
         file.cancelWriting();
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project storage cancelled.") : file.errorString());
+        return Fail(error, control.isCancelled() ? ProjectStorage::tr("Project storage cancelled.") : file.errorString());
     }
     control.report({QStringLiteral("project_save_publish"), destination,
         static_cast<quint64>(plan.workspaceBytes.size()), static_cast<quint64>(plan.workspaceBytes.size()), 0, 0});
     if ((guarded && !CheckPublication(destination, expected, error, control)) || control.isCancelled()) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project storage cancelled."));
+        if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project storage cancelled."));
         return false;
     }
     QStorageInfo commitVolume(target.absolutePath());
     commitVolume.refresh();
     if (!commitVolume.isValid() || !commitVolume.isReady() || commitVolume.bytesAvailable() < 0 ||
         static_cast<quint64>(commitVolume.bytesAvailable()) < ProjectDiskReserve)
-        return Fail(error, QStringLiteral("Insufficient space to commit the project and preserve its disk reserve."));
+        return Fail(error, ProjectStorage::tr("Insufficient space to commit the project and preserve its disk reserve."));
     if (plan.promotion) plan.promotion->beginPublication();
     if (!file.commit()) return Fail(error, file.errorString());
     if (plan.promotion) plan.promotion->commit();
@@ -978,7 +1111,7 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
     ProjectStorageDocument candidate;
     QByteArray bytes;
     if (SecretPath(path) || !NoSymlinkAncestors(path, error))
-        return Fail(error, QStringLiteral("Project file is not a permitted regular input."));
+        return Fail(error, ProjectStorage::tr("Project file is not a permitted regular input."));
     const bool hdf5 = Hdf5ProjectArchive::isArchive(path);
     const bool archive = hdf5 || ProjectArchive::isArchive(path);
     QString baseDirectory = QFileInfo(path).absolutePath();
@@ -989,28 +1122,31 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
         bytes = contents.workspaceBytes;
         if (contents.mountLease) candidate.sourceLifetime.push_back(contents.mountLease);
         candidate.revision = {QFileInfo(path).absoluteFilePath(), contents.sourceSize, contents.sourceSha256};
-        if (!candidate.revision.isValid()) return Fail(error, QStringLiteral("Project container source revision is invalid."));
+        if (!candidate.revision.isValid()) return Fail(error, ProjectStorage::tr("Project container source revision is invalid."));
         candidate.assetDirectory = contents.directory;
         baseDirectory = contents.directory;
         if (contents.storageMode == modeId(ProjectStorageMode::EmbeddedInputs))
             candidate.mode = hdf5 ? ProjectStorageMode::Hdf5EmbeddedInputs : ProjectStorageMode::EmbeddedInputs;
         else if (contents.storageMode == modeId(ProjectStorageMode::EmbeddedAll))
             candidate.mode = hdf5 ? ProjectStorageMode::Hdf5EmbeddedAll : ProjectStorageMode::EmbeddedAll;
-        else return Fail(error, QStringLiteral("Unsupported project archive storage mode."));
+        else return Fail(error, ProjectStorage::tr("Unsupported project archive storage mode."));
     } else {
         if (!ReadBounded(path, WorkspaceDocument::MaximumDocumentBytes, bytes, error, control) ||
             !captureRevision(path, candidate.revision, error, control)) return false;
         if (candidate.revision.size != bytes.size() || candidate.revision.sha256 != HashBytes(bytes))
-            return Fail(error, QStringLiteral("Project changed while loading its workspace."));
+            return Fail(error, ProjectStorage::tr("Project changed while loading its workspace."));
     }
     if (!WorkspaceDocument::decode(bytes, &candidate.document, &candidate.migratedLegacy, error)) return false;
     bool valid = true;
     const QDir embeddedBase(baseDirectory);
     const QDir externalBase = QFileInfo(path).absoluteDir();
+    QSet<QString> embeddedOverlays;
     QSet<QString> embeddedTypedLayers;
-    if (archive) for (const auto& layer : candidate.document.layers())
-        if (layer.rasterSource && !layer.sourcePath.startsWith(QStringLiteral("external:")) &&
-            QDir::isRelativePath(layer.sourcePath)) embeddedTypedLayers.insert(layer.id);
+    if (archive) for (const auto& layer : candidate.document.layers()) {
+        if (layer.sourcePath.startsWith(QStringLiteral("external:")) || !QDir::isRelativePath(layer.sourcePath)) continue;
+        if (layer.rasterSource) embeddedTypedLayers.insert(layer.id);
+        if (IsFileOverlay(layer)) embeddedOverlays.insert(layer.sourcePath);
+    }
     struct EngineeringReference { QString path, hash; quint64 bytes; EngineeringAssetRole role; };
     QVector<EngineeringReference> embeddedEngineering;
     if (archive && candidate.document.modelDraft().engineering) {
@@ -1019,7 +1155,7 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
                 const QString& hash, quint64 bytes) {
                 if (!value.startsWith(QStringLiteral("external:")) && QDir::isRelativePath(value)) {
                     if (embeddedEngineering.size() >= ProjectArchive::MaximumFiles)
-                        return Fail(error, QStringLiteral("Embedded engineering references exceed the existing20000-entry bound."));
+                        return Fail(error, ProjectStorage::tr("Embedded engineering references exceed the existing20000-entry bound."));
                     embeddedEngineering.append({value, hash, bytes, role});
                 }
                 return true;
@@ -1032,7 +1168,7 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
                 [&](const QString&, QString& value, const QString& hash) {
                     if (!value.startsWith(QStringLiteral("external:")) && QDir::isRelativePath(value)) {
                         if (embeddedRegisteredFiles.size() >= ProjectArchive::MaximumFiles)
-                            return Fail(error, QStringLiteral("Registered embedded references exceed the existing 20000-entry bound."));
+                            return Fail(error, ProjectStorage::tr("Registered embedded references exceed the existing 20000-entry bound."));
                         embeddedRegisteredFiles.append({value, hash});
                     }
                     return true;
@@ -1066,8 +1202,30 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
             if (!machine && SecretPath(resolved)) valid = false;
             return resolved;
         }, error)) return false;
-    if (!valid) return Fail(error, QStringLiteral("Project contains an invalid embedded or external data reference."));
+    if (!valid) return Fail(error, ProjectStorage::tr("Project contains an invalid embedded or external data reference."));
     if (!WorkspaceScenarioStorage::ValidateBoundAliases(candidate.document, QDir::current(), error)) return false;
+    // The codec verifies each file it extracts. Also require every table named
+    // by an embedded description to be present inside the verified payload.
+    for (const auto& relative : embeddedOverlays) {
+        const QString description = Confined(relative, embeddedBase, error);
+        if (description.isEmpty()) return false;
+        OverlaySources sources;
+        if (!ReadOverlaySources(description, sources, error, control)) return false;
+        const qsizetype bundleEnd = relative.indexOf(QLatin1Char('/'), 5);
+        if (!relative.startsWith(QLatin1String("data/")) || bundleEnd < 0)
+            return Fail(error, tr("The embedded MC/DG description is outside its data directory: %1").arg(relative));
+        const QString prefix = relative.left(bundleEnd + 1);
+        const QDir base(QFileInfo(relative).path());
+        for (const auto& table : sources.tables) {
+            const QString entry = QDir::cleanPath(base.filePath(table));
+            if (!entry.startsWith(prefix))
+                return Fail(error, tr("The embedded MC/DG table is outside its data directory: %1").arg(table));
+            const QString source = Confined(entry, embeddedBase, error);
+            if (source.isEmpty()) return false;
+            if (QFileInfo(source).size() > HybridOverlayFormat::MaximumTableBytes)
+                return Fail(error, tr("The MC/DG table exceeds the overlay size limit: %1").arg(source));
+        }
+    }
     // Codec entry hashes bind its own manifest. Cross-check typed source
     // declarations too; an archive cannot substitute another expected SHA.
     // Ordinary external links remain repairable and are not freshly admitted.
@@ -1098,7 +1256,7 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
     ProjectMountLeaseSet retained;
     if (!retainDocumentSources(candidate.document, path, retained, error, control)) return false;
     candidate.sourceLifetime.insert(candidate.sourceLifetime.end(), retained.begin(), retained.end());
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project loading cancelled."));
+    if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project loading cancelled."));
     output = std::move(candidate);
     return true;
 }

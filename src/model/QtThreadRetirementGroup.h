@@ -55,6 +55,8 @@ signals:
 
 private:
     friend class AsyncPackageLoaderTests; // Observes/calls the real scheduler; never fabricates state.
+    friend class WorkspaceRendererTests;  // Same: starts queued terrain readers without dispatching publication.
+    friend class UiProductionWorkflowTests; // Same.
     struct NativeState;
     struct Record;
     explicit QtThreadRetirementGroup(ApplicationRetirementCoordinator& coordinator,

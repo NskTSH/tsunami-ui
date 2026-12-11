@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace {
@@ -544,9 +545,12 @@ void Project::setSimulatorPath(const QString& path)
 
 QString Project::addView(const QString& preferredId, const QString& name)
 {
+    // An undoable edit: the window follows its view back and forth, and the
+    // edits made before stay undoable.
+    const WorkspaceDocument previous = document_;
     const QString id = document_.addView(preferredId, name);
     if (!id.isEmpty()) {
-        clearHistory();
+        recordUndo(previous);
         markDirty();
         emit viewChanged(id);
     }
@@ -555,8 +559,9 @@ QString Project::addView(const QString& preferredId, const QString& name)
 
 bool Project::removeView(const QString& id, QString* error)
 {
+    const WorkspaceDocument previous = document_;
     if (!document_.removeView(id, error)) return false;
-    clearHistory();
+    recordUndo(previous);
     markDirty();
     emit viewChanged(id);
     return true;
@@ -591,6 +596,125 @@ bool Project::moveLayerInView(const QString& viewId, const QString& layerId,
     return true;
 }
 
+bool Project::setLayerOrderInView(const QString& viewId, const QStringList& order, QString* error)
+{
+    const WorkspaceDocument previous = document_;
+    if (!document_.setLayerOrderInView(viewId, order, error)) return false;
+    const auto* before = previous.view(viewId);
+    const auto* after = document_.view(viewId);
+    bool same = before && after && before->layers.size() == after->layers.size();
+    for (qsizetype index = 0; same && index < after->layers.size(); ++index)
+        same = before->layers.at(index).layerId == after->layers.at(index).layerId;
+    if (same) return true;
+    recordUndo(previous);
+    markDirty();
+    emit viewChanged(viewId);
+    return true;
+}
+
+bool Project::showObjectsInView(const QString& viewId, const QStringList& ids, const bool visible,
+                                const ShowObjects& options, QString* error)
+{
+    const WorkspaceViewState* view = document_.view(viewId);
+    if (!view) {
+        if (error) *error = QStringLiteral("Unknown map window %1.").arg(viewId);
+        return false;
+    }
+    const auto isResult = [](const WorkspaceLayerData* layer) {
+        return layer && (layer->kind == WorkspaceLayerKind::ResultField || layer->kind == WorkspaceLayerKind::TimeFrame);
+    };
+    const auto shownNow = [view](const QString& id) {
+        return std::any_of(view->layers.cbegin(), view->layers.cend(),
+            [&id](const WorkspaceLayerState& state) { return state.layerId == id && state.visible; });
+    };
+    // A group stands for its parts.
+    QStringList targets;
+    std::function<void(const QString&)> collect = [&](const QString& parent) {
+        for (const WorkspaceLayerData& child : document_.layers()) {
+            if (child.parentId != parent) continue;
+            if (child.kind == WorkspaceLayerKind::Group) collect(child.id);
+            else targets.push_back(child.id);
+        }
+    };
+    for (const QString& id : ids) {
+        const WorkspaceLayerData* layer = document_.layer(id);
+        if (!layer) continue;
+        if (layer->kind != WorkspaceLayerKind::Group) {
+            if (!targets.contains(id)) targets.push_back(id);
+            continue;
+        }
+        QStringList parts;
+        std::swap(parts, targets);
+        collect(id);
+        std::swap(parts, targets);
+        // A result package switched on shows its first field when none is shown.
+        if (visible && !parts.isEmpty() &&
+            std::all_of(parts.cbegin(), parts.cend(), [&](const QString& part) { return isResult(document_.layer(part)); }) &&
+            std::none_of(parts.cbegin(), parts.cend(), shownNow))
+            parts = QStringList{parts.front()};
+        for (const QString& part : std::as_const(parts))
+            if (!targets.contains(part)) targets.push_back(part);
+    }
+    if (targets.isEmpty()) return true;
+    // A map shows one MC/DG overlay: showing a part of one hides the parts of the others.
+    QSet<QString> shownOverlays;
+    if (visible) {
+        for (const QString& id : std::as_const(targets)) {
+            const WorkspaceLayerData* layer = document_.layer(id);
+            if (layer && layer->kind == WorkspaceLayerKind::MapOverlay && MapOverlayRole::IsHybrid(layer->datasetId))
+                shownOverlays.insert(QFileInfo(layer->sourcePath).absoluteFilePath());
+        }
+    }
+    WorkspaceDocument candidate = document_;
+    QStringList changedViews{viewId};
+    for (const WorkspaceLayerState& state : view->layers) {
+        bool wanted = state.visible;
+        if (targets.contains(state.layerId)) wanted = visible;
+        else if (!shownOverlays.isEmpty() && state.visible) {
+            const WorkspaceLayerData* layer = document_.layer(state.layerId);
+            if (layer && layer->kind == WorkspaceLayerKind::MapOverlay && MapOverlayRole::IsHybrid(layer->datasetId) &&
+                !shownOverlays.contains(QFileInfo(layer->sourcePath).absoluteFilePath()))
+                wanted = false;
+        }
+        if (wanted == state.visible) continue;
+        WorkspaceLayerState value = state;
+        value.visible = wanted;
+        if (!candidate.setLayerState(viewId, value, error)) return false;
+        const auto* source = candidate.view(viewId);
+        if (source && source->resultSelection.layerId == state.layerId &&
+            !applyLegendSynchronization(candidate, viewId, changedViews, error)) return false;
+    }
+    // Drawn right above (or below) the anchor, in the order given.
+    if (visible && !options.anchorLayerId.isEmpty() && !targets.contains(options.anchorLayerId)) {
+        QStringList order;
+        for (const WorkspaceLayerState& state : candidate.view(viewId)->layers)
+            if (!targets.contains(state.layerId)) order.push_back(state.layerId);
+        const qsizetype anchor = order.indexOf(options.anchorLayerId);
+        if (anchor >= 0) {
+            qsizetype at = options.aboveAnchor ? anchor + 1 : anchor;
+            for (const WorkspaceLayerState& state : view->layers)
+                if (targets.contains(state.layerId)) order.insert(at++, state.layerId);
+            if (!candidate.setLayerOrderInView(viewId, order, error)) return false;
+        }
+    }
+    if (visible && options.selectResult) {
+        for (const QString& id : std::as_const(targets)) {
+            const WorkspaceLayerData* layer = document_.layer(id);
+            if (!isResult(layer)) continue;
+            WorkspaceResultSelection selection;
+            selection.layerId = layer->id;
+            selection.datasetId = layer->datasetId;
+            if (!candidate.setResultSelection(viewId, selection, error) ||
+                !applyResultTimeSynchronization(candidate, viewId, changedViews, error) ||
+                !applyLegendSynchronization(candidate, viewId, changedViews, error)) return false;
+            break;
+        }
+    }
+    changedViews.removeDuplicates();
+    publishViewEdit(std::move(candidate), changedViews);
+    return true;
+}
+
 bool Project::setLayerState(const QString& viewId,
                             const WorkspaceLayerState& state,
                             QString* error)
@@ -601,6 +725,22 @@ bool Project::setLayerState(const QString& viewId,
     const auto* source = candidate.view(viewId);
     if (source && source->resultSelection.layerId == state.layerId &&
         !applyLegendSynchronization(candidate, viewId, changedViews, error)) return false;
+    publishViewEdit(std::move(candidate), changedViews);
+    return true;
+}
+
+bool Project::setLayerStates(const QString& viewId, const QVector<WorkspaceLayerState>& states, QString* error)
+{
+    WorkspaceDocument candidate = document_;
+    QStringList changedViews{viewId};
+    for (const WorkspaceLayerState& state : states) {
+        if (!candidate.setLayerState(viewId, state, error)) return false;
+        const auto* source = candidate.view(viewId);
+        if (source && source->resultSelection.layerId == state.layerId &&
+            !applyLegendSynchronization(candidate, viewId, changedViews, error)) return false;
+    }
+    if (states.isEmpty()) return true;
+    changedViews.removeDuplicates();
     publishViewEdit(std::move(candidate), changedViews);
     return true;
 }
@@ -784,7 +924,10 @@ bool Project::setViewCamera(const QString& viewId, const WorkspaceCameraState& c
     }
     if (!applyResultTimeSynchronization(candidate, viewId, changedViews, error) ||
         !applyLegendSynchronization(candidate, viewId, changedViews, error)) return false;
-    publishViewEdit(std::move(candidate), changedViews);
+    // Moving the map step by step (dragging, wheel zoom) is one Undo step until
+    // anything else is edited: navigation never pushes real edits out of the history.
+    const bool continues = !cameraEditView_.isEmpty() && cameraEditView_ == viewId && canUndo();
+    if (publishViewEdit(std::move(candidate), changedViews, !continues)) cameraEditView_ = viewId;
     return true;
 }
 
@@ -908,16 +1051,16 @@ bool Project::applyLegendSynchronization(
     return true;
 }
 
-void Project::publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews)
+bool Project::publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews, const bool record)
 {
-    if (candidate.encode() == document_.encode()) return;
+    if (candidate.encode() == document_.encode()) return false;
     // The source edit and all group propagation form one history operation.
     // Guard the entire notification phase so view callbacks cannot publish an
     // intermediate synchronization edit or clear redo while restoring history.
     const QScopedValueRollback<bool> synchronizing(synchronizingViews_, true);
     const WorkspaceDocument previous = document_;
     document_ = std::move(candidate);
-    recordUndo(previous);
+    if (record) recordUndo(previous);
     markDirty();
     QSet<QString> emitted;
     for (const auto& id : changedViews) {
@@ -925,6 +1068,7 @@ void Project::publishViewEdit(WorkspaceDocument candidate, const QStringList& ch
         emitted.insert(id);
         emit viewChanged(id);
     }
+    return true;
 }
 
 std::shared_ptr<const ProjectAuthoringCapture> Project::captureScenarioEdit(QString* error) const
@@ -1003,6 +1147,8 @@ bool Project::applyScenarioValues(const std::optional<WorkspaceScenarioDraft>& s
 
 void Project::recordUndo(const WorkspaceDocument& previous)
 {
+    // Any recorded edit ends a run of camera moves (setViewCamera marks it again).
+    cameraEditView_.clear();
     if (restoringHistory_ || previous.encode() == document_.encode()) return;
     undoHistory_.append(previous); undoSourceHistory_.append(sourceLifetime_); undoScenarioProofHistory_.append(scenarioRetainedSources_);
     while (undoHistory_.size() > 32) { undoHistory_.removeFirst(); undoSourceHistory_.removeFirst(); undoScenarioProofHistory_.removeFirst(); }
@@ -1012,6 +1158,7 @@ void Project::recordUndo(const WorkspaceDocument& previous)
 
 void Project::clearHistory()
 {
+    cameraEditView_.clear();
     const bool changed = canUndo() || canRedo();
     undoHistory_.clear(); redoHistory_.clear();
     undoSourceHistory_.clear(); redoSourceHistory_.clear();
@@ -1063,6 +1210,7 @@ void Project::restoreHistoryDocument(WorkspaceDocument restored)
 bool Project::undo()
 {
     if (!canUndo() || undoSourceHistory_.size() != undoHistory_.size() || undoScenarioProofHistory_.size() != undoHistory_.size()) return false;
+    cameraEditView_.clear();
     redoHistory_.append(document_); redoSourceHistory_.append(sourceLifetime_); redoScenarioProofHistory_.append(scenarioRetainedSources_);
     sourceLifetime_ = undoSourceHistory_.takeLast();
     scenarioRetainedSources_ = undoScenarioProofHistory_.takeLast();
@@ -1073,6 +1221,7 @@ bool Project::undo()
 bool Project::redo()
 {
     if (!canRedo() || redoSourceHistory_.size() != redoHistory_.size() || redoScenarioProofHistory_.size() != redoHistory_.size()) return false;
+    cameraEditView_.clear();
     undoHistory_.append(document_); undoSourceHistory_.append(sourceLifetime_); undoScenarioProofHistory_.append(scenarioRetainedSources_);
     sourceLifetime_ = redoSourceHistory_.takeLast();
     scenarioRetainedSources_ = redoScenarioProofHistory_.takeLast();
@@ -1089,6 +1238,7 @@ bool Project::upsertLayer(const WorkspaceLayerData& layer, QString* error)
         return false;
     }
     if (!sharedTypedSource && layer.kind != WorkspaceLayerKind::Group && layer.kind != WorkspaceLayerKind::Annotation &&
+        !(layer.kind == WorkspaceLayerKind::MapOverlay && layer.sourcePath.isEmpty()) &&
         !RetainProjectSources({layer.sourcePath}, sourceLifetime_, error)) return false;
     const WorkspaceDocument previous = document_;
     if (!document_.upsertLayer(layer, error)) return false;
@@ -1131,7 +1281,8 @@ QString Project::addResultLayer(const QString& runId, const QString& packagePath
 
 QStringList Project::addResultPackageLayers(const QString& runId,
                                             const QString& packagePath,
-                                            QString* error)
+                                            QString* error,
+                                            const QString& targetViewId)
 {
     ResultDataset* dataset = resultDatasetForPath(packagePath, error);
     if (!dataset) return {};
@@ -1213,7 +1364,12 @@ QStringList Project::addResultPackageLayers(const QString& runId,
                     });
                 if (found == view.layers.cend()) continue;
                 WorkspaceLayerState state = *found;
-                state.visible = datasetId == primaryId;
+                // Shown in the map it was opened from; the other maps keep what they
+                // show. When that map was closed meanwhile, the package only joins the tree.
+                const bool shownHere = targetViewId.isEmpty() || view.id == targetViewId;
+                state.visible = datasetId == primaryId && shownHere;
+                // The field shown first carries its legend over the map.
+                if (datasetId == primaryId) state.style.insert(WorkspaceLayerStyle::Legend, true);
                 if (type == QStringLiteral("water_surface_elevation") ||
                     type == QStringLiteral("velocity_u") ||
                     type == QStringLiteral("velocity_v")) {
@@ -1224,6 +1380,10 @@ QStringList Project::addResultPackageLayers(const QString& runId,
                     state.palette = QStringLiteral("hot");
                     state.rangeMinimum = 0.0;
                     state.rangeMaximum = 1.0;
+                } else if (type == QStringLiteral("maximum_water_surface_elevation") ||
+                           type == QStringLiteral("segment_maximum_water_surface_elevation")) {
+                    // The project's own maximum-height colours («наши цвета»).
+                    state.palette = QStringLiteral("water_cmap");
                 }
                 if (!candidate.setLayerState(view.id, state, error)) return {};
             }
@@ -1242,6 +1402,57 @@ QStringList Project::addResultPackageLayers(const QString& runId,
         emit layersChanged();
     }
     return addedIds;
+}
+
+QString Project::addMapOverlayLayers(const QString& overlayPath, const QString& name, QString* error)
+{
+    const QString path = QFileInfo(overlayPath).absoluteFilePath();
+    if (path.isEmpty()) {
+        if (error) *error = tr("The overlay description has no path.");
+        return {};
+    }
+    auto retained = sourceLifetime_;
+    if (!RetainProjectSources({path}, retained, error)) return {};
+    WorkspaceDocument candidate = document_;
+    WorkspaceLayerData group;
+    group.id = StableLayerId(QStringLiteral("mcdg-group-"), path);
+    group.kind = WorkspaceLayerKind::Group;
+    group.name = (name.trimmed().isEmpty() ? QFileInfo(path).completeBaseName() : name.trimmed()).left(256);
+    if (!candidate.upsertLayer(group, error)) return {};
+    const struct { const QString& role; const char* name; } parts[] = {
+        {MapOverlayRole::HybridLines, QT_TR_NOOP("Lines (MC / DG)")},
+        {MapOverlayRole::HybridField, QT_TR_NOOP("DG field on its triangles")},
+        {MapOverlayRole::HybridMesh, QT_TR_NOOP("DG mesh")},
+        {MapOverlayRole::HybridGrid, QT_TR_NOOP("MC grid")},
+    };
+    for (const auto& part : parts) {
+        WorkspaceLayerData layer;
+        layer.id = StableLayerId(QStringLiteral("mcdg-"), path + QLatin1Char('-') + part.role);
+        layer.parentId = group.id;
+        layer.kind = WorkspaceLayerKind::MapOverlay;
+        // Stored in English: the window shows the part by its role in the user's language.
+        layer.name = QString::fromLatin1(part.name);
+        layer.sourcePath = path;
+        layer.datasetId = part.role;
+        if (!candidate.upsertLayer(layer, error)) return {};
+    }
+    // A map shows one MC/DG overlay: the parts of the others are hidden.
+    for (const WorkspaceViewState& view : document_.views()) {
+        for (WorkspaceLayerState state : view.layers) {
+            const WorkspaceLayerData* other = candidate.layer(state.layerId);
+            if (!state.visible || !other || other->kind != WorkspaceLayerKind::MapOverlay ||
+                !MapOverlayRole::IsHybrid(other->datasetId) || other->sourcePath == path) continue;
+            state.visible = false;
+            if (!candidate.setLayerState(view.id, state, error)) return {};
+        }
+    }
+    sourceLifetime_ = std::move(retained);
+    const WorkspaceDocument previous = document_;
+    document_ = std::move(candidate);
+    recordUndo(previous);
+    markDirty();
+    emit layersChanged();
+    return group.id;
 }
 
 void Project::clearResultDatasetCache()
@@ -1348,7 +1559,8 @@ void Project::cancelResultPackage(const QString& packagePath)
 bool Project::requestResultPackage(const QString& packagePath,
                                     const QString& expectedRunId,
                                     const bool addLayers, QString* error,
-                                    const QString& expectedManifestSha256)
+                                    const QString& expectedManifestSha256,
+                                    const QString& targetViewId)
 {
     if (error) error->clear();
     if (!ioRetirementGroup_ || !ioRetirementGroup_->isAdmissionOpen()) {
@@ -1372,7 +1584,7 @@ bool Project::requestResultPackage(const QString& packagePath,
             return reject(tr("Result package run id does not match the requested run."));
         if (!expectedManifestSha256.isEmpty() && cached->manifestSha256() != expectedManifestSha256)
             return reject(tr("Cached result package differs from the recorded solver result."));
-        if (addLayers && addResultPackageLayers(cached->runId(), key, error).isEmpty())
+        if (addLayers && addResultPackageLayers(cached->runId(), key, error, targetViewId).isEmpty())
             return false;
         const quint64 epoch = resultPackageEpoch_;
         QTimer::singleShot(0, this, [this, key, epoch]() {
@@ -1389,6 +1601,8 @@ bool Project::requestResultPackage(const QString& packagePath,
             return reject(tr("This package is already loading for a different run id."));
         if (!expectedRunId.isEmpty()) existing->expectedRunId = expectedRunId;
         existing->addLayers = existing->addLayers || addLayers;
+        // Requested again from another map: shown where it was asked for first.
+        if (existing->targetViewId.isEmpty()) existing->targetViewId = targetViewId;
         return true;
     }
     const QString previousError = resultPackageErrors_.value(key);
@@ -1400,7 +1614,7 @@ bool Project::requestResultPackage(const QString& packagePath,
     if (!ioRetirementGroup_->adoptBeforeStart(loader, QtThreadRetirementGroup::Kind::Package,
             [loader] { loader->cancel(); }, error)) { loader->deleteLater(); return false; }
     const quint64 epoch = resultPackageEpoch_;
-    pendingResultPackages_.insert(key, {loader, expectedRunId, addLayers, epoch, false, expectedManifestSha256});
+    pendingResultPackages_.insert(key, {loader, expectedRunId, addLayers, epoch, false, expectedManifestSha256, targetViewId});
     connect(loader, &AsyncPackageLoader::loadProgress, this,
         [this, key, epoch](const QString& phase, const quint64 bytesCompleted,
                          const quint64 bytesTotal, const quint64 datasetsCompleted,
@@ -1449,7 +1663,7 @@ bool Project::requestResultPackage(const QString& packagePath,
                 if (success && pending.addLayers) {
                     ResultDataset* admitted = cachedResultDatasetForPath(key);
                     success = admitted && !addResultPackageLayers(
-                        admitted->runId(), key, &error).isEmpty();
+                        admitted->runId(), key, &error, pending.targetViewId).isEmpty();
                 }
                 if (epoch != resultPackageEpoch_) { io->releaseAfterExit(loader); return; }
                 if (!success) {

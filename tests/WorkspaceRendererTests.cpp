@@ -1,4 +1,6 @@
+#include "ui/ColorScheme.h"
 #include "ui/GridScene.h"
+#include "ui/HybridOverlay.h"
 #include "ui/GridViewerWidget.h"
 #include "ui/MainWindow.h"
 #include "UiRetirementTestOwner.h"
@@ -7,6 +9,7 @@
 #include "model/Project.h"
 #include "model/ParameterSet.h"
 #include "model/GridDataset.h"
+#include "model/QtThreadRetirementGroup.h"
 #include "io/AsyncGridLoader.h"
 #include "ui/WorkspaceMapTools.h"
 #include "geo/TileProvider.h"
@@ -251,6 +254,9 @@ private slots:
     void failedRunInputRestorationReleasesLaunch();
     void cartesianRegistrationRejectsMapTiles();
     void smallPhysicalValuesRemainVisible();
+    void nativeDgBindsToTheExactDataset();
+    void translucentDgFieldHasNoEdgeLines();
+    void hybridDescriptionSelectsTheNativeDataset();
     void inundationSupportMasksPreserveObservedZero();
     void windowLoadsInundationSupportMasks_data();
     void windowLoadsInundationSupportMasks();
@@ -267,14 +273,17 @@ private slots:
 
 void WorkspaceRendererTests::sharedGridRequestsPublishOnlyNewest_data()
 {
-    QTest::addColumn<bool>("newestFinishesFirst");
-    QTest::newRow("B-then-A") << true;
-    QTest::newRow("A-then-B") << false;
+    // The Project I/O owner runs one terrain reader at a time and starts queued
+    // readers itself (QtThreadRetirementGroup::poll), so the newer request can
+    // overtake the older one only while the older one still waits for a start.
+    QTest::addColumn<bool>("olderReadBeforeNewerRequest");
+    QTest::newRow("older-superseded-while-queued") << false;
+    QTest::newRow("older-superseded-after-reading") << true;
 }
 
 void WorkspaceRendererTests::sharedGridRequestsPublishOnlyNewest()
 {
-    QFETCH(bool, newestFinishesFirst);
+    QFETCH(bool, olderReadBeforeNewerRequest);
     QTemporaryDir root;
     const QString oldPath = root.filePath("old.z");
     const QString newPath = root.filePath("new.z");
@@ -283,27 +292,42 @@ void WorkspaceRendererTests::sharedGridRequestsPublishOnlyNewest()
     auto project = QSharedPointer<Project>::create();
     MainWindow first(project, {}, nullptr, retirement_.coordinator());
     MainWindow second(project, project->addView(), nullptr, retirement_.coordinator());
+    const auto io = project->ioRetirementGroup();
+    QVERIFY(io);
     first.loadBathymetry(oldPath);
-    auto* oldLoader = first.gridLoader_.data();
-    QVERIFY(oldLoader && oldLoader->wait(10000));
-    second.loadBathymetry(newPath);
-    auto* newLoader = second.gridLoader_.data();
-    QVERIFY(newLoader && newLoader->wait(10000));
+    const QPointer<AsyncGridLoader> oldLoader = first.gridLoader_.data();
+    QVERIFY(oldLoader && io->owns(oldLoader));
     QSignalSpy oldFinished(oldLoader, &AsyncGridLoader::loadFinished);
+    if (olderReadBeforeNewerRequest) {
+        // Issue the actual queued read without dispatching its publication.
+        io->poll();
+        QVERIFY(io->hasStarted(oldLoader));
+        QVERIFY(oldLoader->wait(10000));
+    }
+    QVERIFY(!first.loadingLabel_->isHidden());
+    second.loadBathymetry(newPath);
+    const QPointer<AsyncGridLoader> newLoader = second.gridLoader_.data();
+    QVERIFY(newLoader && newLoader != oldLoader);
     QSignalSpy newFinished(newLoader, &AsyncGridLoader::loadFinished);
-    // Deliver actual worker completions in a deterministic order, without
-    // timing-dependent sleeps or replacing the production loaders.
-    QCoreApplication::sendPostedEvents(newestFinishesFirst ? newLoader : oldLoader, QEvent::MetaCall);
-    QCoreApplication::sendPostedEvents(newestFinishesFirst ? oldLoader : newLoader, QEvent::MetaCall);
-    QCOMPARE(oldFinished.size(), 1);
-    QCOMPARE(newFinished.size(), 1);
-    QVERIFY(!oldFinished.front().front().toBool());
+
+    QTRY_COMPARE_WITH_TIMEOUT(newFinished.size(), 1, 10000);
     QVERIFY(newFinished.front().front().toBool());
-    QCOMPARE(project->bathymetryPath(), newPath);
+    QTRY_COMPARE(project->bathymetryPath(), newPath);
     QCOMPARE(project->gridDataset()->rows(), 1);
     QCOMPARE(project->gridDataset()->cols(), 3);
     QCOMPARE(project->gridDataset()->value(0, 0), 5.0);
-    QVERIFY(!first.gridLoader_ && !second.gridLoader_);
+    // The older request never publishes: a read one reports failure, a queued
+    // one is released unstarted. Either way its window stops waiting for it.
+    QTRY_VERIFY(!oldLoader);
+    if (olderReadBeforeNewerRequest) {
+        QCOMPARE(oldFinished.size(), 1);
+        QVERIFY(!oldFinished.front().front().toBool());
+    } else {
+        QCOMPARE(oldFinished.size(), 0);
+    }
+    QTRY_VERIFY(!first.gridLoader_ && !second.gridLoader_);
+    QTRY_VERIFY(first.loadingLabel_->isHidden());
+    QVERIFY(second.loadingLabel_->isHidden());
 }
 
 void WorkspaceRendererTests::failedRunInputRestorationReleasesLaunch_data()
@@ -439,6 +463,143 @@ void WorkspaceRendererTests::smallPhysicalValuesRemainVisible()
     QVERIFY(item);
     QCOMPARE(item->pixmap().toImage().pixelColor(1, 0).alpha(), 0);
     QCOMPARE(item->pixmap().toImage().pixelColor(0, 0).alpha(), 255);
+}
+
+void WorkspaceRendererTests::translucentDgFieldHasNoEdgeLines()
+{
+    // Two triangles sharing the diagonal, one translucent colour for both:
+    // the shared edge looks like the elements (no grid where the mesh is off).
+    GridScene scene;
+    auto overlay = std::make_shared<HybridOverlay>();
+    overlay->rows = overlay->columns = 4;
+    overlay->strips = {{0, 4, QStringLiteral("DG")}};
+    overlay->nodes = {{0, 0}, {4, 0}, {4, 4}, {0, 4}};
+    overlay->triangles.append({0, 1, 2});
+    overlay->triangles.append({0, 2, 3});
+    overlay->meshBounds = QRectF(0, 0, 4, 4);
+    overlay->elementValues = {1, 1};
+    overlay->elementValueLabel = QStringLiteral("translucent field");
+    const ColorScheme translucent = ColorScheme::fromStops(QStringLiteral("translucent"),
+        {{0.0, qRgba(0, 0, 255, 100)}, {1.0, qRgba(0, 0, 255, 100)}});
+    scene.setHybridOverlay(overlay);
+    scene.setShowStrips(false);
+    scene.setDgFieldPalette(translucent.reference(), 0.0, 2.0);
+    QVERIFY(scene.setWorkspaceRasterLayers({Layer("base", Frame(0.5, 0, 1, 4, 4), "ocean", "normal", 1)}));
+    QGraphicsPixmapItem* field = nullptr;
+    for (auto* item : scene.items())
+        if (item->toolTip().contains(overlay->elementValueLabel)) field = qgraphicsitem_cast<QGraphicsPixmapItem*>(item);
+    QVERIFY(field);
+    const QImage image = field->pixmap().toImage();
+    const QColor inside = image.pixelColor(image.width() / 4, image.height() * 3 / 4);
+    QVERIFY(inside.alpha() > 0 && inside.alpha() < 255);
+    // On the shared diagonal: the same colour as inside, not blended twice.
+    for (int step = 1; step < 8; ++step) {
+        const int x = image.width() * step / 8, y = image.height() * step / 8;
+        QCOMPARE(image.pixelColor(x, y).alpha(), inside.alpha());
+    }
+}
+
+void WorkspaceRendererTests::nativeDgBindsToTheExactDataset()
+{
+    GridScene scene;
+    auto overlay = std::make_shared<HybridOverlay>();
+    overlay->runId = QStringLiteral("hybrid-run");
+    overlay->rows = overlay->columns = 4;
+    overlay->strips = {{0, 2, QStringLiteral("MC")}, {2, 4, QStringLiteral("DG")}};
+    overlay->nodes = {{2, 0}, {4, 0}, {2, 4}};
+    overlay->triangles.append({0, 1, 2});
+    overlay->meshBounds = QRectF(2, 0, 2, 4);
+    overlay->elementValues = {1};
+    overlay->elementValueLabel = QStringLiteral("test native field");
+    scene.setHybridOverlay(overlay);
+    scene.setShowStrips(false);
+
+    auto maximum = Layer("maximum", Frame(0.5, 0, 1, 4, 4), "diverging", "normal", 4);
+    maximum.runId = overlay->runId;
+    maximum.datasetId = QStringLiteral("state_eta_max");
+    auto otherQuantity = Layer("velocity", Frame(0.25, 0, 10, 4, 4), "ocean", "normal", 5);
+    otherQuantity.runId = overlay->runId;
+    otherQuantity.datasetId = QStringLiteral("velocity");
+    auto snapshot = Layer("snapshot", Frame(0.25, 0, 10, 4, 4), "ocean", "normal", 6);
+    snapshot.runId = overlay->runId;
+    snapshot.datasetId = QStringLiteral("state_eta_step_42");
+
+    const auto pixmapAtZ = [&scene](double z) -> QGraphicsPixmapItem* {
+        for (auto* item : scene.items())
+            if (item->zValue() == z)
+                if (auto* pixmap = qgraphicsitem_cast<QGraphicsPixmapItem*>(item)) return pixmap;
+        return nullptr;
+    };
+    const auto nativeField = [&scene, &overlay]() -> QGraphicsPixmapItem* {
+        for (auto* item : scene.items())
+            if (item->toolTip().contains(overlay->elementValueLabel))
+                if (auto* pixmap = qgraphicsitem_cast<QGraphicsPixmapItem*>(item)) return pixmap;
+        return nullptr;
+    };
+
+    for (auto layer : {otherQuantity, snapshot}) {
+        QVERIFY(scene.setWorkspaceRasterLayers({layer}));
+        const auto* raster = pixmapAtZ(layer.zValue);
+        QVERIFY(raster);
+        const auto image = raster->pixmap().toImage();
+        QCOMPARE(image.pixelColor(3, 0), image.pixelColor(0, 0));
+        QVERIFY(image.pixelColor(3, 0).alpha() > 0);
+        QVERIFY(!nativeField());
+    }
+
+    // Even when another result comes first, only the matching maximum's
+    // columns are replaced and only its palette defines the native colours.
+    QVERIFY(scene.setWorkspaceRasterLayers({otherQuantity, maximum, snapshot}));
+    QVERIFY(pixmapAtZ(maximum.zValue));
+    QCOMPARE(pixmapAtZ(maximum.zValue)->pixmap().toImage().pixelColor(3, 0).alpha(), 0);
+    QVERIFY(pixmapAtZ(otherQuantity.zValue));
+    QVERIFY(pixmapAtZ(snapshot.zValue));
+    QVERIFY(pixmapAtZ(otherQuantity.zValue)->pixmap().toImage().pixelColor(3, 0).alpha() > 0);
+    QVERIFY(pixmapAtZ(snapshot.zValue)->pixmap().toImage().pixelColor(3, 0).alpha() > 0);
+    QVERIFY(nativeField());
+    QCOMPARE(nativeField()->pixmap().toImage().pixelColor(1, 1), QColor(200, 0, 0));
+
+    auto selectedFrame = maximum;
+    selectedFrame.datasetId = snapshot.datasetId;
+    QVERIFY(scene.setWorkspaceRasterLayers({selectedFrame}));
+    QVERIFY(pixmapAtZ(selectedFrame.zValue));
+    QVERIFY(pixmapAtZ(selectedFrame.zValue)->pixmap().toImage().pixelColor(3, 0).alpha() > 0);
+    QVERIFY(!nativeField());
+
+    maximum.supportMasks.push_back(nullptr);
+    QVERIFY(scene.setWorkspaceRasterLayers({maximum}));
+    QVERIFY(!nativeField());
+}
+
+void WorkspaceRendererTests::hybridDescriptionSelectsTheNativeDataset()
+{
+    QTemporaryDir root;
+    QVERIFY(WriteBytes(root.filePath("nodes.txt"), "1 0\n2 0\n1 1\n"));
+    QVERIFY(WriteBytes(root.filePath("triangles.txt"), "0 1 2\n"));
+    QVERIFY(WriteBytes(root.filePath("field.txt"), "0.5\n"));
+    const auto description = root.filePath("overlay.json");
+    const QByteArray json = R"({
+        "format":"nsktsh-hybrid-overlay", "version":1, "run_id":"hybrid-run",
+        "grid":{"rows":4,"columns":4,"dx_m":1,"dy_m":1},
+        "strips":[{"begin":0,"end":4,"method":"DG"}],
+        "mesh":{
+            "node_registration":"cell_center_y_from_south",
+            "nodes":"nodes.txt","triangles":"triangles.txt","element_values":"field.txt"
+            %1
+        }
+    })";
+    const auto load = [&](const char* addition) {
+        auto body = json;
+        body.replace("%1", addition);
+        if (!WriteBytes(description, body)) return std::shared_ptr<HybridOverlay>{};
+        return LoadHybridOverlay(description);
+    };
+    const auto implicit = load("");
+    QVERIFY(implicit);
+    QCOMPARE(implicit->elementValueDatasetId, QStringLiteral("state_eta_max"));
+    const auto explicitFrame = load(", \"element_value_dataset_id\":\"state_eta_step_42\"");
+    QVERIFY(explicitFrame);
+    QCOMPARE(explicitFrame->elementValueDatasetId, QStringLiteral("state_eta_step_42"));
 }
 
 void WorkspaceRendererTests::hoverAndGaugeUseCellCenters()

@@ -24,6 +24,8 @@ public:
 
     // Set current frame data for dynamic profile
     void setFrameData(const std::vector<double>& values, int rows, int cols);
+    // Install the selected frame's masks after setFrameData().
+    void setInundationSupport(InundationSupport support);
     void clearFrameData();
     void setResultContext(const QString& label, const QString& units);
     void setAnalysisContext(const AnalysisContext& context);
@@ -43,6 +45,7 @@ protected:
 
 private:
     void extractProfile();
+    bool maskedSample(std::size_t index) const;
     void chooseExport(const QString& format);
 
     enum Mode { Row, Column };
@@ -54,10 +57,15 @@ private:
     QString resultContext_;
     QString resultUnits_;
     AnalysisContext analysisContext_;
+    InundationSupport inundationSupport_;
+    bool hasInundationSupport_ = false;
 
     Mode mode_ = Row;
     int selectedIndex_ = 0;
     std::vector<double> profile_;
+    // Terrain cells without a measurement (NODATA): gaps, not values. A
+    // non-finite result value is not a gap: it makes the profile invalid.
+    std::vector<bool> noData_;
     double profileMin_ = 0.0;
     double profileMax_ = 0.0;
 

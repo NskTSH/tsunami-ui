@@ -41,6 +41,7 @@
 #include <QFutureWatcher>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QJsonDocument>
@@ -116,6 +117,23 @@ QString TelemetryHistoryDetail(const RunTelemetry& telemetry)
     }
     detail += QStringLiteral(" %1").arg(telemetry.health());
     return detail;
+}
+
+QString RunHistoryStateText(const RunCatalogState state)
+{
+    switch (state) {
+    case RunCatalogState::Queued: return SimulationRunnerWidget::tr("queued");
+    case RunCatalogState::Preparing: return SimulationRunnerWidget::tr("preparing");
+    case RunCatalogState::Active: return SimulationRunnerWidget::tr("active");
+    case RunCatalogState::Cancelling: return SimulationRunnerWidget::tr("cancelling");
+    case RunCatalogState::Completed: return SimulationRunnerWidget::tr("completed");
+    case RunCatalogState::Failed: return SimulationRunnerWidget::tr("failed");
+    case RunCatalogState::Cancelled: return SimulationRunnerWidget::tr("cancelled");
+    case RunCatalogState::Interrupted: return SimulationRunnerWidget::tr("interrupted");
+    case RunCatalogState::UnsupportedVersion: return SimulationRunnerWidget::tr("unsupported_version");
+    case RunCatalogState::Corrupt: return SimulationRunnerWidget::tr("corrupt");
+    }
+    return SimulationRunnerWidget::tr("corrupt");
 }
 
 bool WritePreflightTranscript(const RunRequest& request, const QString& text)
@@ -399,6 +417,18 @@ void SimulationRunnerWidget::abortPendingClose()
 void SimulationRunnerWidget::setProjectInputsAvailable(const bool available)
 {
     projectInputsAvailable_ = available;
+    updateLaunchState();
+}
+
+void SimulationRunnerWidget::reportLaunchProblem(const QString& text)
+{
+    statusLabel_->setText(tr("Status: %1").arg(text));
+}
+
+void SimulationRunnerWidget::setSharedScenarioAvailable(const bool available)
+{
+    if (sharedScenarioAvailable_ == available) return;
+    sharedScenarioAvailable_ = available;
     updateLaunchState();
 }
 
@@ -776,6 +806,9 @@ void SimulationRunnerWidget::launch()
         return;
     }
     const QScopedValueRollback<bool> preparing(preparingLaunch_, true);
+    // A scenario snapshot belongs to this launch only.
+    scenarioSnapshot_.clear();
+    const auto forgetSnapshot = qScopeGuard([this] { scenarioSnapshot_.clear(); });
     bool allowed = true;
     ProjectMountLeaseSet sourceLifetime;
     emit prepareLaunch(&allowed, &sourceLifetime);
@@ -785,7 +818,7 @@ void SimulationRunnerWidget::launch()
         return;
     }
     // Saving a new scenario can change its path and the selected profile.
-    const RunProfile profile = runProfile();
+    const RunProfile profile = launchProfile();
     if (profile.engine == RunEngine::SolverLibrary) {
         launchSolverLibrary(std::move(sourceLifetime));
         return;
@@ -946,7 +979,7 @@ void SimulationRunnerWidget::launch()
 
 void SimulationRunnerWidget::launchSolverLibrary(ProjectMountLeaseSet sourceLifetime)
 {
-    const RunProfile profile = runProfile();
+    const RunProfile profile = launchProfile();
     if (closeRequested_ || hasActiveRun() || !profileEditor_->isValid()) {
         updateLaunchState();
         return;
@@ -1077,6 +1110,9 @@ void SimulationRunnerWidget::enqueueSolverRun()
         inspectionWatcher_ || modelCheckWatcher_ || historyWatcher_ || runProfile().engine != RunEngine::SolverLibrary ||
         activeRequest_ || pendingRequest_ || !profileEditor_->isValid()) return;
     const QScopedValueRollback<bool> preparing(preparingLaunch_, true);
+    // A scenario snapshot belongs to this queue entry only.
+    scenarioSnapshot_.clear();
+    const auto forgetSnapshot = qScopeGuard([this] { scenarioSnapshot_.clear(); });
     bool allowed = true; ProjectMountLeaseSet lifetime;
     emit prepareLaunch(&allowed, &lifetime);
     if (!allowed || !modelPreparationError_.isEmpty() || !modelLaunchError().isEmpty()) return;
@@ -1099,7 +1135,7 @@ void SimulationRunnerWidget::enqueueSolverRun()
         const LoadControl control{[cancellation] { return cancellation->load(); }, {}};
         try { result.success = SolverRunQueue::prepare(options, result.record, &result.error, control); }
         catch (const std::exception& error) { result.error = QString::fromUtf8(error.what()); }
-        catch (...) { result.error = QStringLiteral("Queue preparation failed unexpectedly."); }
+        catch (...) { result.error = SimulationRunnerWidget::tr("Queue preparation failed unexpectedly."); }
         return result;
     }));
     solverQueueDiagnostic_ = tr("Preparing an immutable queued model; no calculation is running for this new entry.");
@@ -1177,7 +1213,7 @@ void SimulationRunnerWidget::beginSolverDispatch(bool queued, SolverRunOptions o
                 result.options = std::move(options);
             }
         } catch (const std::exception& error) { result.error = QString::fromUtf8(error.what()); }
-        catch (...) { result.error = QStringLiteral("DLL dispatch failed unexpectedly."); }
+        catch (...) { result.error = SimulationRunnerWidget::tr("DLL dispatch failed unexpectedly."); }
         return result;
     }));
     cancelBtn_->setEnabled(true);
@@ -1201,7 +1237,7 @@ void SimulationRunnerWidget::abandonSolverDispatch(const std::shared_ptr<SolverQ
     watcher->setFuture(QtConcurrent::run([dispatch, lease] {
         QueueFinalizationResult result;
         try { result.success = !dispatch || dispatch->cancelBeforeStart(&result.error); }
-        catch (...) { result.error = QStringLiteral("Queue cancellation finalization failed unexpectedly."); }
+        catch (...) { result.error = SimulationRunnerWidget::tr("Queue cancellation finalization failed unexpectedly."); }
         if (lease && !lease->revokeBeforeStart(&result.error)) result.success = false;
         return result;
     }));
@@ -1772,14 +1808,14 @@ void SimulationRunnerWidget::applyHistorySnapshot()
         if (detail.isEmpty() && entry.telemetry)
             detail = TelemetryHistoryDetail(*entry.telemetry);
         if (detail.isEmpty() && !entry.telemetryError.isEmpty())
-            detail = QStringLiteral("telemetry rejected: ") + entry.telemetryError;
+            detail = tr("telemetry rejected: %1").arg(entry.telemetryError);
         auto* item = new QListWidgetItem(
             QStringLiteral("%1  %2  %3  %4%5")
                 .arg(entry.updatedAtUtc.toLocalTime().toString(
                          QStringLiteral("yyyy-MM-dd HH:mm:ss")),
                      entry.sourceKind == RunCatalogSourceKind::SolverLibrary ? tr("Library") : tr("CLI"),
                      entry.runId,
-                     RunCatalog::stateText(entry.state),
+                     RunHistoryStateText(entry.state),
                      detail.isEmpty()
                           ? QString()
                           : QStringLiteral("  [") + detail + QLatin1Char(']')),
@@ -1939,9 +1975,15 @@ void SimulationRunnerWidget::cancelSelectedQueued()
         });
         watcher->setFuture(QtConcurrent::run([directory, requestSha, cancellation] {
             HistoryOperationResult result;
-            if (cancellation->load()) { result.error = QStringLiteral("Queued cancellation was withdrawn before publication."); return result; }
+            if (cancellation->load()) {
+                result.error = SimulationRunnerWidget::tr("Queued cancellation was withdrawn before publication.");
+                return result;
+            }
             const auto record = SolverRunQueue::readSummary(directory);
-            if (!record.valid || record.requestSha256 != requestSha) { result.error = QStringLiteral("Queued intent changed before cancellation."); return result; }
+            if (!record.valid || record.requestSha256 != requestSha) {
+                result.error = SimulationRunnerWidget::tr("Queued intent changed before cancellation.");
+                return result;
+            }
             result.success = SolverRunQueue::cancelQueued(directory, &result.error);
             return result;
         }));
@@ -2119,11 +2161,16 @@ void SimulationRunnerWidget::startHistoryOperation(const HistoryOperation operat
                 !SolverDispatcher::recoverAbandoned(dispatcherDirectory,&result.error))return result;
             if(dispatcherOnly){
                 result.success=result.dispatcher&&result.dispatcher->valid;
-                if(!result.success)result.error=result.dispatcher?result.dispatcher->error:QStringLiteral("Run-start ownership record disappeared.");
+                if (!result.success)
+                    result.error = result.dispatcher ? result.dispatcher->error
+                        : SimulationRunnerWidget::tr("Run-start ownership record disappeared.");
                 return result;
             }
             if (queueOperation) {
-                if (!result.queue || !result.queue->valid) { result.error = QStringLiteral("Queued origin is no longer admitted."); return result; }
+                if (!result.queue || !result.queue->valid) {
+                    result.error = SimulationRunnerWidget::tr("Queued origin is no longer admitted.");
+                    return result;
+                }
                 if (operation == HistoryOperation::Repeat)
                     result.success = SolverRunQueue::restoreInputs(queueDirectory, result.inputs, &result.error, control);
                 else if (operation == HistoryOperation::Recover)
@@ -2139,7 +2186,8 @@ void SimulationRunnerWidget::startHistoryOperation(const HistoryOperation operat
             }
             result.record = SolverRunStore::readSummary(jobDirectory);
             if (!result.record.valid) {
-                result.error = result.record.error.isEmpty() ? QStringLiteral("Run journal is invalid or unsupported.") : result.record.error;
+                result.error = result.record.error.isEmpty()
+                    ? SimulationRunnerWidget::tr("Run journal is invalid or unsupported.") : result.record.error;
                 return result;
             }
             if (control.isCancelled()) return result;
@@ -2158,7 +2206,7 @@ void SimulationRunnerWidget::startHistoryOperation(const HistoryOperation operat
         } catch (const std::exception& exception) {
             result.error = QString::fromUtf8(exception.what());
         } catch (...) {
-            result.error = QStringLiteral("History operation failed unexpectedly.");
+            result.error = SimulationRunnerWidget::tr("History operation failed unexpectedly.");
         }
         return result;
     }));
@@ -2220,17 +2268,19 @@ void SimulationRunnerWidget::repeatSelected(const bool restart)
     if (profile.inputMode == RunInputMode::CanonicalConfig && QFileInfo(request.configPath()).isFile())
         profile.canonicalConfigPath = request.configPath();
     setRunProfile(profile);
-    emit runProfileChanged(profile);
+    // A run with a parameter file is restored as a whole (see below).
+    if (profile.inputMode != RunInputMode::LegacyParameters) emit runProfileChanged(profile);
     restartFromPackage_ = restart ? entry->packageDirectory : QString();
     restartLabel_->setText(restart
         ? tr("Restart parent: %1. Its manifest/checkpoint will be verified before queuing; the runner checks compatibility.")
             .arg(restartFromPackage_)
         : tr("New run (no restart parent)"));
     if (profile.inputMode == RunInputMode::LegacyParameters) {
+        // Profile, gauges and inputs reach the project together, once its
+        // parameters and terrain have loaded; a failed restore changes nothing.
         gauges_ = request.gauges;
-        emit restoreRunGaugesRequested(request.gauges);
         setProjectInputsAvailable(false);
-        emit restoreRunInputsRequested(request.legacyParametersPath, request.bathymetryPath);
+        emit restoreRunRequested(profile, request.gauges, request.legacyParametersPath, request.bathymetryPath);
     }
     updateLaunchState();
 }
@@ -2349,9 +2399,17 @@ int SimulationRunnerWidget::bathymetryTypeForPath(const QString& path) const
     return -1;
 }
 
+RunProfile SimulationRunnerWidget::launchProfile() const
+{
+    RunProfile profile = runProfile();
+    if (!scenarioSnapshot_.isEmpty() && profile.inputMode == RunInputMode::CanonicalConfig)
+        profile.canonicalConfigPath = scenarioSnapshot_;
+    return profile;
+}
+
 SolverRunOptions SimulationRunnerWidget::solverOptions(ProjectMountLeaseSet sourceLifetime) const
 {
-    const auto profile = runProfile();
+    const auto profile = launchProfile();
     const bool canonical = profile.inputMode == RunInputMode::CanonicalConfig;
     SolverRunOptions options;
     options.applicationDataDirectory = ApplicationStoragePaths::standard().durableRoot;
@@ -2411,6 +2469,9 @@ void SimulationRunnerWidget::showModelCheck(const QJsonObject& report)
 void SimulationRunnerWidget::checkModel()
 {
     if (hasActiveRun() || closeRequested_ || preparingLaunch_ || runProfile().engine != RunEngine::SolverLibrary) return;
+    // A scenario snapshot belongs to this check only.
+    scenarioSnapshot_.clear();
+    const auto forgetSnapshot = qScopeGuard([this] { scenarioSnapshot_.clear(); });
     ProjectMountLeaseSet lifetime;
     bool allowed = true;
     {
@@ -2565,7 +2626,8 @@ void SimulationRunnerWidget::updateLaunchState()
     checkModelBtn_->setVisible(library);
     checkModelBtn_->setEnabled(library && !hasActiveRun() && !closeRequested_ && profileEditor_->isValid());
     updateHistoryActions();
-    const bool queueSourceReady = profile.inputMode == RunInputMode::CanonicalConfig ? QFileInfo(profile.canonicalConfigPath).isFile()
+    const bool queueSourceReady = profile.inputMode == RunInputMode::CanonicalConfig
+        ? QFileInfo(profile.canonicalConfigPath).isFile() || sharedScenarioAvailable_
         : projectInputsAvailable_ && params_ && QFileInfo(b).isFile();
     enqueueSolverBtn_->setEnabled(library && !closeRequested_ && !checking && !queuePreparationWatcher_ && !queueDispatchWatcher_ &&
         !historyWatcher_ && !activeRequest_ && !pendingRequest_ && queueSourceReady && QFileInfo(profile.solverLibraryPath).isFile() &&
@@ -2587,7 +2649,7 @@ void SimulationRunnerWidget::updateLaunchState()
         const bool canonical = profile.inputMode == RunInputMode::CanonicalConfig;
         const QFileInfo module(profile.solverLibraryPath);
         const bool modulePresent = module.isFile() && !module.isSymLink();
-        const bool inputsReady = canonical ? QFileInfo(profile.canonicalConfigPath).isFile()
+        const bool inputsReady = canonical ? QFileInfo(profile.canonicalConfigPath).isFile() || sharedScenarioAvailable_
             : projectInputsAvailable_ && params_ && QFileInfo(b).isFile();
         launchBtn_->setEnabled(!closeRequested_ && !pluginJob_ && !queuePreparationWatcher_ && !queueDispatchWatcher_ && !historyWatcher_ && inputsReady && modulePresent && profileEditor_->isValid());
         launchBtn_->setToolTip(modulePresent
@@ -2613,7 +2675,7 @@ void SimulationRunnerWidget::updateLaunchState()
     const bool toolsReady = QFileInfo(toolchain.configExecutable).isFile() &&
         QFileInfo(toolchain.runnerExecutable).isFile();
     const bool bathReady = !b.isEmpty() && QFileInfo::exists(b);
-    const bool inputsReady = canonical ? QFileInfo(profile.canonicalConfigPath).isFile()
+    const bool inputsReady = canonical ? QFileInfo(profile.canonicalConfigPath).isFile() || sharedScenarioAvailable_
         : projectInputsAvailable_ && bathReady && params_;
     const bool ready = !closeRequested_ && !pluginJob_ && !historyWatcher_ && inputsReady && backendReady && toolsReady && profileEditor_->isValid() &&
         !pendingRequest_ && (!preflightProcess_ || preflightProcess_->state() == QProcess::NotRunning);

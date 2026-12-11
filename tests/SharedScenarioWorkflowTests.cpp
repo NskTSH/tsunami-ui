@@ -62,6 +62,14 @@ bool Seed(Project& project,QString* error)
     return storage.document.setRunProfile(profile,error) && storage.document.setScenarioDraft(draft,error) &&
         project.adoptProjectDraft(std::move(storage),error,true);
 }
+// A second map (view) in the project as opened, without history: adding a map
+// window is itself an undoable edit, which these tests do not exercise.
+QString SecondView(Project& project)
+{
+    ProjectStorageDocument storage; storage.document=project.document();
+    const QString view=storage.document.addView(); QString error;
+    return !view.isEmpty() && project.adoptProjectDraft(std::move(storage),&error,true) ? view : QString();
+}
 struct Runtime {
     QSharedPointer<Project> project=QSharedPointer<Project>::create();
     ApplicationRetirementCoordinator retirement{*qApp};
@@ -133,7 +141,7 @@ void SharedScenarioWorkflowTests::twoHiddenWindowsMergeDisjointFieldsAndUndoOnce
 {
     Runtime runtime; QString error; QVERIFY2(runtime.start(&error),qPrintable(error)); QVERIFY(Seed(*runtime.project,&error));
     MainWindow first(runtime.project,{},nullptr,&runtime.retirement);
-    MainWindow second(runtime.project,runtime.project->addView(),nullptr,&runtime.retirement);
+    MainWindow second(runtime.project,SecondView(*runtime.project),nullptr,&runtime.retirement);
     QVERIFY(!first.isVisible()); QVERIFY(!second.isVisible());
     const auto original=runtime.project->document().scenarioDraft()->configuration;
     QSignalSpy history(runtime.project.data(),&Project::historyChanged);
@@ -167,7 +175,7 @@ void SharedScenarioWorkflowTests::conflictRetainsBothTextsAndHasNoSideEffects()
 void SharedScenarioWorkflowTests::invalidUnfocusedFieldBlocksEveryBoundary()
 {
     Runtime runtime; QString error; QVERIFY(runtime.start(&error)); QVERIFY(Seed(*runtime.project,&error));
-    MainWindow first(runtime.project,{},nullptr,&runtime.retirement),second(runtime.project,runtime.project->addView(),nullptr,&runtime.retirement);
+    MainWindow first(runtime.project,{},nullptr,&runtime.retirement),second(runtime.project,SecondView(*runtime.project),nullptr,&runtime.retirement);
     auto* invalid=Field(*second.scenarioEditor_,"time.step_seconds"); QVERIFY(invalid); invalid->setText("1e-");
     QVERIFY(!invalid->hasFocus()); const auto bytes=runtime.project->document().encode();
     QVERIFY(!first.settleAuthoring(true,&error)); QVERIFY(error.contains("finite"));
@@ -263,7 +271,7 @@ void SharedScenarioWorkflowTests::saveOpenSchemaSixKeepsDraftAndPendingViewsInde
     auto opened=NativeFixtureJob([destination,cache=files.filePath("cache")] {
         Opened value; value.ok=ProjectStorage::read(destination,value.storage,&value.error,{},cache); return value;
     }); QVERIFY2(opened.ok,qPrintable(opened.error));
-    QCOMPARE(QJsonDocument::fromJson(opened.storage.document.encode()).object().value("schema_version").toInt(),6);
+    QCOMPARE(QJsonDocument::fromJson(opened.storage.document.encode()).object().value("schema_version").toInt(),WorkspaceDocument::CurrentSchemaVersion);
     Project cold; QVERIFY(cold.adoptProjectStorage(destination,std::move(opened.storage),&error,true));
     QCOMPARE(ScenarioConfigurationView::value(cold.document().scenarioDraft()->configuration,"grid.rows").toInt(),7);
     QCOMPARE(Field(editor,"grid.rows")->text(),QString("8")); QVERIFY(editor.isDirty());
@@ -346,7 +354,7 @@ bool SeedForms(Project& project,QString* error)
 void SharedScenarioWorkflowTests::invalidScenarioKeepsValidPendingDomainAndBuildingUnpublished()
 {
     Runtime runtime;QString error;QVERIFY(runtime.start(&error));QVERIFY(Seed(*runtime.project,&error));QVERIFY(SeedForms(*runtime.project,&error));
-    MainWindow first(runtime.project,{},nullptr,&runtime.retirement),second(runtime.project,runtime.project->addView(),nullptr,&runtime.retirement);
+    MainWindow first(runtime.project,{},nullptr,&runtime.retirement),second(runtime.project,SecondView(*runtime.project),nullptr,&runtime.retirement);
     auto* name=first.buildingEditor_->findChild<QLineEdit*>("building_name");QVERIFY(name);name->setText("Pending building");
     auto state=second.domainBuilder_->draftState();auto runup=state.value("runup").toObject();runup.insert("source_license","Pending domain metadata");state.insert("runup",runup);
     QVERIFY(second.domainBuilder_->setDraftState(state,&error));
@@ -362,7 +370,7 @@ void SharedScenarioWorkflowTests::invalidScenarioKeepsValidPendingDomainAndBuild
 void SharedScenarioWorkflowTests::disjointDomainBuildingAndScenarioAreOneUndo()
 {
     Runtime runtime;QString error;QVERIFY(runtime.start(&error));QVERIFY(Seed(*runtime.project,&error));QVERIFY(SeedForms(*runtime.project,&error));
-    MainWindow first(runtime.project,{},nullptr,&runtime.retirement),second(runtime.project,runtime.project->addView(),nullptr,&runtime.retirement);
+    MainWindow first(runtime.project,{},nullptr,&runtime.retirement),second(runtime.project,SecondView(*runtime.project),nullptr,&runtime.retirement);
     const auto original=runtime.project->document().modelDraft();const auto scenario=*runtime.project->document().scenarioDraft();
     auto* name=first.buildingEditor_->findChild<QLineEdit*>("building_name");QVERIFY(name);name->setText("Combined building");
     auto state=second.domainBuilder_->draftState();auto runup=state.value("runup").toObject();runup.insert("source_license","Combined license");state.insert("runup",runup);

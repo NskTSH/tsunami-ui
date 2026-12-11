@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QString>
 
 #include <cstring>
@@ -49,17 +50,18 @@ public:
             return fail(error,QStringLiteral("ACL fault injection requires the exact ordinary generated queue entry. %1").arg(pathError));
         if(!file_.capture(dispatch,false,error)||!directory_.capture(directory,true,error))return false;
         HANDLE token=nullptr;
-        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return fail(error,QStringLiteral("Cannot inspect the fixture user token (%1).").arg(GetLastError()));
+        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&token))return fail(error,QStringLiteral("Cannot inspect the fixture user token (%1).").arg(GetLastError()));
+        const auto closeToken=qScopeGuard([&]{CloseHandle(token);});
         DWORD required=0;GetTokenInformation(token,TokenUser,nullptr,0,&required);const DWORD sizingError=GetLastError();
-        if(sizingError!=ERROR_INSUFFICIENT_BUFFER||required==0||required>65536){CloseHandle(token);return fail(error,QStringLiteral("Fixture user SID size is unavailable or exceeds its budget."));}
+        if(sizingError!=ERROR_INSUFFICIENT_BUFFER||required==0||required>65536)return fail(error,QStringLiteral("Fixture user SID size is unavailable or exceeds its budget."));
         std::vector<BYTE> user(required);
-        const bool tokenRead=GetTokenInformation(token,TokenUser,user.data(),required,&required)!=FALSE;const DWORD tokenError=GetLastError();CloseHandle(token);
-        if(!tokenRead)return fail(error,QStringLiteral("Cannot read the fixture user SID (%1).").arg(tokenError));
+        if(!GetTokenInformation(token,TokenUser,user.data(),required,&required))
+            return fail(error,QStringLiteral("Cannot read the fixture user SID (%1).").arg(GetLastError()));
         const auto account=reinterpret_cast<TOKEN_USER*>(user.data());
         if(!IsValidSid(account->User.Sid))return fail(error,QStringLiteral("Fixture user SID is invalid."));
         if(!file_.deny(account->User.Sid,FILE_READ_ATTRIBUTES,error))return false;
         if(!directory_.deny(account->User.Sid,FILE_LIST_DIRECTORY,error))return false;
-        return true;
+        return impersonateWithoutBackup(token,error);
 #else
         Q_UNUSED(ownedTestRoot);Q_UNUSED(runId);
         return fail(error,QStringLiteral("This owned metadata-lookup ACL fixture requires Windows."));
@@ -70,6 +72,10 @@ public:
     {
         if(error)error->clear();
 #ifdef Q_OS_WIN
+        if(impersonating_){
+            if(!RevertToSelf())return fail(error,QStringLiteral("Cannot restore the fixture thread token (%1).").arg(GetLastError()));
+            impersonating_=false;
+        }
         QString directoryError,fileError;
         const bool directoryRestored=directory_.restore(&directoryError);
         const bool fileRestored=file_.restore(&fileError);
@@ -82,6 +88,30 @@ private:
     friend class DispatcherIntentCreationDenial;
     static bool fail(QString* error,const QString& message){if(error)*error=message;return false;}
 #ifdef Q_OS_WIN
+    bool impersonateWithoutBackup(HANDLE token,QString* error)
+    {
+        // Backup privilege can bypass the DACL in Windows metadata lookups.
+        // Apply the denial to this test thread without changing the process token.
+        HANDLE lookupToken=nullptr;
+        if(!DuplicateTokenEx(token,TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY|TOKEN_IMPERSONATE,nullptr,
+                SecurityImpersonation,TokenImpersonation,&lookupToken))
+            return fail(error,QStringLiteral("Cannot duplicate the fixture token (%1).").arg(GetLastError()));
+        const auto closeToken=qScopeGuard([&]{CloseHandle(lookupToken);});
+        TOKEN_PRIVILEGES privileges{};
+        privileges.PrivilegeCount=1;
+        if(!LookupPrivilegeValueW(nullptr,L"SeBackupPrivilege",&privileges.Privileges[0].Luid))
+            return fail(error,QStringLiteral("Cannot identify the backup privilege (%1).").arg(GetLastError()));
+        if(!AdjustTokenPrivileges(lookupToken,FALSE,&privileges,0,nullptr,nullptr))
+            return fail(error,QStringLiteral("Cannot disable the fixture backup privilege (%1).").arg(GetLastError()));
+        const DWORD status=GetLastError();
+        if(status!=ERROR_SUCCESS&&status!=ERROR_NOT_ALL_ASSIGNED)
+            return fail(error,QStringLiteral("Cannot establish the fixture privilege state (%1).").arg(status));
+        if(!ImpersonateLoggedOnUser(lookupToken))
+            return fail(error,QStringLiteral("Cannot set the fixture thread token (%1).").arg(GetLastError()));
+        impersonating_=true;
+        return true;
+    }
+
     class OriginalDacl final
     {
     public:
@@ -146,6 +176,7 @@ private:
         bool applied_=false;
     };
     OriginalDacl file_,directory_;
+    bool impersonating_=false;
 #endif
 };
 

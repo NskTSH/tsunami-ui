@@ -3,6 +3,7 @@
 
 #include <miniz.h>
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -586,60 +587,68 @@ bool ProjectArchive::read(const QString& path, ProjectArchiveContents& output,
 try
 {
     if (error) error->clear();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project open cancelled."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectArchive", "Project open cancelled."));
     const QFileInfo sourceInfo(path);
     constexpr quint64 MaximumArchiveBytes = MaximumTotalBytes + static_cast<quint64>(MaximumManifestBytes) +
         static_cast<quint64>(MaximumFiles) * 2048U;
     if (Sensitive(path) || Sensitive(sourceInfo.canonicalFilePath()) || !sourceInfo.isFile() ||
         !NoLinkAncestors(path) || sourceInfo.size() <= 0 || static_cast<quint64>(sourceInfo.size()) > MaximumArchiveBytes)
-        return Fail(error, QStringLiteral("Project archive is unavailable, unsafe or oversized."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive", "Project archive is unavailable, unsafe or oversized."));
     QFile archive(path);
-    if (!archive.open(QIODevice::ReadOnly)) return Fail(error, archive.errorString());
+    if (!archive.open(QIODevice::ReadOnly))
+        return Fail(error, QCoreApplication::translate("ProjectArchive", "Cannot open project archive %1: %2")
+            .arg(path, archive.errorString()));
     const Fingerprint original{path, sourceInfo.size(), sourceInfo.lastModified(), sourceInfo.canonicalFilePath()};
     const QString archiveHash = HashExact(archive, static_cast<quint64>(original.size), control, QStringLiteral("project_archive_hash"));
     if (archiveHash.isEmpty() || !archive.seek(0))
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project open cancelled.") : QStringLiteral("Cannot read project archive."));
+        return Fail(error, control.isCancelled()
+            ? QCoreApplication::translate("ProjectArchive", "Project open cancelled.")
+            : QCoreApplication::translate("ProjectArchive", "Cannot read project archive."));
     DeviceIo io{&archive, &control, QStringLiteral("project_archive_read"), path};
     io.readLimit = static_cast<quint64>(original.size);
     Zip zip;
     zip.value.m_pIO_opaque = &io;
     zip.value.m_pRead = DeviceRead;
     if (!mz_zip_reader_init(&zip.value, static_cast<mz_uint64>(original.size), 0))
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project open cancelled.")
-            : QStringLiteral("Project ZIP headers are corrupt or exceed the bounded allocation budget."));
+        return Fail(error, control.isCancelled() ? QCoreApplication::translate("ProjectArchive", "Project open cancelled.")
+            : QCoreApplication::translate("ProjectArchive",
+                "Project ZIP headers are corrupt or exceed the bounded allocation budget."));
     zip.initialized = true;
     const mz_uint count = mz_zip_reader_get_num_files(&zip.value);
     if (count < 2U || count > static_cast<mz_uint>(MaximumFiles))
-        return Fail(error, QStringLiteral("Project archive file count exceeds supported limits."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive", "Project archive file count exceeds supported limits."));
     struct Entry { mz_uint index; quint64 size; };
     QMap<QString, Entry> entries;
     QSet<QString> names;
     QSet<QString> directories;
     quint64 total = 0;
     for (mz_uint i = 0; i < count; ++i) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project open cancelled."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectArchive", "Project open cancelled."));
         mz_zip_archive_file_stat stat{};
         const mz_uint nameBytes = mz_zip_reader_get_filename(&zip.value, i, nullptr, 0);
         if (!mz_zip_reader_file_stat(&zip.value, i, &stat) || nameBytes < 2 ||
             nameBytes > MZ_ZIP_MAX_ARCHIVE_FILENAME_SIZE || stat.m_is_directory || stat.m_is_encrypted ||
             !stat.m_is_supported || ((stat.m_external_attr >> 16U) & 0170000U) == 0120000U ||
             (stat.m_external_attr & (0x10U | 0x400U)) != 0)
-            return Fail(error, QStringLiteral("Project archive contains unsupported file metadata."));
+            return Fail(error, QCoreApplication::translate("ProjectArchive",
+                "Project archive contains unsupported file metadata."));
         const QByteArray raw(stat.m_filename);
         const QString name = QString::fromUtf8(raw);
         if (nameBytes != static_cast<mz_uint>(raw.size() + 1) || name.toUtf8() != raw ||
             !InsertName(names, directories, name) ||
             !mz_zip_validate_file(&zip.value, i, MZ_ZIP_FLAG_VALIDATE_HEADERS_ONLY))
-            return Fail(error, QStringLiteral("Project archive contains an unsafe, ambiguous or inconsistent path."));
+            return Fail(error, QCoreApplication::translate("ProjectArchive",
+                "Project archive contains an unsafe, ambiguous or inconsistent path."));
         const quint64 limit = name == ManifestName ? static_cast<quint64>(MaximumManifestBytes)
             : name == WorkspaceName ? static_cast<quint64>(WorkspaceDocument::MaximumDocumentBytes) : MaximumFileBytes;
         if (stat.m_uncomp_size > limit || stat.m_uncomp_size > MaximumTotalBytes - total)
-            return Fail(error, QStringLiteral("Project archive exceeds the declared uncompressed byte limits."));
+            return Fail(error, QCoreApplication::translate("ProjectArchive",
+                "Project archive exceeds the declared uncompressed byte limits."));
         total += stat.m_uncomp_size;
         entries.insert(name, {i, stat.m_uncomp_size});
     }
     if (!entries.contains(ManifestName) || !entries.contains(WorkspaceName))
-        return Fail(error, QStringLiteral("Project archive is missing its manifest or workspace."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive", "Project archive is missing its manifest or workspace."));
     ExtractIo manifestIo;
     manifestIo.expected = entries.value(ManifestName).size;
     manifestIo.control = &control;
@@ -647,7 +656,9 @@ try
     manifestIo.retain = true;
     if (!mz_zip_reader_extract_to_callback(&zip.value, entries.value(ManifestName).index, ExtractWrite, &manifestIo, 0) ||
         manifestIo.failed || manifestIo.consumed != manifestIo.expected)
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project open cancelled.") : QStringLiteral("Project manifest CRC or decompression verification failed."));
+        return Fail(error, control.isCancelled()
+            ? QCoreApplication::translate("ProjectArchive", "Project open cancelled.")
+            : QCoreApplication::translate("ProjectArchive", "Project manifest CRC or decompression verification failed."));
     QJsonParseError parseError;
     const QJsonDocument manifestDocument = QJsonDocument::fromJson(manifestIo.bytes, &parseError);
     const QJsonObject manifest = manifestDocument.object();
@@ -658,10 +669,12 @@ try
         manifest.value(QStringLiteral("format")).toString() != QStringLiteral("nsktsh-project-archive") ||
         !Unsigned(manifest.value(QStringLiteral("schema_version")), 1, version) || version != 1 ||
         !Mode(manifest.value(QStringLiteral("storage_mode")).toString()) || !manifest.value(QStringLiteral("files")).isArray())
-        return Fail(error, QStringLiteral("Project manifest format, version or storage mode is unsupported."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive",
+            "Project manifest format, version or storage mode is unsupported."));
     const QJsonArray records = manifest.value(QStringLiteral("files")).toArray();
     if (records.size() != static_cast<qsizetype>(count - 1U))
-        return Fail(error, QStringLiteral("Project manifest does not bind every archive file exactly once."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive",
+            "Project manifest does not bind every archive file exactly once."));
     QMap<QString, QString> hashes;
     for (const auto& value : records) {
         const QJsonObject record = value.toObject();
@@ -671,14 +684,16 @@ try
         if (!value.isObject() || !Keys(record, {QStringLiteral("path"), QStringLiteral("size_bytes"), QStringLiteral("sha256")}) ||
             name == ManifestName || !entries.contains(name) || hashes.contains(name) || !Digest(sha) ||
             !Unsigned(record.value(QStringLiteral("size_bytes")), MaximumFileBytes, size) || size != entries.value(name).size)
-            return Fail(error, QStringLiteral("Project manifest contains an invalid or ambiguous file binding."));
+            return Fail(error, QCoreApplication::translate("ProjectArchive",
+                "Project manifest contains an invalid or ambiguous file binding."));
         hashes.insert(name, sha);
     }
     QString cacheBase = cacheBaseDirectory;
     if (cacheBase.isEmpty()) cacheBase = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(QStringLiteral("project-mounts"));
     cacheBase = QFileInfo(cacheBase).absoluteFilePath();
     if (!WritableLocation(cacheBase) || !QDir().mkpath(cacheBase) || !NoLinkAncestors(cacheBase))
-        return Fail(error, QStringLiteral("Persistent project cache directory is unavailable or unsafe."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive",
+            "Persistent project cache directory is unavailable or unsafe."));
     ProjectMountLease mountLease;
     if (!ProjectMountStore::beginPrivate(cacheBase, archiveHash, original.size,
             total + static_cast<quint64>(manifestIo.bytes.size()), QStringLiteral("zip64"),
@@ -687,11 +702,13 @@ try
     QByteArray workspace;
     for (auto entry = entries.cbegin(); entry != entries.cend(); ++entry) {
         if (entry.key() == ManifestName) continue;
-        if (control.isCancelled()) return Fail(error, QStringLiteral("Project open cancelled."));
+        if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectArchive", "Project open cancelled."));
         if (!ParentDirectories(staging.path(), entry.key()))
-            return Fail(error, QStringLiteral("Cannot create a confined project asset directory."));
+            return Fail(error, QCoreApplication::translate("ProjectArchive", "Cannot create a confined project asset directory."));
         QFile file(QDir(staging.path()).filePath(entry.key()));
-        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Fail(error, file.errorString());
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return Fail(error, QCoreApplication::translate("ProjectArchive", "Cannot extract project asset %1: %2")
+                .arg(entry.key(), file.errorString()));
         ExtractIo extract;
         extract.file = &file;
         extract.expected = entry->size;
@@ -701,10 +718,12 @@ try
         if (!mz_zip_reader_extract_to_callback(&zip.value, entry->index, ExtractWrite, &extract, 0) ||
             extract.failed || extract.consumed != entry->size || !FlushExtracted(file, extract.diskReserveFailed) ||
             QString::fromLatin1(extract.hash.result().toHex()) != hashes.value(entry.key()))
-            return Fail(error, control.isCancelled() ? QStringLiteral("Project open cancelled.")
+            return Fail(error, control.isCancelled() ? QCoreApplication::translate("ProjectArchive", "Project open cancelled.")
                 : extract.diskReserveFailed
-                    ? QStringLiteral("Insufficient free space to extract the project and preserve its 64 MiB reserve.")
-                    : QStringLiteral("Project asset CRC, size or SHA-256 verification failed: %1").arg(entry.key()));
+                    ? QCoreApplication::translate("ProjectArchive",
+                        "Insufficient free space to extract the project and preserve its 64 MiB reserve.")
+                    : QCoreApplication::translate("ProjectArchive",
+                        "Project asset CRC, size or SHA-256 verification failed: %1").arg(entry.key()));
         file.close();
         if (extract.retain) workspace = std::move(extract.bytes);
     }
@@ -712,11 +731,11 @@ try
     if (!archive.seek(0) || HashExact(archive, static_cast<quint64>(original.size), control,
             QStringLiteral("project_archive_verify_source")) != archiveHash ||
         !Unchanged(original) || io.failed || workspace.isEmpty())
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project open cancelled.")
-            : QStringLiteral("Project archive changed during loading."));
+        return Fail(error, control.isCancelled() ? QCoreApplication::translate("ProjectArchive", "Project open cancelled.")
+            : QCoreApplication::translate("ProjectArchive", "Project archive changed during loading."));
     QFile manifestCopy(QDir(staging.path()).filePath(ManifestName));
     if (!manifestCopy.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return Fail(error, QStringLiteral("Cannot retain the verified project manifest."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive", "Cannot retain the verified project manifest."));
     ExtractIo retained;
     retained.file = &manifestCopy;
     retained.expected = static_cast<quint64>(manifestIo.bytes.size());
@@ -725,14 +744,16 @@ try
     if (ExtractWrite(&retained, 0, manifestIo.bytes.constData(), static_cast<size_t>(manifestIo.bytes.size())) !=
             static_cast<size_t>(manifestIo.bytes.size()) ||
         !FlushExtracted(manifestCopy, retained.diskReserveFailed))
-        return Fail(error, control.isCancelled() ? QStringLiteral("Project open cancelled.")
+        return Fail(error, control.isCancelled() ? QCoreApplication::translate("ProjectArchive", "Project open cancelled.")
             : retained.diskReserveFailed
-                ? QStringLiteral("Insufficient free space to retain the project manifest and preserve its 64 MiB reserve.")
-                : QStringLiteral("Cannot retain the verified project manifest."));
+                ? QCoreApplication::translate("ProjectArchive",
+                    "Insufficient free space to retain the project manifest and preserve its 64 MiB reserve.")
+                : QCoreApplication::translate("ProjectArchive", "Cannot retain the verified project manifest."));
     manifestCopy.close();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("Project open cancelled."));
+    if (control.isCancelled()) return Fail(error, QCoreApplication::translate("ProjectArchive", "Project open cancelled."));
     if (!HasDiskReserve(staging.path()))
-        return Fail(error, QStringLiteral("Insufficient free space to publish the project mount and preserve its 64 MiB reserve."));
+        return Fail(error, QCoreApplication::translate("ProjectArchive",
+            "Insufficient free space to publish the project mount and preserve its 64 MiB reserve."));
     ProjectArchiveContents candidate;
     candidate.workspaceBytes = std::move(workspace);
     candidate.storageMode = manifest.value(QStringLiteral("storage_mode")).toString();
@@ -746,9 +767,11 @@ try
 }
 catch (const std::exception& exception)
 {
-    return Fail(error, QStringLiteral("Project open failed: %1").arg(QString::fromUtf8(exception.what())));
+    return Fail(error, QCoreApplication::translate("ProjectArchive",
+        "Project open failed: %1").arg(QString::fromUtf8(exception.what())));
 }
 catch (...)
 {
-    return Fail(error, QStringLiteral("Project open failed while processing archive metadata or resource limits."));
+    return Fail(error, QCoreApplication::translate("ProjectArchive",
+        "Project open failed while processing archive metadata or resource limits."));
 }

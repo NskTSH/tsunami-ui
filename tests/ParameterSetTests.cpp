@@ -86,6 +86,7 @@ private slots:
     void legacyVersionsRemainReadable_data();
     void legacyVersionsRemainReadable();
     void sphericalImportPreservesZeroSpacing();
+    void variableAxisImportPreservesZeroSpacing();
     void unsupportedSourcesAreRejected_data();
     void unsupportedSourcesAreRejected();
     void sourceValidationRejectsInvalidInput_data();
@@ -236,7 +237,9 @@ void ParameterSetTests::invalidSnapshotIsTransactional_data()
     QTest::newRow("string-number") << invalid;
     invalid = EditedSnapshot(); invalid.insert("delta_t", std::numeric_limits<double>::infinity());
     QTest::newRow("nonfinite") << invalid;
+    // A uniform Cartesian axis needs its step (a variable axis may carry 0).
     invalid = EditedSnapshot(); invalid.insert("delta_x_step", 0.0);
+    invalid.insert("delta_x_type", 0);
     invalid.insert("coord_system", "Cartesian");
     QTest::newRow("zero-spacing") << invalid;
     invalid = EditedSnapshot(); invalid.insert("minimum_depth_to_calculate", -1.0);
@@ -394,6 +397,22 @@ void ParameterSetTests::sphericalImportPreservesZeroSpacing()
     ParameterSet reopened;
     QVERIFY2(reopened.loadFromFile(path, &error), qPrintable(error));
     QCOMPARE(reopened.toSnapshot(), parameters.toSnapshot());
+}
+
+// The Japan Sea files: variable x axis (type 1) with no constant step.
+void ParameterSetTests::variableAxisImportPreservesZeroSpacing()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("japan_sea.par");
+    QVERIFY(WriteBytes(path, "110\n0.5 18000 16 0 0\n1 0.0 0 462.5 1 1\n1 1 8.0\ns7 0 132.00 36.00 0.148 0.449 -80\n"));
+    ParameterSet parameters;
+    QString error;
+    QVERIFY2(parameters.loadFromFile(path, &error), qPrintable(error));
+    QCOMPARE(parameters.deltaXType(), 1);
+    QCOMPARE(parameters.deltaXStep(), 0.0);
+    QCOMPARE(parameters.deltaYStep(), 462.5);
+    QCOMPARE(parameters.coordSystem(), CoordSystem::Cartesian);
 }
 
 void ParameterSetTests::unsupportedSourcesAreRejected_data()

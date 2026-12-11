@@ -129,7 +129,8 @@ if(MSVC AND TSUNAMI_REQUIRE_BUNDLED_WINDOWS_RUNTIME)
     set(TSUNAMI_DXC_RUNTIME_BUNDLED_JSON true)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets Network Concurrent Svg)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Network Concurrent Svg
+    OPTIONAL_COMPONENTS LinguistTools)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
 endif()
@@ -249,6 +250,7 @@ add_library(TsunamiUiRunContract STATIC
     src/model/CanonicalEnvelopeBudget.cpp
     src/model/PreparedDomainRelation.cpp
     src/model/WorkspaceDocument.cpp
+    src/model/PaletteReference.cpp
     src/model/ModelDraft.cpp
     src/model/RasterSource.cpp
     src/model/BuildingModel.cpp
@@ -320,6 +322,26 @@ if(WIN32)
         $<TARGET_FILE:Qt6::Core> $<TARGET_FILE_DIR:NskTshSolverHost> VERBATIM)
 endif()
 
+add_library(TsunamiUiAssistantCore STATIC
+    src/assistant/AssistantBackend.h
+    src/assistant/AssistantSession.cpp
+    src/assistant/AssistantStores.cpp
+    src/assistant/AssistantToolRegistry.cpp
+    src/assistant/CommandLineAgents.cpp
+    src/assistant/McpToolServer.cpp
+    src/assistant/OpenAiChatBackend.cpp
+)
+target_include_directories(TsunamiUiAssistantCore PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(TsunamiUiAssistantCore PUBLIC Qt6::Core Qt6::Network)
+if(WIN32)
+    target_link_libraries(TsunamiUiAssistantCore PRIVATE Advapi32)
+endif()
+if(MSVC)
+    target_compile_options(TsunamiUiAssistantCore PRIVATE /W4 /WX /permissive-)
+else()
+    target_compile_options(TsunamiUiAssistantCore PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
 add_library(TsunamiUiWorkspace STATIC
     src/model/ProjectIoRuntimeBinding.cpp
     src/ui/ScenarioAuthoringCoordinator.cpp
@@ -331,6 +353,7 @@ add_library(TsunamiUiWorkspace STATIC
     src/model/CanonicalScenarioExport.cpp
     # Model layer
     src/model/Project.cpp
+    src/model/ProjectNode.cpp
     src/model/ParameterSet.cpp
     src/model/GridDataset.cpp
     src/model/RunSession.cpp
@@ -349,8 +372,23 @@ add_library(TsunamiUiWorkspace STATIC
     src/ui/BuildingEditor.cpp
     src/ui/ParameterEditorWidget.cpp
     src/ui/GridViewerWidget.cpp
+    src/ui/MapToolBox.cpp
+    src/ui/map_tool_icons.qrc
     src/ui/GridScene.cpp
     src/ui/GradientEditor.cpp
+    src/ui/MapLegend.cpp
+    src/ui/ColorScheme.cpp
+    src/ui/ColorSchemeCatalog.cpp
+    src/ui/ColorScaleWidget.cpp
+    src/ui/ColorSchemeEditor.cpp
+    src/ui/HybridOverlay.cpp
+    src/ui/PropertyGrid.cpp
+    src/ui/LayerPropertiesWidget.cpp
+    src/ui/ObjectTreeWidget.cpp
+    src/ui/LayerListWidget.cpp
+    src/ui/Localization.cpp
+    src/assistant/AssistantDock.cpp
+    src/assistant/WorkspaceAssistantHost.cpp
     src/ui/CoastHistogramTool.cpp
     src/ui/ProfileTool.cpp
     src/ui/AnimationPlayer.cpp
@@ -378,6 +416,7 @@ add_library(TsunamiUiWorkspace STATIC
 target_include_directories(TsunamiUiWorkspace PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(TsunamiUiWorkspace PUBLIC TsunamiUiRunContract TsunamiUiSolverExecution
     NskTSH::tsunami-io Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Svg)
+target_link_libraries(TsunamiUiWorkspace PUBLIC TsunamiUiAssistantCore)
 add_dependencies(TsunamiUiWorkspace NskTshSolverHost)
 if(MSVC)
     target_compile_options(TsunamiUiWorkspace PRIVATE /W4 /WX /permissive-)
@@ -581,6 +620,7 @@ endif()
 qt_generate_deploy_app_script(
     TARGET TsunamiSimUI
     OUTPUT_SCRIPT tsunami_ui_deploy_script
+    NO_TRANSLATIONS
     NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${tsunami_ui_deploy_script})
 install(SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/InstallReleaseNotices.cmake)
@@ -760,6 +800,46 @@ if(BUILD_TESTING)
     endfunction()
     add_ui_qt_test(TsunamiUiContractTests)
 
+    add_executable(TsunamiUiAssistantCoreTests tests/AssistantCoreTests.cpp)
+    target_link_libraries(TsunamiUiAssistantCoreTests PRIVATE TsunamiUiAssistantCore Qt6::Test)
+    if(MSVC)
+        target_compile_options(TsunamiUiAssistantCoreTests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(TsunamiUiAssistantCoreTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET TsunamiUiAssistantCoreTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Network> $<TARGET_FILE:Qt6::Test>
+                $<TARGET_FILE_DIR:TsunamiUiAssistantCoreTests> VERBATIM)
+    endif()
+    add_ui_qt_test(TsunamiUiAssistantCoreTests)
+    set_tests_properties(TsunamiUiAssistantCoreTests PROPERTIES TIMEOUT 60 LABELS "assistant")
+
+    # Claude Code / Codex stand-in: same arguments and JSON lines, real MCP calls.
+    add_executable(TsunamiUiFakeAgentCli tests/FakeAgentCli.cpp)
+    target_link_libraries(TsunamiUiFakeAgentCli PRIVATE Qt6::Core Qt6::Network)
+    add_executable(TsunamiUiAssistantAgentTests tests/AssistantAgentTests.cpp)
+    target_link_libraries(TsunamiUiAssistantAgentTests PRIVATE TsunamiUiAssistantCore Qt6::Test)
+    target_compile_definitions(TsunamiUiAssistantAgentTests PRIVATE
+        "FAKE_AGENT_CLI=\"$<TARGET_FILE:TsunamiUiFakeAgentCli>\"")
+    add_dependencies(TsunamiUiAssistantAgentTests TsunamiUiFakeAgentCli)
+    foreach(_agent_target IN ITEMS TsunamiUiFakeAgentCli TsunamiUiAssistantAgentTests)
+        if(MSVC)
+            target_compile_options(${_agent_target} PRIVATE /W4 /WX /permissive-)
+        else()
+            target_compile_options(${_agent_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        if(WIN32)
+            add_custom_command(TARGET ${_agent_target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Network> $<TARGET_FILE:Qt6::Test>
+                    $<TARGET_FILE_DIR:${_agent_target}> VERBATIM)
+        endif()
+    endforeach()
+    add_ui_qt_test(TsunamiUiAssistantAgentTests)
+    set_tests_properties(TsunamiUiAssistantAgentTests PROPERTIES TIMEOUT 180 LABELS "assistant")
+
     foreach(_solver_model IN ITEMS SolverLibrary PreparedSolverInput SolverRunJob PreparedSolverPorts SolverResultPackageV2 SolverRunJobV2 SolverProcessIsolation SolverModelPreflight)
         set(_solver_test_target "TsunamiUi${_solver_model}Tests")
         add_executable(${_solver_test_target} tests/${_solver_model}Tests.cpp)
@@ -813,6 +893,7 @@ if(BUILD_TESTING)
     add_executable(TsunamiUiProjectPersistenceTests
         tests/ProjectPersistenceTests.cpp
         src/model/Project.cpp
+        src/model/ProjectIoRuntimeBinding.cpp
         src/model/GridDataset.cpp
         src/model/ParameterSet.cpp
         src/io/AsyncPackageLoader.cpp
@@ -1220,7 +1301,8 @@ if(BUILD_TESTING)
     if(TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE)
         list(APPEND _structures_workflow_tests BuildingWorkflow)
     endif()
-    foreach(_widget_test IN ITEMS ${_structures_workflow_tests} RasterImportWorkflow RasterSolverInput RasterPipelineWorkflow BuildingEditor BuildingMapTools BuildingMapWorkflow DataSourceInspector DomainInspectionWorkflow DomainMapWorkflow UiProductionWorkflow UiCloseDraftWorkflow DomainDraftWorkflow ModelDraftProjectWorkflow WorkspaceRenderer ResultSelection AnimationPlayback BuildingResultMap RunWorkflow ResultComparison AnalysisPanel NativeAnalysisPanel WorkspaceMapTools VisibleGraphExport WorkspaceWorkflow ScenarioEditor ScenarioSaveWorkflow DomainBuilder DomainHierarchyEditor PreparedResultGeometry VideoExport ProjectStorageWorkflow ProjectMountConsumer Hdf5Workflow SolverPluginWorkflow SolverV2Workflow SolverV3Workflow SolverRunQueue SolverDispatcher SolverDispatcherCapacity LocalDomainBuilderWorkflow SharedScenarioWorkflow GridPublication EngineeringPanel ScenarioRevisionLedger PreparedScenarioCoherence)
+    foreach(_widget_test IN ITEMS ${_structures_workflow_tests} MapTileLevel TileProviderRetry Localization MapToolBox
+        RasterImportWorkflow RasterSolverInput RasterPipelineWorkflow BuildingEditor BuildingMapTools BuildingMapWorkflow DataSourceInspector DomainInspectionWorkflow DomainMapWorkflow UiProductionWorkflow UiCloseDraftWorkflow DomainDraftWorkflow ModelDraftProjectWorkflow WorkspaceRenderer ResultSelection AnimationPlayback BuildingResultMap RunWorkflow ResultComparison AnalysisPanel NativeAnalysisPanel WorkspaceMapTools VisibleGraphExport WorkspaceWorkflow ScenarioEditor ScenarioSaveWorkflow DomainBuilder DomainHierarchyEditor PreparedResultGeometry VideoExport ProjectStorageWorkflow ProjectMountConsumer Hdf5Workflow SolverPluginWorkflow SolverV2Workflow SolverV3Workflow SolverRunQueue SolverDispatcher SolverDispatcherCapacity LocalDomainBuilderWorkflow SharedScenarioWorkflow GridPublication EngineeringPanel ScenarioRevisionLedger PreparedScenarioCoherence ColorScheme MapLegend RealDataView AssistantDock MapWindowsWorkflow)
     set(_widget_test_target "TsunamiUi${_widget_test}Tests")
     if(_widget_test MATCHES "^SolverDispatcher(Capacity)?$")
         add_executable(${_widget_test_target} tests/SolverDispatcherTests.cpp)
@@ -1292,6 +1374,29 @@ if(BUILD_TESTING)
         LABELS "ui;workspace;renderer"
         ENVIRONMENT "${_ui_test_environment}"
         TIMEOUT 60)
+    if(_widget_test STREQUAL "MapLegend")
+        set_property(TEST ${_widget_test_target} APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1")
+        add_test(NAME TsunamiUiMapLegendHighDpiTests COMMAND "${CMAKE_COMMAND}"
+            "-DTEST_EXECUTABLE=$<TARGET_FILE:${_widget_test_target}>"
+            "-DREPORT_PATH=${CMAKE_BINARY_DIR}/test-reports/TsunamiUiMapLegendHighDpiTests.txt"
+            -P "${CMAKE_SOURCE_DIR}/tests/RunQtTest.cmake")
+        set_tests_properties(TsunamiUiMapLegendHighDpiTests PROPERTIES
+            LABELS "ui;workspace;renderer"
+            ENVIRONMENT "${_ui_test_environment};QT_SCALE_FACTOR=1.5"
+            TIMEOUT 60)
+    endif()
+    if(_widget_test STREQUAL "Localization")
+        target_link_libraries(${_widget_test_target} PRIVATE NskTshProjectZip NskTshHdf5)
+        set_property(TEST ${_widget_test_target} APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1")
+        add_test(NAME TsunamiUiLocalizationHighDpiTests COMMAND "${CMAKE_COMMAND}"
+            "-DTEST_EXECUTABLE=$<TARGET_FILE:${_widget_test_target}>"
+            "-DREPORT_PATH=${CMAKE_BINARY_DIR}/test-reports/TsunamiUiLocalizationHighDpiTests.txt"
+            -P "${CMAKE_SOURCE_DIR}/tests/RunQtTest.cmake")
+        set_tests_properties(TsunamiUiLocalizationHighDpiTests PROPERTIES
+            LABELS "ui;workspace;renderer"
+            ENVIRONMENT "${_ui_test_environment};QT_SCALE_FACTOR=1.5"
+            TIMEOUT 60)
+    endif()
     if(_widget_test MATCHES "^Solver(Plugin|V2|V3)Workflow$")
         # Both suites exercise many independent asynchronous DLL/history cycles.
         # Keep their per-operation assertions bounded, while allowing the whole
@@ -1303,8 +1408,20 @@ if(BUILD_TESTING)
     endif()
     if(_widget_test MATCHES "^SolverDispatcher(Capacity)?$")
         set_tests_properties(${_widget_test_target} PROPERTIES TIMEOUT 180 LABELS "ui;solver;integration;dispatcher")
+        set_property(TEST ${_widget_test_target} PROPERTY RESOURCE_LOCK tsunami_dispatcher_stress)
         if(_widget_test STREQUAL "SolverDispatcherCapacity")
             set_property(TEST ${_widget_test_target} APPEND PROPERTY LABELS capacity)
+        else()
+            # The 4096-record UI fixture has a separate budget from the lifecycle cases.
+            add_test(NAME TsunamiUiSolverDispatcherHistoryTests COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:${_widget_test_target}>"
+                "-DREPORT_PATH=${CMAKE_BINARY_DIR}/test-reports/TsunamiUiSolverDispatcherHistoryTests.txt"
+                -P "${CMAKE_SOURCE_DIR}/tests/RunQtTest.cmake")
+            set_tests_properties(TsunamiUiSolverDispatcherHistoryTests PROPERTIES
+                LABELS "ui;solver;integration;dispatcher"
+                ENVIRONMENT "${_ui_test_environment};NSKTSH_DISPATCHER_HISTORY_ONLY=1"
+                RESOURCE_LOCK tsunami_dispatcher_stress
+                TIMEOUT 180)
         endif()
     endif()
     if(_widget_test STREQUAL "RasterSolverInput")
@@ -1324,6 +1441,9 @@ if(BUILD_TESTING)
     set_tests_properties(TsunamiUiGridPublicationTests PROPERTIES TIMEOUT 60 LABELS "ui;retirement;publication")
     set_tests_properties(TsunamiUiEngineeringPanelTests PROPERTIES TIMEOUT 90 LABELS "ui;engineering;integration")
     set_tests_properties(TsunamiUiScenarioRevisionLedgerTests PROPERTIES TIMEOUT 60 LABELS "scenario;export;ledger")
+    # Skipped unless NSKTSH_VIEW_BATHYMETRY names real data (S7 Japan Sea);
+    # then it loads 17 million cells and three result packages.
+    set_tests_properties(TsunamiUiRealDataViewTests PROPERTIES TIMEOUT 900 LABELS "ui;manual")
     set_tests_properties(TsunamiUiPreparedScenarioCoherenceTests PROPERTIES TIMEOUT 180 LABELS "scenario;prepared;integration")
     if(WIN32)
         find_program(POWERSHELL_EXECUTABLE powershell.exe REQUIRED)
@@ -1386,4 +1506,83 @@ if(BUILD_TESTING)
             LABELS "package;release;runtime"
             TIMEOUT 180)
     endif()
+endif()
+
+set(_localization_targets TsunamiSimUI)
+if(TARGET TsunamiUiMapToolBoxTests)
+    list(APPEND _localization_targets TsunamiUiMapToolBoxTests)
+endif()
+if(TARGET TsunamiUiLocalizationTests)
+    list(APPEND _localization_targets TsunamiUiLocalizationTests)
+endif()
+
+set(_russian_catalog "${CMAKE_CURRENT_SOURCE_DIR}/translations/tsunamiui_ru.ts")
+if(TARGET Qt6::lupdate AND TARGET Qt6::lrelease AND EXISTS "${_russian_catalog}")
+    # Scan all application sources. lupdate follows the private .inc includes.
+    file(GLOB_RECURSE _localization_sources CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.ui")
+    qt_add_translations(TARGETS ${_localization_targets}
+        SOURCE_TARGETS TsunamiSimUI
+        SOURCES ${_localization_sources}
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        TS_FILES "${_russian_catalog}"
+        NO_GENERATE_PLURALS_TS_FILE
+        LUPDATE_OPTIONS -locations relative -no-obsolete
+        RESOURCE_PREFIX /i18n)
+    if(TARGET TsunamiUiLocalizationTests)
+        add_dependencies(TsunamiUiLocalizationTests TsunamiSimUI)
+        target_compile_definitions(TsunamiUiLocalizationTests PRIVATE TSUNAMI_TEST_RUSSIAN_CATALOG)
+    endif()
+endif()
+
+# App-local installations can use the embedded Qt widget catalog as well.
+set(_qt_translation_directory "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_TRANSLATIONS}")
+if(EXISTS "${_qt_translation_directory}/qtbase_ru.qm")
+    foreach(_target IN LISTS _localization_targets)
+        qt_add_resources(${_target} "${_target}_qtbase_russian"
+            PREFIX /i18n
+            BASE "${_qt_translation_directory}"
+            FILES "${_qt_translation_directory}/qtbase_ru.qm")
+    endforeach()
+    if(TARGET TsunamiUiLocalizationTests)
+        target_compile_definitions(TsunamiUiLocalizationTests PRIVATE TSUNAMI_TEST_QTBASE_CATALOG)
+    endif()
+endif()
+
+# Test runs leave nothing in the user's profile: a snapshot before all tests,
+# a cleanup after all of them (removes only what the tests created).
+if(BUILD_TESTING)
+    get_property(_all_tests DIRECTORY PROPERTY TESTS)
+    set(_test_data_state "${CMAKE_BINARY_DIR}/test-scratch-state.txt")
+    set(_test_data_scratch "${CMAKE_BINARY_DIR}/test-scratch")
+    # Shared by all build folders of this checkout, so concurrent runs coordinate.
+    set(_test_data_shared "${CMAKE_CURRENT_SOURCE_DIR}/out/.test-data")
+    add_test(NAME TsunamiUiTestDataSnapshot COMMAND "${CMAKE_COMMAND}" -DMODE=snapshot
+        "-DSTATE=${_test_data_state}" "-DSCRATCH=${_test_data_scratch}" "-DSHARED=${_test_data_shared}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CleanTestData.cmake")
+    add_test(NAME TsunamiUiTestDataCleanup COMMAND "${CMAKE_COMMAND}" -DMODE=clean
+        "-DSTATE=${_test_data_state}" "-DSCRATCH=${_test_data_scratch}" "-DSHARED=${_test_data_shared}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CleanTestData.cmake")
+    set_tests_properties(TsunamiUiTestDataSnapshot PROPERTIES FIXTURES_SETUP tsunami_test_data LABELS "housekeeping")
+    set_tests_properties(TsunamiUiTestDataCleanup PROPERTIES FIXTURES_CLEANUP tsunami_test_data LABELS "housekeeping")
+    foreach(_test IN LISTS _all_tests)
+        set_property(TEST "${_test}" APPEND PROPERTY FIXTURES_REQUIRED tsunami_test_data)
+    endforeach()
+    # Long suites (40 s to 3 min each: real solver host processes, run queues,
+    # release packaging) carry the label "slow". The everyday full run leaves
+    # them out (ctest -LE "manual|slow"); they run before a release.
+    set(_slow_tests
+        TsunamiUiSolverDispatcherTests TsunamiUiSolverDispatcherHistoryTests
+        TsunamiUiSolverDispatcherCapacityTests TsunamiUiSolverRunQueueTests
+        TsunamiUiSolverPluginWorkflowTests TsunamiUiSolverV2WorkflowTests
+        TsunamiUiSolverRunJobV2Tests TsunamiUiSolverRunJobTests
+        TsunamiUiProjectAssetPromotionTests
+        PortableReleaseVerifierTests PortableReleaseRuntimeSmoke WindowsCiDriverTests)
+    foreach(_test IN LISTS _slow_tests)
+        if(TEST "${_test}")
+            set_property(TEST "${_test}" APPEND PROPERTY LABELS slow)
+        endif()
+    endforeach()
 endif()

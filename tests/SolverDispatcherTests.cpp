@@ -1,4 +1,5 @@
 #include "model/ApplicationStateRepository.h"
+#include "model/NativeFilePath.h"
 #include "model/ParameterSnapshot.h"
 #include "model/ProjectStorage.h"
 #include "model/ResultDataset.h"
@@ -86,6 +87,28 @@ QByteArray Read(const QString& path)
     QFile file(path);return file.open(QIODevice::ReadOnly)?file.readAll():QByteArray();
 }
 QString File(const QString& directory,const QString& name) { return QDir(directory).filePath(name); }
+QString FixtureJournalPhase(const QString& journal)
+{
+    const QString statePath = File(journal, QStringLiteral("state.json"));
+#ifdef Q_OS_WIN
+    // The writer atomically replaces this file. A QFile reader would deny
+    // delete sharing and make the test's own observation interfere with it.
+    const QString native = NativeFilePath(statePath);
+    const HANDLE input = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (input == INVALID_HANDLE_VALUE) return {};
+    char buffer[16 * 1024];
+    DWORD size = 0;
+    const BOOL read = ReadFile(input, buffer, static_cast<DWORD>(sizeof(buffer)), &size, nullptr);
+    CloseHandle(input);
+    if (!read) return {};
+    const QByteArray bytes(buffer, static_cast<qsizetype>(size));
+#else
+    const QByteArray bytes = Read(statePath);
+#endif
+    return QJsonDocument::fromJson(bytes).object().value("phase").toString();
+}
 QString Digest(const QByteArray& bytes) { return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()); }
 QJsonObject Owner(const RunnerProcessIdentity& owner)
 {
@@ -103,6 +126,14 @@ SolverRunOptions Options(const QString& root,const QString& id)
     options.requiredSolverId="sdk-example";options.requiredSolverVersion="1.0.0";options.snapshotIntervalOverride=2;
     options.hostExecutablePath=QString::fromUtf8(NSKTSH_TEST_SOLVER_HOST);options.maximumMemoryBytes=64ULL*1024*1024;
     options.maximumStagingBytes=128ULL*1024*1024;options.hardTimeoutSeconds=20;options.cancellationGraceMilliseconds=100;
+    return options;
+}
+SolverRunOptions HangingOptions(const QString& root, const QString& id)
+{
+    auto options = Options(root, id);
+    options.libraryPath = QString::fromUtf8(NSKTSH_TEST_SOLVER_HANG_SOLVE);
+    options.requiredSolverId.clear();
+    options.requiredSolverVersion.clear();
     return options;
 }
 void Hidden(QProcess& process)
@@ -209,8 +240,16 @@ QByteArray RegistryFingerprint(const QString& root,const QStringList& ids)
 class SolverDispatcherTests final:public QObject
 {
     Q_OBJECT
+    QElapsedTimer functionTime_;
 private slots:
     void initTestCase();
+    void cleanupTestCase();
+    void init() { functionTime_.start(); }
+    void cleanup()
+    {
+        qInfo().noquote() << "dispatcher-function" << QTest::currentTestFunction()
+                          << QTest::currentDataTag() << "elapsed_ms=" << functionTime_.elapsed();
+    }
     void parentCrashCannotReleaseALiveSolverHost_data();
     void parentCrashCannotReleaseALiveSolverHost();
     void parentCrashBeforeHostRequiresExplicitStartupRevocation_data();
@@ -243,6 +282,18 @@ void SolverDispatcherTests::initTestCase()
         qInfo().noquote()<<"DISPATCHER_TEST_GROUP"<<QString::fromUtf8(QJsonDocument(selection).toJson(QJsonDocument::Compact));
     }
 }
+void SolverDispatcherTests::cleanupTestCase()
+{
+    QElapsedTimer elapsed;
+    elapsed.start();
+    ProjectMountStore::waitForCleanup(5000);
+    QThreadPool::globalInstance()->waitForDone();
+    qInfo().noquote() << "dispatcher-cleanup workers elapsed_ms=" << elapsed.restart();
+    const auto root=ApplicationStoragePaths::standard().durableRoot;const auto cache=QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if(SafeOwnedDirectory(cache,QStringLiteral("cache"))&&QFileInfo(QFileInfo(cache).absolutePath()).fileName()==QCoreApplication::applicationName())QDir(cache).removeRecursively();
+    if(SafeOwnedDirectory(root,QCoreApplication::applicationName()))QDir(root).removeRecursively();
+    qInfo().noquote() << "dispatcher-cleanup test-data elapsed_ms=" << elapsed.elapsed();
+}
 void SolverDispatcherTests::parentCrashCannotReleaseALiveSolverHost_data()
 {
     QTest::addColumn<bool>("queued");QTest::newRow("queued")<<true;QTest::newRow("run-now")<<false;
@@ -251,10 +302,27 @@ void SolverDispatcherTests::parentCrashCannotReleaseALiveSolverHost()
 {
     QFETCH(bool,queued);DispatcherTestRoot root;QVERIFY(root.isValid());QVERIFY(Write(root.filePath("terrain.asc"),Terrain));QString error;
     const QString id=queued?QStringLiteral("crash-queue"):QStringLiteral("crash-now");const QString attemptDirectory=root.filePath("dispatcher-attempts/"+id);
+    if (queued) {
+        QElapsedTimer prepareTime;
+        prepareTime.start();
+        SolverQueuedRunRecord prepared;
+        QVERIFY2(SolverRunQueue::prepare(HangingOptions(root.path(), id), prepared, &error), qPrintable(error));
+        qInfo().noquote() << "dispatcher-crash queue-prepared elapsed_ms=" << prepareTime.elapsed();
+    }
     QProcess parent;Hidden(parent);SuspendedSolverHostFixture suspension;OwnedRunCleanup cleanup(parent,suspension,attemptDirectory);
-    parent.start(QCoreApplication::applicationFilePath(),{"--dispatcher-run-child",root.path(),id,queued?"queue":"immediate"});QVERIFY(parent.waitForStarted(3000));
-    const QString journal=root.filePath("solver-jobs/"+id);QTRY_COMPARE_WITH_TIMEOUT(SolverRunStore::readSummary(journal).phase,QString("running"),15000);
-    const auto running=SolverRunStore::readSummary(journal);QVERIFY(running.owner);cleanup.setHost(*running.owner);
+    QElapsedTimer startupTime;
+    startupTime.start();
+    parent.start(QCoreApplication::applicationFilePath(),{"--dispatcher-run-child",root.path(),id,queued?"prepared-queue":"immediate"});QVERIFY(parent.waitForStarted(3000));
+    const QString journal = root.filePath("solver-jobs/" + id);
+    QTRY_VERIFY2_WITH_TIMEOUT(FixtureJournalPhase(journal) == QStringLiteral("running") ||
+                                 parent.state() == QProcess::NotRunning,
+        qPrintable(QStringLiteral("Child did not reach running: %1").arg(FixtureJournalPhase(journal))), 15000);
+    const auto running = SolverRunStore::readSummary(journal);
+    qInfo().noquote() << "dispatcher-crash host-start elapsed_ms=" << startupTime.elapsed()
+                      << "phase=" << running.phase << "diagnostic=" << running.error;
+    QCOMPARE(running.phase, QStringLiteral("running"));
+    QVERIFY2(running.valid, qPrintable(running.error));
+    QVERIFY(running.owner);cleanup.setHost(*running.owner);
     const auto attempt=SolverDispatcherIndex::readSummary(attemptDirectory);QVERIFY2(attempt.valid,qPrintable(attempt.error));QVERIFY(attempt.host&&attempt.dispatcher);QVERIFY(!attempt.admission.isEmpty());QVERIFY(SameOwner(*attempt.host,*running.owner));
     QVERIFY2(suspension.suspend(*running.owner,QString::fromUtf8(NSKTSH_TEST_SOLVER_HOST),&error),qPrintable(error));QVERIFY(suspension.count()>=2);
     parent.kill();QVERIFY(parent.waitForFinished(3000));QVERIFY(RunnerProcessControl::isAlive(*running.owner));
@@ -307,7 +375,7 @@ void SolverDispatcherTests::legacyLookupDenialCannotHideALiveOwnedHost()
     QVERIFY(QDir().rename(original,parked));moved=true;const auto noRegistry=SolverDispatcherIndex::scan(root.path());QVERIFY2(noRegistry.complete,qPrintable(noRegistry.error));QVERIFY(noRegistry.records.isEmpty());
     const QString dispatch=root.filePath("solver-queue/"+id+"/dispatch.json");QVERIFY(QFileInfo::exists(dispatch));QVERIFY2(acl.apply(root.path(),id,&error),qPrintable(error));
     QVERIFY2(!QFileInfo::exists(dispatch),"ACL baseline did not make QFileInfo dispatch presence unknown/false; do not weaken this negative control.");
-    QVERIFY(!SolverDispatcher::acquire(root.path(),&error));QVERIFY(!error.isEmpty());QVERIFY(!SolverRunQueue::acquireDispatcher(root.path(),&error));
+    QVERIFY(!SolverDispatcher::acquire(root.path(),&error));QVERIFY2(error.contains("Ownership metadata presence is unknown"),qPrintable(error));QVERIFY(!SolverRunQueue::acquireDispatcher(root.path(),&error));
     auto blocked=Options(root.path(),"acl-blocked-now");QVERIFY(!SolverDispatcher::claimImmediate(blocked,&error));QVERIFY(!SolverRunQueue::claimNext(root.path(),&error));QVERIFY(RunnerProcessControl::isAlive(*running.owner));
     QVERIFY(!QFileInfo::exists(root.filePath("dispatcher-attempts/acl-blocked-now")));QVERIFY(!QFileInfo::exists(root.filePath("solver-jobs/acl-blocked-now")));QVERIFY(!QFileInfo::exists(root.filePath("runs/acl-blocked-now")));
     QVERIFY2(acl.restore(&error),qPrintable(error));QVERIFY(QFileInfo::exists(dispatch));QVERIFY(QDir().rename(parked,original));moved=false;
@@ -667,10 +735,16 @@ void SolverDispatcherTests::idleClosePausesSuccessorAcrossTheUnsavedProjectDecis
 }
 void SolverDispatcherTests::largeHistoryScanKeepsHeartbeatCancelAndCloseOperable()
 {
+    QElapsedTimer stageTime;
+    stageTime.start();
+    const auto stage = [&stageTime](const char* name) {
+        qInfo().noquote() << "dispatcher-history" << name << "elapsed_ms=" << stageTime.restart();
+    };
     const QString root=ApplicationStoragePaths::standard().durableRoot;QVERIFY(SafeOwnedDirectory(root,QCoreApplication::applicationName()));QVERIFY(QDir().mkpath(root));QVERIFY(Write(File(root,"terrain.asc"),Terrain));QString error;
+    qInfo().noquote() << "dispatcher-history root=" << root;
     auto templateOptions=Options(root,"ui-history-template");auto templateAttempt=SolverDispatcher::claimImmediate(templateOptions,&error);QVERIFY2(templateAttempt,qPrintable(error));
     const auto prototype=templateAttempt->record().intent;QVERIFY2(templateAttempt->revokeBeforeStart(&error),qPrintable(error));templateAttempt.reset();QThreadPool::globalInstance()->waitForDone();
-    auto hanging=Options(root,"ui-history-hang");hanging.libraryPath=QString::fromUtf8(NSKTSH_TEST_SOLVER_HANG_SOLVE);hanging.requiredSolverId.clear();hanging.requiredSolverVersion.clear();hanging.hardTimeoutSeconds=120;
+    auto hanging=HangingOptions(root,"ui-history-hang");hanging.hardTimeoutSeconds=120;
     SolverQueuedRunRecord active,pending;QVERIFY2(SolverRunQueue::prepare(hanging,active,&error),qPrintable(error));QVERIFY2(SolverRunQueue::prepare(Options(root,"ui-history-pending"),pending,&error),qPrintable(error));
     const auto pendingBytes=Read(File(pending.directory,"ready.json"));SimulationRunnerWidget runner;std::optional<RunnerProcessIdentity> host;
     bool hostAliveAtCloseReady=true,dialogAnswered=false,actionExecuted=false,actionWhileBusy=false,cancelEnabled=false,closeDeferred=false;
@@ -684,13 +758,24 @@ void SolverDispatcherTests::largeHistoryScanKeepsHeartbeatCancelAndCloseOperable
         }
     });
     connect(&runner,&SimulationRunnerWidget::closeReady,&runner,[&]{hostAliveAtCloseReady=host&&RunnerProcessControl::isAlive(*host);});
-    runner.startSolverQueue();const QString journal=File(root,"solver-jobs/"+active.runId);QTRY_COMPARE_WITH_TIMEOUT(SolverRunStore::readSummary(journal).phase,QString("running"),15000);
-    const auto running=SolverRunStore::readSummary(journal);QVERIFY(running.owner);host=running.owner;QVERIFY(RunnerProcessControl::isAlive(*host));
+    runner.startSolverQueue();
+    const QString journal = File(root, "solver-jobs/" + active.runId);
+    QTRY_VERIFY2_WITH_TIMEOUT(FixtureJournalPhase(journal) == QStringLiteral("running") || completion.count() > 0,
+        qPrintable(QStringLiteral("History fixture did not reach running: %1").arg(FixtureJournalPhase(journal))), 15000);
+    const auto running = SolverRunStore::readSummary(journal);
+    QVERIFY2(running.phase == QStringLiteral("running"), qPrintable(running.phase + QStringLiteral(": ") + running.error));
+    QVERIFY2(running.valid, qPrintable(running.error));
+    QVERIFY(running.owner);host=running.owner;QVERIFY(RunnerProcessControl::isAlive(*host));
     QTRY_VERIFY_WITH_TIMEOUT(runner.runSession()->state()==RunSession::State::Running,5000);QTRY_VERIFY_WITH_TIMEOUT(!runner.isHistoryRefreshBusy(),20000);
+    stage("fixture-host-ready");
     const auto initial=SolverDispatcherIndex::scan(root);QVERIFY2(initial.complete,qPrintable(initial.error));QVERIFY(initial.records.size()<SolverDispatcherIndex::MaximumEntries);
+    stage("small-registry-scan");
     for(qsizetype index=initial.records.size();index<SolverDispatcherIndex::MaximumEntries;++index)QVERIFY(RawRevokedClone(root,prototype,QStringLiteral("ui-history-clone-%1").arg(index,4,10,QLatin1Char('0'))));
+    stage("clone-registry");
     const auto populated=SolverDispatcherIndex::scan(root);QVERIFY2(populated.complete,qPrintable(populated.error));QCOMPARE(populated.records.size(),SolverDispatcherIndex::MaximumEntries);
+    stage("full-registry-scan");
     QStringList ids;for(const auto& record:populated.records)ids.append(record.runId);const auto fingerprint=RegistryFingerprint(root,ids);
+    stage("before-fingerprint");
     auto* refresh=runner.findChild<QPushButton*>("refreshRunHistoryButton");auto* cancel=runner.findChild<QPushButton*>("cancelSimulationButton");QVERIFY(refresh&&cancel&&refresh->isEnabled());
     connect(&heartbeat,&QTimer::timeout,&runner,[&]{++heartbeats;if(runner.isHistoryRefreshBusy())++busyHeartbeats;});heartbeat.start(0);
     connect(&responder,&QTimer::timeout,&runner,[&]{
@@ -702,9 +787,13 @@ void SolverDispatcherTests::largeHistoryScanKeepsHeartbeatCancelAndCloseOperable
     const auto startsBefore=started.count();refresh->click();QVERIFY(runner.isHistoryRefreshBusy());QVERIFY(started.count()>startsBefore);
     QTRY_VERIFY_WITH_TIMEOUT(actionExecuted,15000);QVERIFY(actionWhileBusy);QVERIFY(cancelEnabled);QVERIFY(closeDeferred);QVERIFY(dialogAnswered);
     QTRY_COMPARE_WITH_TIMEOUT(closeReady.count(),1,15000);heartbeat.stop();responder.stop();QVERIFY(heartbeats>0);QVERIFY(busyHeartbeats>0);QVERIFY(!hostAliveAtCloseReady);QVERIFY(!RunnerProcessControl::isAlive(*host));
+    stage("refresh-cancel-and-close");
     QVERIFY(!runner.hasActiveRun());QCOMPARE(completion.count(),1);QVERIFY(!completion[0][0].toBool());QCOMPARE(completion[0][2].toString(),active.runId);
     const auto preserved=SolverRunQueue::readSummary(pending.directory);QVERIFY2(preserved.valid,qPrintable(preserved.error));QCOMPARE(preserved.state,QString("queued"));QVERIFY(preserved.dispatch.isEmpty());
     QCOMPARE(Read(File(pending.directory,"ready.json")),pendingBytes);QVERIFY(!QFileInfo::exists(File(root,"solver-jobs/"+pending.runId)));QCOMPARE(RegistryFingerprint(root,ids),fingerprint);
+    stage("after-fingerprint");
+    QThreadPool::globalInstance()->waitForDone();
+    stage("background-drained");
 }
 
 int main(int argc,char** argv)
@@ -712,10 +801,15 @@ int main(int argc,char** argv)
     const auto configureChild=[] {QCoreApplication::setOrganizationName("NskTshDispatcherTests");QCoreApplication::setApplicationName(qEnvironmentVariable("NSKTSH_DISPATCHER_TEST_APPLICATION"));QStandardPaths::setTestModeEnabled(true);};
     if(argc==5&&(QString::fromLocal8Bit(argv[1])=="--dispatcher-run-child"||QString::fromLocal8Bit(argv[1])=="--dispatcher-claim-child")){
         QCoreApplication app(argc,argv);configureChild();const QString command=QString::fromLocal8Bit(argv[1]);const QString root=QString::fromLocal8Bit(argv[2]);const QString id=QString::fromLocal8Bit(argv[3]);const QString mode=QString::fromLocal8Bit(argv[4]);
-        if(mode!="queue"&&mode!="immediate")return 64;const bool queued=mode=="queue";auto options=Options(root,id);QString error;
-        if(command=="--dispatcher-run-child"){options.libraryPath=QString::fromUtf8(NSKTSH_TEST_SOLVER_HANG_SOLVE);options.requiredSolverId.clear();options.requiredSolverVersion.clear();}
+        const bool prequeued = mode == "prepared-queue";
+        if(mode!="queue"&&mode!="immediate"&&!prequeued)return 64;const bool queued=mode=="queue"||prequeued;
+        auto options=command=="--dispatcher-run-child"?HangingOptions(root,id):Options(root,id);QString error;
         std::shared_ptr<SolverQueueDispatch> queue;std::shared_ptr<SolverDispatchAttempt> immediate;
-        if(queued){SolverQueuedRunRecord record;if(!SolverRunQueue::prepare(options,record,&error))return 2;queue=SolverRunQueue::claimNext(root,&error);if(!queue)return 3;options=queue->options();}
+        if (queued) {
+            SolverQueuedRunRecord record;
+            if (!prequeued && !SolverRunQueue::prepare(options,record,&error)) return 2;
+            queue=SolverRunQueue::claimNext(root,&error);if(!queue)return 3;options=queue->options();
+        }
         else{immediate=SolverDispatcher::claimImmediate(options,&error);if(!immediate)return 4;}
         if(command=="--dispatcher-claim-child"){QTimer::singleShot(30000,&app,&QCoreApplication::quit);return app.exec();}
         SolverRunJob job(options);job.start();while(!job.isFinished()){QCoreApplication::processEvents();QThread::msleep(10);}job.wait();
@@ -724,7 +818,12 @@ int main(int argc,char** argv)
     QApplication app(argc,argv);QCoreApplication::setOrganizationName("NskTshDispatcherTests");QCoreApplication::setApplicationName(QStringLiteral("Dispatcher-")+QUuid::createUuid().toString(QUuid::Id128));QStandardPaths::setTestModeEnabled(true);QSettings::setDefaultFormat(QSettings::IniFormat);
     SolverDispatcherTests tests;
 #if defined(NSKTSH_TEST_DISPATCHER_CAPACITY_ONLY) || defined(NSKTSH_TEST_DISPATCHER_LIFECYCLE_ONLY)
-    const QString capacityTest=QStringLiteral("registryDirectoryBudgetNeverAdmitsAPartialScan");QStringList allTests,selected;
+    const QString capacityTest=QStringLiteral("registryDirectoryBudgetNeverAdmitsAPartialScan");
+    const QString historyTest=QStringLiteral("largeHistoryScanKeepsHeartbeatCancelAndCloseOperable");
+    QStringList allTests,selected;
+#ifdef NSKTSH_TEST_DISPATCHER_LIFECYCLE_ONLY
+    const bool historyOnly = qEnvironmentVariableIsSet("NSKTSH_DISPATCHER_HISTORY_ONLY");
+#endif
     const auto* meta=tests.metaObject();
     for(int index=meta->methodOffset();index<meta->methodCount();++index){
         const auto method=meta->method(index);
@@ -735,15 +834,16 @@ int main(int argc,char** argv)
 #ifdef NSKTSH_TEST_DISPATCHER_CAPACITY_ONLY
         if(name==capacityTest)selected.append(name);
 #else
-        if(name!=capacityTest)selected.append(name);
+        if (historyOnly ? name == historyTest : name != capacityTest && name != historyTest)
+            selected.append(name);
 #endif
     }
-    if(allTests.count(capacityTest)!=1||selected.isEmpty()){qCritical("Dispatcher test group discovery is incomplete or ambiguous.");return 64;}
+    if(allTests.count(capacityTest)!=1||allTests.count(historyTest)!=1||selected.isEmpty()){qCritical("Dispatcher test group discovery is incomplete or ambiguous.");return 64;}
     auto allMethods=allTests;allMethods.removeDuplicates();allMethods.sort();auto selectedMethods=selected;selectedMethods.removeDuplicates();selectedMethods.sort();
 #ifdef NSKTSH_TEST_DISPATCHER_CAPACITY_ONLY
     tests.setProperty("dispatcher_test_group",QStringLiteral("capacity"));
 #else
-    tests.setProperty("dispatcher_test_group",QStringLiteral("lifecycle"));
+    tests.setProperty("dispatcher_test_group", historyOnly ? QStringLiteral("history") : QStringLiteral("lifecycle"));
 #endif
     tests.setProperty("dispatcher_all_tests",allMethods);tests.setProperty("dispatcher_selected_tests",selectedMethods);tests.setProperty("dispatcher_capacity_case",capacityTest);
     auto arguments=QCoreApplication::arguments();arguments.append(selected);
@@ -751,10 +851,6 @@ int main(int argc,char** argv)
 #else
     const int result=QTest::qExec(&tests,argc,argv);
 #endif
-    ProjectMountStore::waitForCleanup(5000);QThreadPool::globalInstance()->waitForDone();
-    const auto root=ApplicationStoragePaths::standard().durableRoot;const auto cache=QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-    if(SafeOwnedDirectory(cache,QStringLiteral("cache"))&&QFileInfo(QFileInfo(cache).absolutePath()).fileName()==QCoreApplication::applicationName())QDir(cache).removeRecursively();
-    if(SafeOwnedDirectory(root,QCoreApplication::applicationName()))QDir(root).removeRecursively();
     return result;
 }
 

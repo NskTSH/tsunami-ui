@@ -2,6 +2,7 @@
 #include "BuildingLoadPanel.h"
 #include "NativeAnalysisPanel.h"
 #include "model/Project.h"
+#include "model/ProjectNode.h"
 #include "model/ProjectAssetPromotion.h"
 #include "model/TerminalRunManifest.h"
 #include "model/PreparedResultGeometry.h"
@@ -10,6 +11,7 @@
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -43,6 +45,9 @@
 #include <cmath>
 
 namespace {
+constexpr auto MetricProfileDistanceBasis = QT_TRANSLATE_NOOP("AnalysisPanel", "Verified metric Cartesian root sample centres; no CRS transform");
+constexpr auto RasterProfileDistanceBasis = QT_TRANSLATE_NOOP("AnalysisPanel", "Grid sample coordinates; physical registration or metric CRS is unverified");
+
 bool Fail(QString* error, const QString& message)
 {
     if (error) *error = message;
@@ -104,7 +109,7 @@ QString GridIdentity(const QString& directory, const QString& runId,
     const QString manifestPath = QDir(directory).filePath(QStringLiteral("run_manifest.json"));
     QFile beforeFile(manifestPath);
     if (!beforeFile.open(QIODevice::ReadOnly)) {
-        Fail(error, QStringLiteral("Cannot read bounded grid provenance from run manifest."));
+        Fail(error, AnalysisPanel::tr("Cannot read bounded grid provenance from run manifest."));
         return {};
     }
     const qint64 beforeSize = beforeFile.size();
@@ -112,19 +117,19 @@ QString GridIdentity(const QString& directory, const QString& runId,
     if (beforeSize < 0 || beforeSize > TerminalRunManifest::MaximumDocumentBytes ||
         !LoadIo::ReadDocument(beforeFile, TerminalRunManifest::MaximumDocumentBytes, before, control,
                               QStringLiteral("comparison_manifest_read")) || before.size() != beforeSize) {
-        Fail(error, control.isCancelled() ? QStringLiteral("Comparison admission cancelled.")
-                                         : QStringLiteral("Cannot read bounded grid provenance from run manifest."));
+        Fail(error, control.isCancelled() ? AnalysisPanel::tr("Comparison admission cancelled.")
+                                         : AnalysisPanel::tr("Cannot read bounded grid provenance from run manifest."));
         return {};
     }
     beforeFile.close();
     const auto manifest = TerminalRunManifest::load(directory, runId, ManifestVerification::VerifyArtifacts, control);
     if (!manifest.isValid() || !manifest.succeeded()) {
-        Fail(error, manifest.error().isEmpty() ? QStringLiteral("Comparison package is not completed.") : manifest.error());
+        Fail(error, manifest.error().isEmpty() ? AnalysisPanel::tr("Comparison package is not completed.") : manifest.error());
         return {};
     }
     if (expectedManifestSha256.isEmpty() || manifest.manifestSha256() != expectedManifestSha256 ||
         QString::fromLatin1(QCryptographicHash::hash(before, QCryptographicHash::Sha256).toHex()) != expectedManifestSha256) {
-        Fail(error, QStringLiteral("Comparison package differs from the selected admitted result."));
+        Fail(error, AnalysisPanel::tr("Comparison package differs from the selected admitted result."));
         return {};
     }
     QFile afterFile(manifestPath);
@@ -133,8 +138,8 @@ QString GridIdentity(const QString& directory, const QString& runId,
         !LoadIo::ReadDocument(afterFile, TerminalRunManifest::MaximumDocumentBytes, after, control,
                               QStringLiteral("comparison_manifest_recheck")) ||
         after.size() != beforeSize || after != before) {
-        Fail(error, control.isCancelled() ? QStringLiteral("Comparison admission cancelled.")
-                                         : QStringLiteral("Run manifest changed during comparison admission."));
+        Fail(error, control.isCancelled() ? AnalysisPanel::tr("Comparison admission cancelled.")
+                                         : AnalysisPanel::tr("Run manifest changed during comparison admission."));
         return {};
     }
     const auto index = TerminalResultIndex::load(manifest, control);
@@ -152,7 +157,7 @@ QString GridIdentity(const QString& directory, const QString& runId,
             metadata.rows == selected.rows && metadata.columns == selected.columns &&
             metadata.orientation == selected.orientation && metadata.dtype == selected.dtype) {
             if (!bathymetryHash.isEmpty() && bathymetryHash != metadata.sha256) {
-                Fail(error, QStringLiteral("Package has ambiguous bathymetry rasters."));
+                Fail(error, AnalysisPanel::tr("Package has ambiguous bathymetry rasters."));
                 return {};
             }
             bathymetryHash = metadata.sha256;
@@ -164,7 +169,7 @@ QString GridIdentity(const QString& directory, const QString& runId,
         if (!selectedMatches || selected.rows != provenance.columns() || selected.columns != provenance.rows() ||
             selected.orientation != QStringLiteral("x_rows_y_columns") || selected.dtype != QStringLiteral("float64") ||
             selected.horizontalCrs != provenance.horizontalCrs() || selected.verticalDatum != provenance.verticalDatum()) {
-            Fail(error, QStringLiteral("Selected result registration differs from its host root-grid provenance."));
+            Fail(error, AnalysisPanel::tr("Selected result registration differs from its host root-grid provenance."));
             return {};
         }
         return provenance.gridIdentity();
@@ -187,7 +192,7 @@ QString GridIdentity(const QString& directory, const QString& runId,
     if (!coastalHash.isEmpty()) inputHash = coastalHash;
     const bool hasInputHash = QRegularExpression(QStringLiteral("^[0-9a-f]{64}$")).match(inputHash).hasMatch();
     if (!selectedMatches || bathymetryHash.isEmpty() || grid.isEmpty() || coordinates.isEmpty() || !hasInputHash) {
-        Fail(error, QStringLiteral("Exact-grid comparison requires verified bathymetry output, its recorded input hash and explicit grid/coordinate configuration; enable bathymetry output for both runs."));
+        Fail(error, AnalysisPanel::tr("Exact-grid comparison requires verified bathymetry output, its recorded input hash and explicit grid/coordinate configuration; enable bathymetry output for both runs."));
         return {};
     }
     const QJsonObject identity{{QStringLiteral("bathymetry_sha256"), bathymetryHash},
@@ -202,6 +207,11 @@ QString GridIdentity(const QString& directory, const QString& runId,
 }
 
 struct AnalysisPanel::Source {
+    struct Mask {
+        std::optional<ResultDataset::FrameReadRequest> request;
+        std::shared_ptr<const FrameData> frame;
+    };
+
     QString directory;
     QString runId;
     QString manifestSha256;
@@ -210,6 +220,36 @@ struct AnalysisPanel::Source {
     std::optional<ResultDataset::FrameReadRequest> request;
     ProjectMountLeaseSet sourceLifetime;
     std::shared_ptr<const SolverGridProvenance> provenance;
+    std::array<Mask, 2> masks;
+    bool projectOwned = false;
+
+    bool readSupport(const LoadControl& control, QString* error)
+    {
+        for (auto& mask : masks) {
+            if (mask.frame || !mask.request) continue;
+            mask.frame = ResultDataset::readFrame(*mask.request, control);
+            if (!mask.frame)
+                return Fail(error, AnalysisPanel::tr("The %1 support mask could not be read.")
+                    .arg(mask.request->datasetId));
+        }
+        return true;
+    }
+
+    ProfileGridGeometry geometryFor(const FrameData& raster) const
+    {
+        ProfileGridGeometry geometry;
+        if (provenance) {
+            if (const auto physical = ResultComparison::metricProfileGeometry(raster, *provenance)) {
+                geometry = *physical;
+            } else if (provenance->rows() == static_cast<quint64>(raster.rows) &&
+                       provenance->columns() == static_cast<quint64>(raster.cols)) {
+                geometry.validMask = provenance->validMask();
+            }
+        }
+        if (metadata.requiresInundationMask())
+            geometry.inundationSupport = InundationSupport{masks[0].frame, masks[1].frame};
+        return geometry;
+    }
 };
 
 struct AnalysisPanel::JobResult {
@@ -219,6 +259,7 @@ struct AnalysisPanel::JobResult {
     std::shared_ptr<const FrameData> b;
     AnalysisContext context;
     ProfileGridGeometry geometry;
+    ProfileGridGeometry referenceGeometry;
     QString directory;
 };
 
@@ -229,7 +270,8 @@ AnalysisPanel::AnalysisPanel(Project* project, const QString& viewId, QWidget* p
     setMinimumWidth(0);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto* layout = new QVBoxLayout(this);
-    layout->addWidget(new QLabel(tr("Run diagnostics")));
+    auto* diagnosticsTitle = new QLabel(tr("Run diagnostics"));
+    layout->addWidget(diagnosticsTitle);
     runDiagnostics_ = new QTreeWidget;
     runDiagnostics_->setObjectName(QStringLiteral("analysisRunDiagnostics"));
     runDiagnostics_->setHeaderLabels({tr("Measurement"), tr("Value")});
@@ -273,6 +315,10 @@ AnalysisPanel::AnalysisPanel(Project* project, const QString& viewId, QWidget* p
         combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         combo->setMinimumWidth(0);
         combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        // A result field from the object tree can be dropped here.
+        combo->setAcceptDrops(true);
+        combo->installEventFilter(this);
+        combo->setToolTip(tr("Choose a result, or drag a result field here from the object tree"));
     }
     sources->addWidget(new QLabel(tr("A:")), 0, 0);
     sources->addWidget(sourceA_, 0, 1);
@@ -360,6 +406,14 @@ AnalysisPanel::AnalysisPanel(Project* project, const QString& viewId, QWidget* p
     status_->setMinimumWidth(0);
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(status_);
+    // What the user opens the panel for comes first: sources A/B, profile,
+    // comparison and export; the run diagnostics, building loads and native
+    // fields follow below them.
+    for (QWidget* secondary : {static_cast<QWidget*>(diagnosticsTitle), static_cast<QWidget*>(runDiagnostics_),
+                               static_cast<QWidget*>(buildingLoads_), static_cast<QWidget*>(nativeAnalysis_)}) {
+        layout->removeWidget(secondary);
+        layout->addWidget(secondary);
+    }
     layout->addStretch();
     comparisonWatcher_ = new QFutureWatcher<JobResult>(this);
     animationWatcher_ = new QFutureWatcher<JobResult>(this);
@@ -415,16 +469,39 @@ AnalysisPanel::~AnalysisPanel()
     if (!encoderConcatPath_.isEmpty()) QFile::remove(encoderConcatPath_);
 }
 
+bool AnalysisPanel::setViewId(const QString& viewId, QString* error)
+{
+    if (error) error->clear();
+    if (viewId == viewId_) return true;
+    if (!commitPendingRecipe(error)) return false;
+    // "Active map result" stays live for each map across tab switches; the
+    // saved recipe keeps the exact source only for an explicit Reload.
+    const QString active = QStringLiteral("@active");
+    followsActive_.insert(viewId_, {sourceA_->currentData().toString() == active,
+                                    sourceB_->currentData().toString() == active});
+    viewId_ = viewId;
+    ++activeGeneration_;
+    if (busy_) cancelWork();
+    difference_.reset(); referenceFrame_.reset(); profileFrame_.reset(); curves_.clear(); norms_.reset();
+    restoreRecipe();
+    if (const auto follows = followsActive_.constFind(viewId); follows != followsActive_.cend()) {
+        const QSignalBlocker a(sourceA_), b(sourceB_);
+        if (follows->first && sourceA_->findData(active) >= 0) sourceA_->setCurrentIndex(sourceA_->findData(active));
+        if (follows->second && sourceB_->findData(active) >= 0) sourceB_->setCurrentIndex(sourceB_->findData(active));
+    }
+    updatePreview();
+    return true;
+}
+
 void AnalysisPanel::setActiveResult(ResultDataset* dataset, const QString& datasetId,
                                     const std::shared_ptr<FrameData>& frame,
-                                    QGraphicsScene* scene, const QImage& legend)
+                                    QGraphicsScene* scene, const QImage&)
 {
     const bool changed = activeDataset_ != dataset || activeDatasetId_ != datasetId || activeFrame_ != frame;
     activeDataset_ = dataset;
     activeDatasetId_ = datasetId;
     activeFrame_ = frame;
     activeScene_ = scene;
-    activeLegend_ = legend;
     buildingLoads_->setSeries(dataset ? dataset->buildingLoads() : nullptr);
     refreshNativeSource();
     updateRunDiagnostics();
@@ -734,6 +811,33 @@ void AnalysisPanel::resetRecipe()
     difference_.reset(); referenceFrame_.reset(); profileFrame_.reset(); curves_.clear(); norms_.reset(); updatePreview();
 }
 
+bool AnalysisPanel::eventFilter(QObject* watched, QEvent* event)
+{
+    auto* combo = qobject_cast<QComboBox*>(watched);
+    if ((combo != sourceA_ && combo != sourceB_) || !project_ ||
+        (event->type() != QEvent::DragEnter && event->type() != QEvent::DragMove && event->type() != QEvent::Drop))
+        return QWidget::eventFilter(watched, event);
+    auto* drop = static_cast<QDropEvent*>(event);
+    // Expected objects: one result field (or frame) the combo lists.
+    int index = -1;
+    if (combo->isEnabled())
+        for (const QString& id : ProjectNodeMime::Decode(drop->mimeData(), *project_)) {
+            const WorkspaceLayerData* layer = project_->document().layer(id);
+            if (!layer || (layer->kind != WorkspaceLayerKind::ResultField && layer->kind != WorkspaceLayerKind::TimeFrame))
+                continue;
+            index = combo->findData(id);
+            if (index >= 0) break;
+        }
+    if (index < 0) {
+        drop->ignore();
+        return true;
+    }
+    drop->setDropAction(Qt::CopyAction);
+    drop->accept();
+    if (event->type() == QEvent::Drop) combo->setCurrentIndex(index);
+    return true;
+}
+
 void AnalysisPanel::refreshSources()
 {
     const QString selectedA = sourceA_->currentData().toString();
@@ -837,6 +941,22 @@ std::optional<AnalysisPanel::Source> AnalysisPanel::sourceForCombo(QComboBox* co
     if (source.sourceLifetime.empty() &&
         !ProjectMountStore::retainPaths({source.directory}, source.sourceLifetime, error)) return std::nullopt;
     if (!source.frame && !source.request) { Fail(error, tr("Selected result frame is unavailable.")); return std::nullopt; }
+    if (metadata->requiresInundationMask()) {
+        const auto maskIds = ResultComparison::inundationMaskIds(*dataset, *metadata, error);
+        if (!maskIds) return std::nullopt;
+        source.projectOwned = project_ && project_->cachedResultDatasetForPath(source.directory) == dataset;
+        for (std::size_t i = 0; i < maskIds->size(); ++i) {
+            const auto& maskId = (*maskIds)[i];
+            auto& mask = source.masks[i];
+            mask.frame = source.projectOwned ? project_->cachedResultFrame(source.directory, maskId)
+                                           : dataset->cachedFrame(maskId);
+            mask.request = dataset->frameReadRequest(maskId);
+            if (!mask.frame && !mask.request) {
+                Fail(error, tr("The %1 support mask frame is unavailable.").arg(maskId));
+                return std::nullopt;
+            }
+        }
+    }
     return source;
 }
 
@@ -857,14 +977,14 @@ void AnalysisPanel::compareSelected()
     recipeDirty_ = true;
     if (!commitPendingRecipe(&error)) { status_->setText(error); emit comparisonFinished(false, error); return; }
     const auto a = sourceForCombo(sourceA_, &error);
-    const auto b = sourceForCombo(sourceB_, &error);
-    if (!a || !b) { status_->setText(error); emit comparisonFinished(false, error); return; }
+    const auto b = a ? sourceForCombo(sourceB_, &error) : std::nullopt;
+    if (!b) { status_->setText(error); emit comparisonFinished(false, error); return; }
     canceled_ = std::make_shared<std::atomic_bool>(false);
     const auto cancel = canceled_;
     jobGeneration_ = activeGeneration_;
     setBusy(true);
     status_->setText(tr("Verifying both result packages and comparing exact grids..."));
-    comparisonWatcher_->setFuture(QtConcurrent::run([a = *a, b = *b, cancel] {
+    comparisonWatcher_->setFuture(QtConcurrent::run([a = *a, b = *b, cancel]() mutable {
         JobResult result;
         LoadControl control;
         control.cancelled = [cancel] { return cancel->load(); };
@@ -874,25 +994,28 @@ void AnalysisPanel::compareSelected()
         if (gridB.isEmpty()) return result;
         result.a = a.frame ? a.frame : ResultDataset::readFrame(*a.request, control);
         result.b = b.frame ? b.frame : ResultDataset::readFrame(*b.request, control);
-        if (cancel->load()) { result.error = QStringLiteral("Analysis canceled."); return result; }
-        const auto input = [](const Source& source, const std::shared_ptr<const FrameData>& frame, const QString& grid) {
+        if (cancel->load()) { result.error = AnalysisPanel::tr("Analysis canceled."); return result; }
+        if (!result.a || !result.b) {
+            result.error = AnalysisPanel::tr("A selected result frame could not be read.");
+            return result;
+        }
+        if (!a.readSupport(control, &result.error) || !b.readSupport(control, &result.error)) return result;
+        result.geometry = a.geometryFor(*result.a);
+        result.referenceGeometry = b.geometryFor(*result.b);
+        const auto input = [](const Source& source, const std::shared_ptr<const FrameData>& frame,
+                              const QString& grid, const ProfileGridGeometry& geometry) {
             ResultComparisonInput value{source.runId, source.metadata, frame, grid};
             value.manifestSha256 = source.manifestSha256;
-            if (source.provenance && frame && source.provenance->rows() == static_cast<quint64>(frame->rows) &&
-                source.provenance->columns() == static_cast<quint64>(frame->cols)) {
-                value.validMask = source.provenance->validMask();
-                if (const auto geometry = ResultComparison::metricProfileGeometry(*frame, *source.provenance)) {
-                    value.cellArea = std::abs(geometry->columnStep * geometry->rowStep); value.areaUnits = "m2";
-                }
+            value.validMask = geometry.validMask;
+            if (geometry.inundationSupport) value.inundationSupport = *geometry.inundationSupport;
+            if (geometry.coordinateUnits == QStringLiteral("m")) {
+                value.cellArea = std::abs(geometry.columnStep * geometry.rowStep);
+                value.areaUnits = QStringLiteral("m2");
             }
             return value;
         };
-        result.comparison = ResultComparison::subtract(input(a, result.a, gridA), input(b, result.b, gridB), &result.error);
-        if (a.provenance && result.a) {
-            if (const auto geometry = ResultComparison::metricProfileGeometry(*result.a, *a.provenance)) result.geometry = *geometry;
-            else if (a.provenance->rows() == static_cast<quint64>(result.a->rows) && a.provenance->columns() == static_cast<quint64>(result.a->cols))
-                result.geometry.validMask = a.provenance->validMask();
-        }
+        result.comparison = ResultComparison::subtract(input(a, result.a, gridA, result.geometry),
+            input(b, result.b, gridB, result.referenceGeometry), &result.error);
         return result;
     }));
 }
@@ -917,9 +1040,10 @@ void AnalysisPanel::finishComparison()
     profileFrame_ = result.a;
     referenceFrame_ = result.b;
     graphContext_ = result.comparison->context; norms_ = result.comparison->norms; profileGeometry_ = result.geometry;
+    referenceProfileGeometry_ = result.referenceGeometry;
     graphContext_.distanceUnits = result.geometry.coordinateUnits;
-    graphContext_.distanceBasis = result.geometry.coordinateUnits == "m" ? QStringLiteral("Verified metric Cartesian root sample centres; no CRS transform")
-        : QStringLiteral("Grid sample coordinates; physical registration or metric CRS is unverified");
+    graphContext_.distanceBasis = result.geometry.coordinateUnits == "m" ? QString::fromLatin1(MetricProfileDistanceBasis)
+        : QString::fromLatin1(RasterProfileDistanceBasis);
     graphContext_.profileGridGeometry = {{"origin_x", result.geometry.origin.x()}, {"origin_y", result.geometry.origin.y()},
         {"column_step", result.geometry.columnStep}, {"row_step", result.geometry.rowStep},
         {"coordinate_units", result.geometry.coordinateUnits}, {"rows", difference_->rows}, {"columns", difference_->cols}};
@@ -941,19 +1065,28 @@ bool AnalysisPanel::calculateProfile(QString* error)
     if (!commitPendingRecipe(error)) return false;
     auto frame = profileFrame_;
     ProfileGridGeometry geometry = profileGeometry_;
+    AnalysisContext context = graphContext_;
     if (!frame) {
-        const auto source = sourceForCombo(sourceA_, error);
+        auto source = sourceForCombo(sourceA_, error);
         if (!source) return false;
         frame = source->frame;
         if (!frame) return Fail(error, tr("Display the selected frame on the map before sampling its profile."));
-        graphContext_ = AnalysisContext::fromDataset(source->runId, source->metadata);
-        graphContext_.sourceManifestSha256 = source->manifestSha256;
-        geometry = {};
-        if (source->provenance) {
-            if (const auto physical = ResultComparison::metricProfileGeometry(*frame, *source->provenance)) geometry = *physical;
-            else if (source->provenance->rows() == static_cast<quint64>(frame->rows) && source->provenance->columns() == static_cast<quint64>(frame->cols))
-                geometry.validMask = source->provenance->validMask();
+        if (project_) {
+            const auto* cached = project_->cachedResultDatasetForPath(source->directory);
+            if (cached && cached->manifestSha256() == source->manifestSha256) {
+                bool loading = false;
+                for (auto& mask : source->masks) {
+                    if (mask.frame || !mask.request) continue;
+                    if (!project_->requestResultFrame(source->directory, mask.request->datasetId, error)) return false;
+                    loading = true;
+                }
+                if (loading) return Fail(error, tr("Loading inundation support masks. Repeat the profile after loading completes."));
+            }
         }
+        if (!source->readSupport({}, error)) return false;
+        context = AnalysisContext::fromDataset(source->runId, source->metadata);
+        context.sourceManifestSha256 = source->manifestSha256;
+        geometry = source->geometryFor(*frame);
     }
     const QVector<QPointF> vertices = profilePolyline();
     const auto method = interpolation_->currentIndex() == 0 ? ProfileInterpolation::Nearest : ProfileInterpolation::Bilinear;
@@ -964,11 +1097,12 @@ bool AnalysisPanel::calculateProfile(QString* error)
     if (!samples) return false;
     QVector<AnalysisCurve> curves;
     AnalysisCurve primary;
-    primary.name = QStringLiteral("A: ") + graphContext_.runId;
+    primary.name = QStringLiteral("A: ") + context.runId;
     for (const auto& sample : *samples) primary.points.append(QPointF(sample.distance, sample.value));
     curves.append(primary);
     if (referenceFrame_) {
-        const auto reference = ResultComparison::samplePolyline(*referenceFrame_, geometry, physicalVertices, samples_->value(), method, error);
+        const auto reference = ResultComparison::samplePolyline(*referenceFrame_, referenceProfileGeometry_,
+            physicalVertices, samples_->value(), method, error);
         if (!reference) return false;
         AnalysisCurve secondary;
         secondary.name = QStringLiteral("B: ") + referenceRunId_;
@@ -977,9 +1111,10 @@ bool AnalysisPanel::calculateProfile(QString* error)
         curves.append(secondary);
     }
     curves_ = std::move(curves);
+    graphContext_ = std::move(context);
     graphContext_.distanceUnits = geometry.coordinateUnits;
-    graphContext_.distanceBasis = geometry.coordinateUnits == "m" ? QStringLiteral("Verified metric Cartesian root sample centres; no CRS transform")
-        : QStringLiteral("Grid sample coordinates; physical registration or metric CRS is unverified");
+    graphContext_.distanceBasis = geometry.coordinateUnits == "m" ? QString::fromLatin1(MetricProfileDistanceBasis)
+        : QString::fromLatin1(RasterProfileDistanceBasis);
     graphContext_.profileGridGeometry = {{"origin_x", geometry.origin.x()}, {"origin_y", geometry.origin.y()},
         {"column_step", geometry.columnStep}, {"row_step", geometry.rowStep}, {"coordinate_units", geometry.coordinateUnits},
         {"rows", frame->rows}, {"columns", frame->cols}};
@@ -987,8 +1122,14 @@ bool AnalysisPanel::calculateProfile(QString* error)
         QStringLiteral("; distance in ") + geometry.coordinateUnits;
     if (loadedRecipe_) graphContext_.recipe = loadedRecipe_->toJson();
     emit profilePolylineChanged(vertices);
+    const QString distanceBasis = tr(geometry.coordinateUnits == "m"
+        ? MetricProfileDistanceBasis : RasterProfileDistanceBasis);
+    auto captionContext = graphContext_;
+    captionContext.operation = (method == ProfileInterpolation::Nearest
+        ? tr("Polyline nearest; distance in %1") : tr("Polyline bilinear; distance in %1"))
+        .arg(geometry.coordinateUnits);
     status_->setText(tr("Profile: %1 samples, %2 curve(s); distance in %3. %4. %5")
-        .arg(samples->size()).arg(curves_.size()).arg(geometry.coordinateUnits, graphContext_.distanceBasis, graphContext_.caption()));
+        .arg(samples->size()).arg(curves_.size()).arg(geometry.coordinateUnits, distanceBasis, captionContext.caption()));
     updatePreview();
     return true;
 }
@@ -997,6 +1138,8 @@ void AnalysisPanel::updatePreview()
 {
     const QSize target(std::max(1, preview_->contentsRect().width()), 230);
     if (!difference_) differenceMask_.clear();
+    if (!profileFrame_) profileGeometry_ = {};
+    if (!referenceFrame_) referenceProfileGeometry_ = {};
     if (!curves_.isEmpty()) {
         QImage image(720, 230, QImage::Format_RGB32);
         image.fill(Qt::white);
@@ -1063,7 +1206,7 @@ void AnalysisPanel::exportGraph()
     const QString suffix = QFileInfo(path).suffix().toLower();
     QString error;
     bool success = false;
-    if (suffix == QStringLiteral("csv")) success = AnalysisExport::writeGraphCsv(path, curves, tr("Distance"), context.distanceUnits, context, &error);
+    if (suffix == QStringLiteral("csv")) success = AnalysisExport::writeGraphCsv(path, curves, QStringLiteral("Distance"), context.distanceUnits, context, &error);
     else if (suffix == QStringLiteral("png")) success = AnalysisExport::writeGraphPng(path, curves, tr("Distance"), context.distanceUnits, context, &error);
     else if (suffix == QStringLiteral("svg")) success = AnalysisExport::writeGraphSvg(path, curves, tr("Distance"), context.distanceUnits, context, &error);
     else if (suffix == QStringLiteral("pdf")) success = AnalysisExport::writeGraphPdf(path, curves, tr("Distance"), context.distanceUnits, context, &error);
@@ -1074,24 +1217,28 @@ void AnalysisPanel::exportGraph()
 void AnalysisPanel::exportMap()
 {
     if (!activeScene_ || !activeDataset_) { status_->setText(tr("Display a result map first.")); return; }
+    // The map shows the selected frame only once it is decoded and drawn: until
+    // then the scene lacks it (and its masks), and an export would not match the metadata.
+    if (!activeFrame_) { status_->setText(tr("The selected frame is still loading or could not be read; export it once it is shown.")); return; }
     const auto metadata = activeDataset_->datasetMetadata(activeDatasetId_);
     if (!metadata) { status_->setText(tr("Active map metadata is unavailable.")); return; }
     const auto scene = activeScene_;
     const auto dataset = activeDataset_;
     const auto sourceGeneration = activeGeneration_;
     const auto context = AnalysisContext::fromDataset(dataset->runId(), *metadata);
-    const QString path = QFileDialog::getSaveFileName(this, tr("Export active map with legend"), {}, tr("PNG (*.png);;SVG (*.svg);;PDF (*.pdf)"));
+    const QString path = QFileDialog::getSaveFileName(this, tr("Export active map"), {}, tr("PNG (*.png);;SVG (*.svg);;PDF (*.pdf)"));
     if (path.isEmpty()) return;
-    if (!scene || !dataset || scene != activeScene_ || dataset != activeDataset_ || sourceGeneration != activeGeneration_) {
+    if (!scene || !dataset || scene != activeScene_ || dataset != activeDataset_ || sourceGeneration != activeGeneration_ ||
+        !activeFrame_) {
         status_->setText(tr("Active result changed while choosing the export destination."));
         return;
     }
     QString error;
     const QString suffix = QFileInfo(path).suffix().toLower();
     bool success = false;
-    if (suffix == QStringLiteral("png")) success = AnalysisExport::writeMapPng(path, *scene, scene->sceneRect(), QSize(1600, 1100), activeLegend_, context, &error);
-    else if (suffix == QStringLiteral("svg")) success = AnalysisExport::writeMapSvg(path, *scene, scene->sceneRect(), activeLegend_, context, &error);
-    else if (suffix == QStringLiteral("pdf")) success = AnalysisExport::writeMapPdf(path, *scene, scene->sceneRect(), activeLegend_, context, &error);
+    if (suffix == QStringLiteral("png")) success = AnalysisExport::writeMapPng(path, *scene, scene->sceneRect(), QSize(1600, 1100), {}, context, &error);
+    else if (suffix == QStringLiteral("svg")) success = AnalysisExport::writeMapSvg(path, *scene, scene->sceneRect(), {}, context, &error);
+    else if (suffix == QStringLiteral("pdf")) success = AnalysisExport::writeMapPdf(path, *scene, scene->sceneRect(), {}, context, &error);
     else error = tr("Choose a .png, .svg or .pdf filename.");
     status_->setText(success ? tr("Exported %1").arg(path) : error);
 }
@@ -1157,7 +1304,7 @@ void AnalysisPanel::exportAnimation(bool video)
         const bool success = AnalysisExport::writeAnimationSequence(directory, frames, context,
             [&](const AnimationExportFrame& frame, QImage* image, QString* error) {
                 const auto data = ResultDataset::readFrame(requests.value(frame.datasetId), control);
-                if (!data) return Fail(error, QStringLiteral("Frame changed, exceeded limits, or export was canceled."));
+                if (!data) return Fail(error, AnalysisPanel::tr("Frame changed, exceeded limits, or export was canceled."));
                 *image = RasterWithLegend(*data, minimum, maximum, context.units);
                 return !image->isNull();
             }, [cancel] { return cancel->load(); }, &result.error);

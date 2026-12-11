@@ -38,11 +38,14 @@ signals:
     void prepareModelMutation(bool* allowed, QString* error);
     void pendingEditsChanged(bool);
     void statusChanged(const QString&);
+    void showHierarchyRequested();
 private:
     bool context(QByteArray&, QString*) const;
     bool candidate(const QString&, const QRect&, QJsonObject&, QString*) const;
     void publish(const QString&, const QRect&, const QRect&);
     void reject(const QString&);
+    void selectMapRegion(const QString& id);
+    void mapRegionSelected(const QString& id);
     std::function<bool(QString*)> sharedCommit_;
     quint64 authoringGeneration_=1;
     QPointer<Project> project_;
@@ -53,5 +56,7 @@ private:
     QJsonObject originalDraft_;
     QByteArray originalContext_;
     QString status_, mutationError_;
+    QString mapSelection_;
+    bool synchronizingSelection_ = false;
     bool ready_ = false, publishing_ = false, destroying_ = false;
 };

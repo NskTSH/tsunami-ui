@@ -12,6 +12,7 @@
 #include "model/PreparedDomain.h"
 #include "model/ScenarioDocument.h"
 #include "model/NativeResultAnalysis.h"
+#include "model/ProjectMountLease.h"
 #include "solver/SolverHostProtocol.h"
 #include "solver/SolverDispatcher.h"
 #include "ui/SimulationRunnerWidget.h"
@@ -39,6 +40,7 @@
 #include <QProcessEnvironment>
 #include <QUuid>
 #include <QtTest>
+#include <algorithm>
 #include <thread>
 #include <cmath>
 
@@ -91,6 +93,7 @@ private slots:
     void modifiedProviderCannotDispatch();
     void modifiedNumericalPayloadCannotDispatch();
     void processDeathPreservesPendingAndReleasesGlobalClaim();
+    void preparedInputsSurviveRestartAndTempChange();
     void cancellationAndDispatchHaveOneWinner();
     void prematureFinishKeepsTheDispatcherUntilTheAuthenticatedHostExits();
     void droppedCoordinatorRetainsItsLiveHostSlotWithoutTheThreadPool();
@@ -165,6 +168,77 @@ void SolverRunQueueTests::processDeathPreservesPendingAndReleasesGlobalClaim() {
     QString error;QVERIFY(!SolverRunQueue::acquireDispatcher(root.path(),&error));QVERIFY(!SolverRunQueue::claimNext(root.path(),&error));
     owner.kill();QVERIFY(owner.waitForFinished(3000));auto dispatch=SolverRunQueue::claimNext(root.path(),&error);QVERIFY2(dispatch,qPrintable(error));QCOMPARE(dispatch->record().runId,QString("survives"));
     SolverRunJob job(dispatch->options());job.start();QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(),20000);job.wait();QVERIFY2(job.succeeded(),qPrintable(job.errorString()));QVERIFY(dispatch->finish(&error));
+}
+
+void SolverRunQueueTests::preparedInputsSurviveRestartAndTempChange()
+{
+    QueueTestRoot durable;
+    QTemporaryDir preparationTemp;
+    QVERIFY(durable.isValid());
+    QVERIFY(preparationTemp.isValid());
+    const QString runId = QStringLiteral("restart-with-owned-inputs");
+    const QString terrain = durable.filePath(QStringLiteral("terrain.asc"));
+    QVERIFY(Write(terrain, Terrain));
+
+    QProcess preparation;
+    Hidden(preparation);
+    auto environment = preparation.processEnvironment();
+    const QString oldTemp = QDir::toNativeSeparators(preparationTemp.path());
+    environment.insert(QStringLiteral("TEMP"), oldTemp);
+    environment.insert(QStringLiteral("TMP"), oldTemp);
+    preparation.setProcessEnvironment(environment);
+    preparation.start(QCoreApplication::applicationFilePath(),
+                      {QStringLiteral("--queue-prepare-child"), durable.path(), runId, oldTemp});
+    QVERIFY(preparation.waitForStarted(3000));
+    QTRY_COMPARE_WITH_TIMEOUT(preparation.state(), QProcess::NotRunning, 15000);
+    QCOMPARE(preparation.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(preparation.exitCode(), 0);
+
+    const QString entry = durable.filePath(QStringLiteral("solver-queue/") + runId);
+    const auto pending = SolverRunQueue::readSummary(entry);
+    QVERIFY2(pending.valid, qPrintable(pending.error));
+    QCOMPARE(pending.state, QStringLiteral("queued"));
+    QVERIFY(!pending.needsRecovery);
+    QVERIFY(QFileInfo::exists(QDir(entry).filePath(QStringLiteral("inputs.tsunamiproj"))));
+    const QByteArray ready = Read(QDir(entry).filePath(QStringLiteral("ready.json")));
+    QVERIFY(!ready.isEmpty());
+    QVERIFY(preparationTemp.remove());
+    QVERIFY(!QFileInfo::exists(oldTemp));
+    QVERIFY(QFile::remove(terrain));
+
+    QString error;
+    auto dispatch = SolverRunQueue::claimNext(durable.path(), &error);
+    QVERIFY2(dispatch, qPrintable(error));
+    QCOMPARE(dispatch->record().runId, runId);
+    QString payload;
+    QVERIFY2(ProjectMountStore::managedRoot(dispatch->options().bathymetryPath, payload, &error),
+             qPrintable(error));
+    const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    const QString base = cache.filePath(QStringLiteral("project-mounts/.nsktsh-project-mounts-v1"));
+    const QString registry = cache.filePath(QStringLiteral("private-mount-registry-v1/stores.json"));
+    QVERIFY(payload.startsWith(base + QStringLiteral("/workspaces/"), Qt::CaseInsensitive));
+    QVERIFY(QFileInfo::exists(QDir(base).filePath(QStringLiteral("store.json"))));
+    const auto stores = QJsonDocument::fromJson(Read(registry)).object().value("stores").toArray();
+    QVERIFY(std::any_of(stores.begin(), stores.end(), [&base](const QJsonValue& store) {
+        return store.toObject().value("root").toString().compare(base, Qt::CaseInsensitive) == 0;
+    }));
+    qInfo() << "Prepared in" << oldTemp << "; dispatch TEMP" << QDir::tempPath()
+            << "; trusted registry" << registry << "; verified payload" << payload;
+
+    SolverRunJob job(dispatch->options());
+    job.start();
+    QTRY_VERIFY_WITH_TIMEOUT(job.isFinished(), 20000);
+    job.wait();
+    QVERIFY2(job.succeeded(), qPrintable(job.errorString()));
+    QVERIFY2(dispatch->finish(&error), qPrintable(error));
+    QCOMPARE(SolverRunQueue::readSummary(entry).state, QStringLiteral("completed"));
+    QCOMPARE(Read(QDir(entry).filePath(QStringLiteral("ready.json"))), ready);
+    const auto journal = SolverRunStore::readSummary(durable.filePath(QStringLiteral("solver-jobs/") + runId));
+    QVERIFY2(journal.valid, qPrintable(journal.error));
+    QCOMPARE(journal.state.value("prepared_manifest_sha256"), pending.ready.value("prepared_manifest_sha256"));
+    ResultDataset results;
+    QVERIFY2(results.loadRunPackage(job.packageDirectory(), runId, &error), qPrintable(error));
+    QCOMPARE(results.timesteps(), QList<int>({0, 2, 4}));
 }
 
 void SolverRunQueueTests::cancellationAndDispatchHaveOneWinner() {
@@ -460,7 +534,16 @@ void SolverRunQueueTests::restoredUiQueueStaysPausedUntilExplicitStart() {
 int main(int argc,char** argv) {
     const auto configureChild=[] {QCoreApplication::setOrganizationName("NskTshQueueTests");QCoreApplication::setApplicationName(qEnvironmentVariable("NSKTSH_QUEUE_TEST_APPLICATION"));QStandardPaths::setTestModeEnabled(true);};
     if(argc==4&&QString::fromLocal8Bit(argv[1])==QStringLiteral("--queue-lock-child")) {QCoreApplication app(argc,argv);configureChild();QString error;auto lease=SolverRunQueue::acquireDispatcher(QString::fromLocal8Bit(argv[2]),&error);if(!lease||!Write(QString::fromLocal8Bit(argv[3]),"ready"))return 2;QTimer::singleShot(30000,&app,&QCoreApplication::quit);return app.exec();}
-    if(argc==4&&QString::fromLocal8Bit(argv[1])==QStringLiteral("--queue-prepare-child")) {QCoreApplication app(argc,argv);configureChild();SolverQueuedRunRecord record;QString error;return SolverRunQueue::prepare(Options(QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3])),record,&error)?0:2;}
+    if ((argc == 4 || argc == 5) && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--queue-prepare-child")) {
+        QCoreApplication app(argc, argv);
+        configureChild();
+        if (argc == 5 && !ProjectStorage::sameFilePath(QDir::tempPath(), QString::fromLocal8Bit(argv[4])))
+            return 3;
+        SolverQueuedRunRecord record;
+        QString error;
+        return SolverRunQueue::prepare(Options(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3])),
+                                       record, &error) ? 0 : 2;
+    }
     if(argc==4&&QString::fromLocal8Bit(argv[1])==QStringLiteral("--queue-run-child")) {QCoreApplication app(argc,argv);configureChild();const QString root=QString::fromLocal8Bit(argv[2]);auto options=Options(root,QString::fromLocal8Bit(argv[3]));options.libraryPath=QString::fromUtf8(NSKTSH_TEST_SOLVER_HANG_SOLVE);options.requiredSolverId.clear();options.requiredSolverVersion.clear();SolverQueuedRunRecord record;QString error;if(!SolverRunQueue::prepare(options,record,&error))return 2;auto dispatch=SolverRunQueue::claimNext(root,&error);if(!dispatch)return 3;SolverRunJob job(dispatch->options());job.start();while(!job.isFinished()){QCoreApplication::processEvents();QThread::msleep(10);}job.wait();return job.succeeded()?0:4;}
     QApplication app(argc,argv);QCoreApplication::setOrganizationName(QStringLiteral("NskTshQueueTests"));QCoreApplication::setApplicationName(QStringLiteral("Queue-")+QUuid::createUuid().toString(QUuid::Id128));QStandardPaths::setTestModeEnabled(true);QSettings::setDefaultFormat(QSettings::IniFormat);
     SolverRunQueueTests tests;const int result=QTest::qExec(&tests,argc,argv);const auto path=ApplicationStoragePaths::standard().durableRoot;

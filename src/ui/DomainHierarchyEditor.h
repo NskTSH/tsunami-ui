@@ -11,6 +11,7 @@ class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 class DomainHierarchyEditor : public QWidget
 {
@@ -30,19 +31,24 @@ public:
     // and the last admitted definition for project-save/close guards.
     bool commitPendingEdits(QString* error = nullptr);
     bool pendingDefinition(QJsonObject& output, QString* error = nullptr) const;
+    QString selectedId() const;
+    bool setSelectedId(const QString& id);
 
 signals:
     void definitionChanged();
+    void selectionChangeRequested(const QString& id, bool* allowed);
+    void selectionChanged(const QString& id);
 
 private:
     void rebuildTree(const QString& selected = {});
+    void changeSelection();
     void loadSelection();
     void refreshValidation();
     void applySelected();
     void addChild();
     void adaptationEdited();
     QJsonObject editedLevel() const;
-    QString selectedId() const;
+    QTreeWidgetItem* itemForId(const QString& id) const;
     bool publish(const QJsonObject& candidate, QString* error, const QString& selected = {});
     bool updatedDefinition(const QString& id, const QJsonObject& level, QJsonObject& output, QString* error, bool authoringOnly = false) const;
 

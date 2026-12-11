@@ -1,4 +1,5 @@
 #include "DomainBuilderWidget.h"
+#include "DecimalSpinBox.h"
 #include "model/QtThreadRetirementGroup.h"
 #include <QThread>
 #include <exception>
@@ -6,6 +7,7 @@
 #include "AsyncScenarioSave.h"
 #include "DomainHierarchyEditor.h"
 #include "PreparedDomainInspector.h"
+#include "PropertyGrid.h"
 
 #include "model/ScenarioDocument.h"
 #include "model/ModelDraft.h"
@@ -22,12 +24,13 @@
 #include <QDoubleValidator>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QFutureWatcher>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QCoreApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -35,8 +38,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -75,7 +80,7 @@ QSpinBox* integerEditor(const char* name, int minimum, int maximum, int initial)
 QDoubleSpinBox* numberEditor(const char* name, double minimum, double maximum,
                             double initial, int decimals = 6)
 {
-    auto* editor = new QDoubleSpinBox;
+    auto* editor = new DecimalSpinBox;
     editor->setObjectName(QString::fromLatin1(name));
     editor->setDecimals(decimals);
     editor->setRange(minimum, maximum);
@@ -105,13 +110,14 @@ QWidget* pathEditor(QLineEdit* edit, QPushButton* browse)
     return widget;
 }
 
-void addScrollTab(QTabWidget* tabs, QWidget* content, const QString& title)
+QWidget* addScrollTab(QTabWidget* tabs, QWidget* content, const QString& title)
 {
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidget(content);
     tabs->addTab(scroll, title);
+    return scroll;
 }
 
 QJsonObject geometryDraft(QJsonObject state)
@@ -121,10 +127,73 @@ QJsonObject geometryDraft(QJsonObject state)
     return state;
 }
 
+class DomainFormGrid final : public PropertyGrid
+{
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        // The scroll area forwards wheel events to its own scrollbars.
+        // Let those finish scrolling without entering the editor wheel filter again.
+        if (event->type() == QEvent::Wheel && qobject_cast<QScrollBar*>(watched))
+            return QTreeWidget::eventFilter(watched, event);
+        return PropertyGrid::eventFilter(watched, event);
+    }
+};
+
 } // namespace
+
+class DomainFormNote final : public QLabel
+{
+public:
+    DomainFormNote(PropertyGrid* grid, QTreeWidgetItem* category, const QString& text = {})
+        : QLabel(text)
+    {
+        setWordWrap(true);
+        setMargin(3);
+        row_ = grid->addSpanningRow(category, this);
+        updateRow();
+    }
+
+    void setText(const QString& text)
+    {
+        QLabel::setText(text);
+        updateRow();
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(0, heightForWidth(width()));
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QLabel::resizeEvent(event);
+        if (row_ && event->size().width() != event->oldSize().width()) {
+            // The view can resize index widgets while laying out the rows.
+            QTimer::singleShot(0, this, [this] { updateRow(); });
+        }
+    }
+
+private:
+    void updateRow()
+    {
+        const bool empty = text().isEmpty();
+        const auto hint = sizeHint();
+        if (row_->isHidden() == empty && row_->sizeHint(0) == hint) return;
+        if (row_->isHidden() != empty) row_->setHidden(empty);
+        row_->setSizeHint(0, hint);
+        auto* grid = row_->treeWidget();
+        if (grid->isVisible()) grid->doItemsLayout();
+    }
+
+    QTreeWidgetItem* row_ = nullptr;
+};
 
 class DomainGeometryPreview final : public QWidget
 {
+    Q_DECLARE_TR_FUNCTIONS(DomainGeometryPreview)
+
 public:
     explicit DomainGeometryPreview(QWidget* parent = nullptr) : QWidget(parent)
     {
@@ -336,93 +405,91 @@ DomainBuilderWidget::DomainBuilderWidget(QWidget* parent) : QWidget(parent)
     tabs_->setObjectName(QStringLiteral("domainBuilderTabs"));
     layout->addWidget(tabs_, 1);
 
-    preparationForm_ = new QWidget;
-    auto* form = new QFormLayout(preparationForm_);
-    auto* inputNote = new QLabel(tr("Input: ASC, Z matrix or numerical HDF5 raster in metres. Auto interprets ASC as elevations upward and Z/HDF5 bathymetry as depths downward. Declare an existing Cartesian CRS and vertical datum; preparation does not reproject data."));
-    inputNote->setWordWrap(true);
-    form->addRow(inputNote);
+    auto* form = new DomainFormGrid;
+    preparationForm_ = form;
+    form->setObjectName(QStringLiteral("domainPreparationPropertyGrid"));
+    auto* source = form->addCategory(tr("Source raster"));
     input_ = new QLineEdit;
     input_->setObjectName(QStringLiteral("domainInputPath"));
     auto* browseInput = new QPushButton(tr("Browse…"));
-    form->addRow(tr("Source raster"), pathEditor(input_, browseInput));
+    form->addRow(source, tr("Raster file"), pathEditor(input_, browseInput));
+    new DomainFormNote(form, source, tr("Supported formats: ASC, Z matrix and numerical HDF5 rasters in metres."));
+    sourcePreview_ = new QPushButton(tr("Preview source raster"));
+    sourcePreview_->setObjectName(QStringLiteral("domainPreviewSourceButton"));
+    form->addSpanningRow(source, sourcePreview_);
+
+    auto* interpretation = form->addCategory(tr("Interpretation and registration"));
     sourceVertical_ = new QComboBox;
     sourceVertical_->setObjectName(QStringLiteral("domainSourceVerticalConvention"));
     sourceVertical_->addItem(tr("Auto from source format / metadata"), QStringLiteral("auto"));
     sourceVertical_->addItem(tr("Elevations positive upward"), QStringLiteral("positive_up"));
     sourceVertical_->addItem(tr("Depths positive downward"), QStringLiteral("positive_down"));
-    form->addRow(tr("Source vertical values"), sourceVertical_);
-    sourceRegistration_ = new QCheckBox(tr("Register an input without grid coordinates (Z / unregistered HDF5)"));
+    form->addRow(interpretation, tr("Vertical values"), sourceVertical_);
+    new DomainFormNote(form, interpretation, tr("Auto uses elevations for ASC and depths for Z and HDF5 bathymetry. HDF5 metadata takes precedence."));
+    sourceRegistration_ = new QCheckBox(tr("Set grid coordinates for Z or unregistered HDF5"));
     sourceRegistration_->setObjectName(QStringLiteral("domainSourceRegistrationEnabled"));
-    form->addRow(sourceRegistration_);
+    form->addSpanningRow(interpretation, sourceRegistration_);
     sourceX_ = exactNumberEditor("domainSourceXllCorner", 0);
     sourceY_ = exactNumberEditor("domainSourceYllCorner", 0);
     sourceCell_ = exactNumberEditor("domainSourceCellSize", 1);
-    form->addRow(tr("Lower-left grid corner X [m]"), sourceX_);
-    form->addRow(tr("Lower-left grid corner Y [m]"), sourceY_);
-    form->addRow(tr("Square cell size [m]"), sourceCell_);
+    form->addRow(interpretation, tr("Lower-left corner X [m]"), sourceX_);
+    form->addRow(interpretation, tr("Lower-left corner Y [m]"), sourceY_);
+    form->addRow(interpretation, tr("Square cell size [m]"), sourceCell_);
     sourceNoData_ = new QCheckBox(tr("Declare a NODATA value for Z input"));
     sourceNoData_->setObjectName(QStringLiteral("domainSourceNoDataEnabled"));
     sourceNoDataValue_ = exactNumberEditor("domainSourceNoDataValue", -9999);
-    form->addRow(sourceNoData_);
-    form->addRow(tr("Source NODATA value"), sourceNoDataValue_);
-    auto* registrationNote = new QLabel(tr("Matrix row 0 is north. Origin fields name the lower-left grid corner, not a sample centre. Embedded HDF5 quantity and registration remain authoritative; conflicting overrides are rejected."));
-    registrationNote->setWordWrap(true);
-    form->addRow(registrationNote);
-    sourcePreview_ = new QPushButton(tr("Preview source raster"));
-    sourcePreview_->setObjectName(QStringLiteral("domainPreviewSourceButton"));
-    form->addRow(sourcePreview_);
-    output_ = new QLineEdit;
-    output_->setObjectName(QStringLiteral("domainOutputDirectory"));
-    auto* browseOutput = new QPushButton(tr("Choose…"));
-    form->addRow(tr("New output folder"), pathEditor(output_, browseOutput));
+    form->addSpanningRow(interpretation, sourceNoData_);
+    form->addRow(interpretation, tr("Source NODATA value"), sourceNoDataValue_);
+    new DomainFormNote(form, interpretation, tr("Row 0 is north. Use the lower-left grid corner as the origin. Overrides must agree with embedded HDF5 metadata."));
+
+    auto* coordinates = form->addCategory(tr("Coordinates"));
     crs_ = new QLineEdit;
     crs_->setObjectName(QStringLiteral("domainHorizontalCrs"));
     crs_->setPlaceholderText(tr("Declared Cartesian CRS in metres"));
     datum_ = new QLineEdit;
     datum_->setObjectName(QStringLiteral("domainVerticalDatum"));
     datum_->setPlaceholderText(tr("Declared vertical datum"));
-    form->addRow(tr("Horizontal CRS"), crs_);
-    form->addRow(tr("Vertical datum"), datum_);
+    form->addRow(coordinates, tr("Horizontal CRS"), crs_);
+    form->addRow(coordinates, tr("Vertical datum"), datum_);
+    new DomainFormNote(form, coordinates, tr("Enter the raster’s existing Cartesian CRS and vertical datum. Preparation uses those coordinates as supplied."));
+
+    auto* cropGroup = form->addCategory(tr("Crop / region"));
     crop_ = new QCheckBox(tr("Crop input (zero-based, northern row first)"));
     crop_->setObjectName(QStringLiteral("domainCropEnabled"));
-    form->addRow(crop_);
-    cropForm_ = new QWidget;
-    auto* cropLayout = new QFormLayout(cropForm_);
-    cropLayout->setContentsMargins(0, 0, 0, 0);
+    form->addSpanningRow(cropGroup, crop_);
     column_ = integerEditor("domainCropColumn", 0, std::numeric_limits<int>::max(), 0);
     row_ = integerEditor("domainCropRow", 0, std::numeric_limits<int>::max(), 0);
     columns_ = integerEditor("domainCropColumns", 1, std::numeric_limits<int>::max(), 100);
     rows_ = integerEditor("domainCropRows", 1, std::numeric_limits<int>::max(), 100);
-    cropLayout->addRow(tr("First column"), column_);
-    cropLayout->addRow(tr("First row"), row_);
-    cropLayout->addRow(tr("Column count"), columns_);
-    cropLayout->addRow(tr("Row count"), rows_);
-    cropForm_->setEnabled(false);
-    form->addRow(cropForm_);
+    form->addRow(cropGroup, tr("First column"), column_);
+    form->addRow(cropGroup, tr("First row"), row_);
+    form->addRow(cropGroup, tr("Column count"), columns_);
+    form->addRow(cropGroup, tr("Row count"), rows_);
+    setCropEditorsEnabled(false);
     refinement_ = integerEditor("domainRefinement", 1, 64, 1);
-    form->addRow(tr("Grid refinement ratio"), refinement_);
-    auto* refinementNote = new QLabel(tr("Refinement repeats each input cell value; it adds no terrain measurements."));
-    refinementNote->setWordWrap(true);
-    form->addRow(refinementNote);
+    form->addRow(cropGroup, tr("Grid refinement ratio"), refinement_);
+    new DomainFormNote(form, cropGroup, tr("Refinement repeats each input cell value across the finer cells."));
+
+    auto* outputGroup = form->addCategory(tr("Output"));
+    output_ = new QLineEdit;
+    output_->setObjectName(QStringLiteral("domainOutputDirectory"));
+    auto* browseOutput = new QPushButton(tr("Choose…"));
+    form->addRow(outputGroup, tr("New output folder"), pathEditor(output_, browseOutput));
     mesh_ = new QCheckBox(tr("Export triangular mesh"));
     mesh_->setObjectName(QStringLiteral("domainExportMesh"));
-    form->addRow(mesh_);
-    auto* meshNote = new QLabel(tr("Coastal FV profiles use grids. The prepared-mesh DG profile executes the verified mesh."));
-    meshNote->setWordWrap(true);
-    form->addRow(meshNote);
+    form->addSpanningRow(outputGroup, mesh_);
+    new DomainFormNote(form, outputGroup, tr("Coastal FV profiles use grids. The prepared-mesh DG profile uses the verified mesh."));
     prepare_ = new QPushButton(tr("Prepare domain"));
     prepare_->setObjectName(QStringLiteral("domainPrepareButton"));
     inspect_ = new QPushButton(tr("Check source and inspect geometry"));
     inspect_->setObjectName(QStringLiteral("domainInspectSourceButton"));
-    form->addRow(inspect_);
-    preparationQuality_ = new QLabel;
+    form->addSpanningRow(outputGroup, inspect_);
+    form->addSpanningRow(outputGroup, prepare_);
+    preparationQuality_ = new DomainFormNote(form, outputGroup);
     preparationQuality_->setObjectName(QStringLiteral("domainPreparationQuality"));
-    preparationQuality_->setWordWrap(true);
     preparationQuality_->setTextFormat(Qt::PlainText);
     preparationQuality_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    form->addRow(preparationQuality_);
-    form->addRow(prepare_);
-    addScrollTab(tabs_, preparationForm_, tr("Preparation"));
+    tabs_->addTab(form, tr("Preparation"));
 
     auto* hierarchyPage = new QWidget;
     auto* hierarchyLayout = new QVBoxLayout(hierarchyPage);
@@ -431,54 +498,47 @@ DomainBuilderWidget::DomainBuilderWidget(QWidget* parent) : QWidget(parent)
     hierarchyLayout->addWidget(definitionEnabled_);
     hierarchy_ = new DomainHierarchyEditor;
     hierarchyLayout->addWidget(hierarchy_);
-    addScrollTab(tabs_, hierarchyPage, tr("Hierarchy and adaptation"));
+    hierarchyPage_ = addScrollTab(tabs_, hierarchyPage, tr("Hierarchy and adaptation"));
 
-    runupForm_ = new QWidget;
-    auto* runup = new QFormLayout(runupForm_);
+    auto* runup = new DomainFormGrid;
+    runupForm_ = runup;
+    runup->setObjectName(QStringLiteral("domainRunupPropertyGrid"));
+    auto* solverGroup = runup->addCategory(tr("Solver"));
     solver_ = new QComboBox;
     solver_->setObjectName(QStringLiteral("domainSolver"));
     solver_->addItem(tr("Legacy coastal FV (CPU)"), QStringLiteral("coastal-legacy-fv-cpu"));
     solver_->addItem(tr("Reference coastal FV (CPU)"), QStringLiteral("coastal-fv-reference-cpu"));
-    solver_->addItem(tr("Reference buildings FV CPU (hydrostatic pressure only)"), QStringLiteral("coastal-structures-reference-cpu"));
+    solver_->addItem(tr("Buildings FV (CPU, hydrostatic pressure only)"), QStringLiteral("coastal-structures-reference-cpu"));
     solver_->addItem(tr("Prepared hierarchy FV (CPU)"), QStringLiteral("prepared-hierarchy-fv-cpu"));
     solver_->addItem(tr("Prepared mesh DG (CPU)"), QStringLiteral("prepared-mesh-dg-cpu"));
     solver_->addItem(tr("Adaptive wet/dry DG (CPU)"), QStringLiteral("prepared-adaptive-dg-cpu"));
-    runup->addRow(tr("Solver"), solver_);
-    profileNote_ = new QLabel;
+    runup->addRow(solverGroup, tr("Solver profile"), solver_);
+    profileNote_ = new DomainFormNote(runup, solverGroup);
     profileNote_->setObjectName(QStringLiteral("domainProfileNote"));
-    profileNote_->setWordWrap(true);
-    runup->addRow(profileNote_);
+    auto* calculation = runup->addCategory(tr("Water level and time"));
     stillWater_ = numberEditor("domainStillWaterLevel", -1e12, 1e12, 0, 12);
     step_ = numberEditor("domainTimeStep", 1e-12, 1e12, 0.01, 12);
     steps_ = integerEditor("domainSteps", 1, std::numeric_limits<int>::max(), 100);
     maxCfl_ = numberEditor("domainMaximumCfl", 1e-12, 0.45, 0.4, 12);
-    runup->addRow(tr("Still-water elevation [m]"), stillWater_);
-    runup->addRow(tr("Time step [s]"), step_);
-    runup->addRow(tr("Step count"), steps_);
-    runup->addRow(tr("Maximum CFL"), maxCfl_);
-    localTimeForm_ = new QWidget;
-    auto* localTimeLayout = new QFormLayout(localTimeForm_);
-    localTimeLayout->setContentsMargins(0, 0, 0, 0);
+    runup->addRow(calculation, tr("Still-water elevation [m]"), stillWater_);
+    runup->addRow(calculation, tr("Time step [s]"), step_);
+    runup->addRow(calculation, tr("Step count"), steps_);
+    runup->addRow(calculation, tr("Maximum CFL"), maxCfl_);
+    hierarchyTimeGroup_ = runup->addCategory(tr("Hierarchy time stepping"));
     timeStepping_ = new QComboBox;
     timeStepping_->setObjectName(QStringLiteral("domainHierarchyTimeStepping"));
     timeStepping_->addItem(tr("Synchronous SSPRK2"), QStringLiteral("synchronous"));
     timeStepping_->addItem(tr("Local conservative steps"), QStringLiteral("local"));
-    localTimeLayout->addRow(tr("Hierarchy time stepping"), timeStepping_);
-    auto* localTimeNote = new QLabel(tr("Local steps exchange integrated face fluxes and synchronize at each root interval. This coupling is first order in time."));
-    localTimeNote->setWordWrap(true);
-    localTimeLayout->addRow(localTimeNote);
-    runup->addRow(localTimeForm_);
-    dynamicMeshForm_ = new QWidget;
-    auto* dynamicLayout = new QFormLayout(dynamicMeshForm_);
-    dynamicLayout->setContentsMargins(0, 0, 0, 0);
+    runup->addRow(hierarchyTimeGroup_, tr("Time stepping"), timeStepping_);
+    new DomainFormNote(runup, hierarchyTimeGroup_, tr("Local steps exchange integrated face fluxes and synchronize at each root interval. This coupling is first order in time."));
+
+    dynamicMeshGroup_ = runup->addCategory(tr("Wet/dry mesh"));
     dryDepth_ = numberEditor("domainDgDryDepth", 1e-12, 1e-2, 1e-8, 12);
-    dynamicLayout->addRow(tr("Dry depth / momentum limiter threshold [m]"), dryDepth_);
+    runup->addRow(dynamicMeshGroup_, tr("Dry depth [m]"), dryDepth_,
+        tr("Depth threshold for dry cells and the momentum limiter."));
     dynamicAdaptation_ = new QCheckBox(tr("Adapt the mesh during the calculation"));
     dynamicAdaptation_->setObjectName(QStringLiteral("domainDynamicAdaptation"));
-    dynamicLayout->addRow(dynamicAdaptation_);
-    adaptationControls_ = new QWidget;
-    auto* controlsLayout = new QFormLayout(adaptationControls_);
-    controlsLayout->setContentsMargins(0, 0, 0, 0);
+    runup->addSpanningRow(dynamicMeshGroup_, dynamicAdaptation_);
     adaptationInterval_ = integerEditor("domainAdaptationInterval", 1, 100000, 10);
     adaptationLevels_ = integerEditor("domainAdaptationLevels", 0, 6, 2);
     adaptationElements_ = integerEditor("domainAdaptationElements", 2, 20000, 20000);
@@ -487,62 +547,61 @@ DomainBuilderWidget::DomainBuilderWidget(QWidget* parent) : QWidget(parent)
     refineWetFront_ = new QCheckBox(tr("Refine the moving wet/dry front"));
     refineWetFront_->setObjectName(QStringLiteral("domainRefineWetFront"));
     refineWetFront_->setChecked(true);
-    controlsLayout->addRow(tr("Adapt every N output steps"), adaptationInterval_);
-    controlsLayout->addRow(tr("Maximum refinement depth"), adaptationLevels_);
-    controlsLayout->addRow(tr("Maximum triangles"), adaptationElements_);
-    controlsLayout->addRow(tr("Refinement indicator threshold [m]"), refineThreshold_);
-    controlsLayout->addRow(tr("Coarsening indicator threshold [m]"), coarsenThreshold_);
-    controlsLayout->addRow(refineWetFront_);
-    dynamicLayout->addRow(adaptationControls_);
-    auto* dynamicNote = new QLabel(tr("The signed bed is constant within each initial triangle and is inherited during refinement. The solver preserves water when refining and coarsening. Output steps may contain several stable internal steps."));
-    dynamicNote->setWordWrap(true);
-    dynamicLayout->addRow(dynamicNote);
-    runup->addRow(dynamicMeshForm_);
+    runup->addRow(dynamicMeshGroup_, tr("Adapt every N steps"), adaptationInterval_,
+        tr("Number of output steps between mesh adaptations."));
+    runup->addRow(dynamicMeshGroup_, tr("Max. refinement depth"), adaptationLevels_);
+    runup->addRow(dynamicMeshGroup_, tr("Maximum triangles"), adaptationElements_);
+    runup->addRow(dynamicMeshGroup_, tr("Refine threshold [m]"), refineThreshold_);
+    runup->addRow(dynamicMeshGroup_, tr("Coarsen threshold [m]"), coarsenThreshold_);
+    runup->addSpanningRow(dynamicMeshGroup_, refineWetFront_);
+    new DomainFormNote(runup, dynamicMeshGroup_, tr("Each refined triangle inherits its parent’s bed elevation. Refining and coarsening conserve water. Each output step can contain several internal steps."));
+
+    auto* boundaries = runup->addCategory(tr("Boundary and coastal patches"));
     boundary_ = new QComboBox;
     boundary_->setObjectName(QStringLiteral("domainBoundary"));
     boundary_->addItem(tr("Reflective"), QStringLiteral("reflective"));
     boundary_->addItem(tr("Absorbing"), QStringLiteral("absorbing"));
-    runup->addRow(tr("Outer boundary"), boundary_);
+    runup->addRow(boundaries, tr("Outer boundary"), boundary_);
     patch_ = new QCheckBox(tr("Coupled coarse/fine coastal patches"));
     patch_->setObjectName(QStringLiteral("domainPatchEnabled"));
-    runup->addRow(patch_);
+    runup->addSpanningRow(boundaries, patch_);
     interface_ = integerEditor("domainPatchInterface", 3, std::numeric_limits<int>::max(), 3);
     patchRatio_ = integerEditor("domainPatchRatio", 2, 64, 2);
-    runup->addRow(tr("Vertical interface column"), interface_);
-    runup->addRow(tr("Y-spacing and time-step ratio"), patchRatio_);
-    auto* patchNote = new QLabel(tr("One vertical interface; the western MacCormack patch has coarser Y spacing. The eastern FV patch uses the input grid; X spacing stays equal. Native preflight checks the initial wave and wet offshore cells."));
-    patchNote->setWordWrap(true);
-    runup->addRow(patchNote);
+    runup->addRow(boundaries, tr("Interface column"), interface_);
+    runup->addRow(boundaries, tr("Y spacing / time step ratio"), patchRatio_);
+    new DomainFormNote(runup, boundaries, tr("The western MacCormack patch uses coarser Y spacing. The eastern FV patch uses the input grid. Both use the same X spacing. Preflight checks the initial wave and wet offshore cells."));
+
+    auto* initialWave = runup->addCategory(tr("Initial wave"));
     wave_ = new QCheckBox(tr("Add initial wave ellipse"));
     wave_->setObjectName(QStringLiteral("domainWaveEnabled"));
-    runup->addRow(wave_);
+    runup->addSpanningRow(initialWave, wave_);
     waveX_ = numberEditor("domainWaveCenterX", -1e12, 1e12, 0, 12);
     waveY_ = numberEditor("domainWaveCenterY", -1e12, 1e12, 0, 12);
     waveA_ = numberEditor("domainWaveSemiAxisX", 1e-12, 1e12, 1, 12);
     waveB_ = numberEditor("domainWaveSemiAxisY", 1e-12, 1e12, 1, 12);
     waveAmplitude_ = numberEditor("domainWaveAmplitude", -1e12, 1e12, 0.1, 12);
     waveRotation_ = numberEditor("domainWaveRotation", -180, 180, 0, 12);
-    runup->addRow(tr("Wave centre X [m]"), waveX_);
-    runup->addRow(tr("Wave centre Y [m]"), waveY_);
-    runup->addRow(tr("Semi-axis X [m]"), waveA_);
-    runup->addRow(tr("Semi-axis Y [m]"), waveB_);
-    runup->addRow(tr("Amplitude [m]"), waveAmplitude_);
-    runup->addRow(tr("Rotation [degrees]"), waveRotation_);
+    runup->addRow(initialWave, tr("Wave centre X [m]"), waveX_);
+    runup->addRow(initialWave, tr("Wave centre Y [m]"), waveY_);
+    runup->addRow(initialWave, tr("Semi-axis X [m]"), waveA_);
+    runup->addRow(initialWave, tr("Semi-axis Y [m]"), waveB_);
+    runup->addRow(initialWave, tr("Amplitude [m]"), waveAmplitude_);
+    runup->addRow(initialWave, tr("Rotation [degrees]"), waveRotation_);
+
+    auto* scenario = runup->addCategory(tr("Scenario"));
     license_ = new QLineEdit(QStringLiteral("user-provided"));
     license_->setObjectName(QStringLiteral("domainSourceLicense"));
     version_ = new QLineEdit(QStringLiteral("1"));
     version_->setObjectName(QStringLiteral("domainSourceVersion"));
-    runup->addRow(tr("Input licence"), license_);
-    runup->addRow(tr("Input version"), version_);
-    scenarioValidation_ = new QLabel;
+    runup->addRow(scenario, tr("Input licence"), license_);
+    runup->addRow(scenario, tr("Input version"), version_);
+    scenarioValidation_ = new DomainFormNote(runup, scenario);
     scenarioValidation_->setObjectName(QStringLiteral("domainScenarioValidation"));
-    scenarioValidation_->setWordWrap(true);
     scenarioValidation_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    runup->addRow(scenarioValidation_);
     save_ = new QPushButton(tr("Save and open run scenario…"));
     save_->setObjectName(QStringLiteral("domainSaveScenarioButton"));
-    runup->addRow(save_);
-    addScrollTab(tabs_, runupForm_, tr("Runup"));
+    runup->addSpanningRow(scenario, save_);
+    tabs_->addTab(runup, tr("Runup"));
 
     auto* geometry = new QWidget;
     auto* geometryLayout = new QVBoxLayout(geometry);
@@ -578,19 +637,19 @@ DomainBuilderWidget::DomainBuilderWidget(QWidget* parent) : QWidget(parent)
         if (!inspectSource(&error)) status_->setText(error);
     });
 
-    auto* actions = new QHBoxLayout;
+    auto* actions = new QGridLayout;
     open_ = new QPushButton(tr("Open prepared domain…"));
     open_->setObjectName(QStringLiteral("domainOpenButton"));
     showGrid_ = new QPushButton(tr("Show grid"));
     showGrid_->setObjectName(QStringLiteral("domainShowGridButton"));
     cancel_ = new QPushButton(tr("Cancel"));
     cancel_->setObjectName(QStringLiteral("domainCancelButton"));
-    actions->addWidget(open_);
-    actions->addWidget(showGrid_);
-    actions->addWidget(cancel_);
     verifySavedDomain_ = new QPushButton(tr("Verify saved domain"));
     verifySavedDomain_->setObjectName(QStringLiteral("domainVerifySavedButton"));
-    actions->addWidget(verifySavedDomain_);
+    actions->addWidget(open_, 0, 0, 1, 2);
+    actions->addWidget(showGrid_, 1, 0);
+    actions->addWidget(cancel_, 1, 1);
+    actions->addWidget(verifySavedDomain_, 2, 0, 1, 2);
     layout->addLayout(actions);
     auto* draftActions = new QHBoxLayout;
     draftStatus_ = new QLabel;
@@ -612,7 +671,7 @@ DomainBuilderWidget::DomainBuilderWidget(QWidget* parent) : QWidget(parent)
         timedOut_ = true;
         cancelWork();
     });
-    connect(crop_, &QCheckBox::toggled, cropForm_, &QWidget::setEnabled);
+    connect(crop_, &QCheckBox::toggled, this, &DomainBuilderWidget::setCropEditorsEnabled);
     connect(crop_, &QCheckBox::toggled, this, &DomainBuilderWidget::refreshRootGeometry);
     connect(input_, &QLineEdit::editingFinished, this, &DomainBuilderWidget::refreshRootGeometry);
     for (auto* edit : {rows_, columns_, refinement_})
@@ -935,7 +994,7 @@ bool DomainBuilderWidget::applyDraftState(const QJsonObject& value, QString* err
         preview_->setDomain(nullptr);
         geometrySummary_->setText(tr("The saved authoring draft needs explicit prepared-domain verification."));
     }
-    cropForm_->setEnabled(crop_->isChecked());
+    setCropEditorsEnabled(crop_->isChecked());
     refreshRootGeometry();
     refreshProfile();
     setBusy(false);
@@ -1137,6 +1196,16 @@ void DomainBuilderWidget::setInputPath(const QString& path)
         output_->setText(QFileInfo(path).dir().filePath(QFileInfo(path).completeBaseName() + QStringLiteral("-prepared")));
     refreshRootGeometry();
     draftEdited(true);
+}
+
+void DomainBuilderWidget::showHierarchyPage()
+{
+    tabs_->setCurrentWidget(hierarchyPage_);
+}
+
+void DomainBuilderWidget::setCropEditorsEnabled(bool enabled)
+{
+    for (auto* editor : {column_, row_, columns_, rows_}) editor->setEnabled(enabled);
 }
 
 void DomainBuilderWidget::refreshRootGeometry()
@@ -1727,9 +1796,11 @@ void DomainBuilderWidget::refreshProfile()
     const bool hierarchy = solver_->currentData().toString() == QStringLiteral("prepared-hierarchy-fv-cpu");
     const bool adaptiveDg = solver_->currentData().toString() == QStringLiteral("prepared-adaptive-dg-cpu");
     const bool structures = solverId == QStringLiteral("coastal-structures-reference-cpu");
-    localTimeForm_->setVisible(hierarchy);
-    dynamicMeshForm_->setVisible(adaptiveDg);
-    adaptationControls_->setEnabled(adaptiveDg && dynamicAdaptation_->isChecked());
+    hierarchyTimeGroup_->setHidden(!hierarchy);
+    dynamicMeshGroup_->setHidden(!adaptiveDg);
+    for (auto* editor : QList<QWidget*>{adaptationInterval_, adaptationLevels_, adaptationElements_,
+             refineThreshold_, coarsenThreshold_, refineWetFront_})
+        editor->setEnabled(adaptiveDg && dynamicAdaptation_->isChecked());
     if (!restoring && solverChanged) maxCfl_->setMaximum(adaptiveDg ? 0.25 : 0.45);
     if (!restoring && solverChanged && (dg || hierarchy || adaptiveDg)) {
         definitionEnabled_->setChecked(true);

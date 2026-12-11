@@ -313,7 +313,7 @@ void NativeAnalysisPanelTests::sharedRecipeUndoSaveAndColdReopen()
     QTemporaryDir root; QTemporaryDir source(root.filePath("source-XXXXXX")); const QString package = source.filePath("native"); QString error;
     QVERIFY(UiPackage(package, true, &error)); auto project = QSharedPointer<Project>::create(); auto* dataset = project->resultDatasetForPath(package, &error); QVERIFY2(dataset, qPrintable(error));
     const auto datasetId = dataset->defaultDatasetId(); const auto layer = project->addResultLayer("Native", package, datasetId); QVERIFY(!layer.isEmpty());
-    auto window = std::make_unique<MainWindow>(project, {}, nullptr, retirement_.coordinator()); auto* panel = window->findChild<AnalysisPanel*>(); QVERIFY(panel); panel->setActiveResult(dataset, datasetId, dataset->frame(datasetId), nullptr, {});
+    auto window = std::make_unique<MainWindow>(project, QString(), nullptr, retirement_.coordinator()); auto* panel = window->findChild<AnalysisPanel*>(); QVERIFY(panel); panel->setActiveResult(dataset, datasetId, dataset->frame(datasetId), nullptr, {});
     auto* native = panel->nativeAnalysisPanel(); Point(*native, "1", "0.2"); QVERIFY(panel->hasPendingRecipe()); QVERIFY2(panel->commitPendingRecipe(&error), qPrintable(error));
     const auto view = window->viewId(); QVERIFY(project->view(view)->nativeAnalysisRecipe); const auto first = *project->view(view)->nativeAnalysisRecipe;
     QCOMPARE(first.source.layerId, layer); QCOMPARE(first.manifestSha256, dataset->manifestSha256());

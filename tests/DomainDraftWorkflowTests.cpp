@@ -2,6 +2,7 @@
 #include "ui/DomainHierarchyEditor.h"
 #include "model/Project.h"
 #include "model/ScenarioDocument.h"
+#include "UiRetirementTestOwner.h"
 
 #include <QAbstractSpinBox>
 #include <QApplication>
@@ -83,7 +84,9 @@ QJsonObject FullDraft(DomainBuilderWidget& builder)
 class DomainDraftWorkflowTests : public QObject
 {
     Q_OBJECT
+    UiRetirementTestOwner retirement_;
 private slots:
+    void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
     void emptyBindingDoesNotCreateChanges();
     void allOptionsShareUndoAndRedo();
     void projectSaveAndOpenRestoreFullDraft();
@@ -346,7 +349,10 @@ void DomainDraftWorkflowTests::prepareVerifyAndSaveScenarioPreserveSharedAuthori
         QByteArray("-10 -10 -10 -10 -10 -10 -10 -10\n").repeated(8);
     QCOMPARE(grid.write(bytes), bytes.size());
     grid.close();
-    Project project;
+    QString error;
+    const auto projectOwner = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(projectOwner, &error), qPrintable(error));
+    Project& project = *projectOwner;
     DomainBuilderWidget first, second;
     first.setProject(&project);
     second.setProject(&project);
@@ -367,11 +373,11 @@ void DomainDraftWorkflowTests::prepareVerifyAndSaveScenarioPreserveSharedAuthori
     runup.insert("source_license", "test survey");
     runup.insert("source_version", "3");
     state.insert("runup", runup);
-    QString error;
     QVERIFY2(first.setDraftState(state, &error), qPrintable(error));
     QVERIFY2(first.commitPendingDraft(&error), qPrintable(error));
     QSignalSpy prepared(&first, &DomainBuilderWidget::workFinished);
     first.findChild<QPushButton*>("domainPrepareButton")->click();
+    QVERIFY2(first.isBusy(), qPrintable(first.findChild<QLabel*>("domainBuilderStatus")->text()));
     QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 30000);
     QVERIFY2(first.findChild<QLabel*>("domainBuilderStatus")->text().contains("verified"),
         qPrintable(first.findChild<QLabel*>("domainBuilderStatus")->text()));

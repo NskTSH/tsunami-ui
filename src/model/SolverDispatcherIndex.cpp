@@ -227,7 +227,7 @@ SolverDispatcherRecord SolverDispatcherIndex::readSummary(const QString& directo
     return record;
 }
 
-SolverDispatcherScan SolverDispatcherIndex::scan(const QString& applicationRoot)
+SolverDispatcherScan SolverDispatcherIndex::scan(const QString& applicationRoot, ScanPurpose purpose)
 {
     SolverDispatcherScan result;
     const auto incomplete = [&](const QString& message) {
@@ -245,15 +245,30 @@ SolverDispatcherScan SolverDispatcherIndex::scan(const QString& applicationRoot)
     if (!*present) return result;
     const QFileInfo registry(directory);
     if (!registry.isDir()) return incomplete(QStringLiteral("Dispatcher registry is not a directory."));
-    qsizetype directories = 0;
+    const bool needsSpace = purpose == ScanPurpose::NewAttempt;
+    const auto maximumDirectories = MaximumEntries - (needsSpace ? 1 : 0);
+    const auto budgetError = needsSpace
+        ? QStringLiteral("Run-start registry reached 4096 records; archive verified old history before another calculation.")
+        : QStringLiteral("Dispatcher registry exceeds its 4096-directory metadata budget.");
     QString error;
+    if (purpose != ScanPurpose::History) {
+        // An over-budget registry cannot admit work. Count its top level before
+        // opening receipts. Acceptable counts still need the complete scan below.
+        qsizetype entries = 0;
+        if (!Visit(directory, [&](const QFileInfo&) {
+            if (++entries <= maximumDirectories) return true;
+            error = budgetError;
+            return false;
+        }, error)) return incomplete(error);
+    }
+    qsizetype directories = 0;
     const bool complete = Visit(directory, [&](const QFileInfo& entry) {
         if (!entry.isDir() || entry.isSymLink() || entry.isJunction() || !entryPath(entry.absoluteFilePath())) {
             error = QStringLiteral("Dispatcher registry contains an unsafe or unknown entry: %1").arg(entry.fileName());
             return false;
         }
-        if (++directories > MaximumEntries) {
-            error = QStringLiteral("Dispatcher registry exceeds its 4096-directory metadata budget.");
+        if (++directories > maximumDirectories) {
+            error = budgetError;
             return false;
         }
         if (!Visit(entry.absoluteFilePath(), [&](const QFileInfo& file) {

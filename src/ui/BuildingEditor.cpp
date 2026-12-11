@@ -1,13 +1,14 @@
 #include "BuildingEditor.h"
+#include "PropertyGrid.h"
 
 #include "model/ModelDraft.h"
 #include "model/Project.h"
 
 #include <QAbstractItemView>
 #include <QComboBox>
-#include <QFormLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QCoreApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -17,7 +18,6 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
-#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTabWidget>
@@ -34,6 +34,7 @@ namespace {
 enum ReferenceColumn { RefId, RefDesignation, RefEdition, RefAmendments, RefClauses,
     RefSource, RefHash, RefApplicability, RefJustification, ReferenceColumns };
 enum CaseColumn { CaseId, CaseName, CaseDirection, CaseWaterLevel, CaseDescription, CaseColumns };
+constexpr int UnknownObjectKindRole = Qt::UserRole + 1;
 
 QString Number(double value) { return QString::number(value, 'g', 17); }
 QString NewId(const QString& prefix)
@@ -116,10 +117,26 @@ QTableWidget* Table(const char* name, const QStringList& labels)
     table->setWordWrap(false);
     return table;
 }
+
+void AddTextArea(PropertyGrid* grid, QTreeWidgetItem* category, const QString& name, QPlainTextEdit* editor)
+{
+    auto* row = new QWidget;
+    auto* layout = new QVBoxLayout(row);
+    layout->setContentsMargins(2, 2, 2, 2);
+    layout->setSpacing(2);
+    auto* label = new QLabel(name);
+    label->setWordWrap(true);
+    label->setBuddy(editor);
+    layout->addWidget(label);
+    layout->addWidget(editor);
+    grid->addSpanningRow(category, row);
+}
 }
 
 class BuildingFootprintPreview final : public QWidget
 {
+    Q_DECLARE_TR_FUNCTIONS(BuildingFootprintPreview)
+
 public:
     explicit BuildingFootprintPreview(QWidget* parent = nullptr) : QWidget(parent)
     {
@@ -188,8 +205,7 @@ BuildingEditor::BuildingEditor(QWidget* parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("buildingEditor"));
     auto* layout = new QVBoxLayout(this);
-    auto* note = new QLabel(tr("Buildings and RF design basis are project authoring data. "
-        "Tsunami loads and structural checks require a supporting calculation provider."));
+    auto* note = new QLabel(tr("Tsunami loads and structural checks require a calculation provider."));
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* tabs = new QTabWidget;
@@ -205,109 +221,131 @@ BuildingEditor::BuildingEditor(QWidget* parent) : QWidget(parent)
     actions->addWidget(add); actions->addWidget(duplicate); actions->addWidget(remove);
     actions->addStretch();
     buildingsLayout->addLayout(actions);
-    auto* splitter = new QSplitter;
+    auto* splitter = new QSplitter(Qt::Vertical);
+    splitter->setChildrenCollapsible(false);
     catalog_ = new QListWidget;
     catalog_->setObjectName(QStringLiteral("buildingCatalog"));
     splitter->addWidget(catalog_);
-    auto* scroll = new QScrollArea;
-    scroll->setWidgetResizable(true);
-    buildingForm_ = new QWidget;
-    auto* form = new QFormLayout(buildingForm_);
-    auto buildingText = [this, form](const QString& key, const QString& label, bool readOnly = false) {
+    auto* form = new PropertyGrid;
+    buildingForm_ = form;
+    form->setObjectName(QStringLiteral("buildingPropertyGrid"));
+    auto buildingText = [this, form](QTreeWidgetItem* category, const QString& key,
+            const QString& label, bool readOnly = false) {
         auto* input = new QLineEdit;
         input->setObjectName(QStringLiteral("building_") + key);
+        input->setAccessibleName(label);
         input->setReadOnly(readOnly);
         buildingText_.insert(key, input);
-        form->addRow(label, input);
+        form->addRow(category, label, input);
         if (!readOnly) connect(input, &QLineEdit::textChanged, this, [this] { markBuildingEdited(); });
+        return input;
     };
-    buildingText("id", tr("Object ID"), true);
-    buildingText("name", tr("Name"));
-    buildingText("type", tr("Object type"));
-    buildingText("purpose", tr("Purpose"));
-    buildingText("horizontal_crs", tr("Cartesian CRS (metres)"));
-    buildingText("vertical_datum", tr("Vertical datum"));
+    auto* identity = form->addCategory(tr("Identity"));
+    buildingText(identity, "id", tr("Object ID"), true);
+    buildingText(identity, "name", tr("Name"));
+    buildingText(identity, "type", tr("Object type"));
+    buildingText(identity, "purpose", tr("Purpose"));
+    auto* coordinates = form->addCategory(tr("Coordinates"));
+    buildingText(coordinates, "horizontal_crs", tr("Cartesian CRS (metres)"));
+    buildingText(coordinates, "vertical_datum", tr("Vertical datum"));
+    auto* geometry = form->addCategory(tr("Geometry"));
     footprint_ = new QPlainTextEdit;
     footprint_->setObjectName(QStringLiteral("building_footprint"));
-    footprint_->setPlaceholderText(tr("One vertex per line: X Y\n0 0\n10 0\n10 10\n0 10"));
-    footprint_->setMaximumHeight(150);
-    form->addRow(tr("Footprint vertices [m]"), footprint_);
+    footprint_->setPlaceholderText(tr("0 0\n10 0\n10 10\n0 10"));
+    footprint_->setFixedHeight(footprint_->fontMetrics().lineSpacing() * 6 + 12);
+    AddTextArea(form, geometry, tr("Footprint vertices (m), one X Y pair per line"), footprint_);
     footprintPreview_ = new BuildingFootprintPreview;
-    form->addRow(footprintPreview_);
+    form->addSpanningRow(geometry, footprintPreview_);
     connect(footprint_, &QPlainTextEdit::textChanged, this, [this] {
         footprintPreview_->setFootprint(footprint_->toPlainText());
         markBuildingEdited();
     });
-    buildingText("base_elevation", tr("Base elevation [m]"));
-    buildingText("height", tr("Height [m]"));
-    buildingText("floor_elevation", tr("Floor elevation [m], optional"));
-    buildingText("openings_fraction", tr("Openings fraction [0..1]"));
-    buildingText("orientation_degrees", tr("Principal orientation [deg]"));
-    auto* orientationNote = new QLabel(tr("Footprint vertices are world coordinates. The principal orientation records an axis; it does not rotate the vertices."));
+    buildingText(geometry, "base_elevation", tr("Base elevation (m)"));
+    buildingText(geometry, "height", tr("Height (m)"));
+    buildingText(geometry, "floor_elevation", tr("Floor elevation (m)"))->setPlaceholderText(tr("Optional"));
+    buildingText(geometry, "openings_fraction", tr("Openings fraction (0 to 1)"));
+    buildingText(geometry, "orientation_degrees", tr("Principal orientation (°)"));
+    auto* orientationNote = new QLabel(tr("The footprint uses world coordinates. Changing the orientation leaves the vertices in place."));
     orientationNote->setWordWrap(true);
-    form->addRow(orientationNote);
+    form->addSpanningRow(geometry, orientationNote);
+    auto* flow = form->addCategory(tr("Flow and structure"));
     representation_ = new QComboBox;
     representation_->setObjectName(QStringLiteral("building_representation"));
     representation_->addItem(tr("Rigid obstacle"), QStringLiteral("rigid_obstacle"));
     representation_->addItem(tr("Face barrier"), QStringLiteral("face_barrier"));
     representation_->addItem(tr("Porous approximation"), QStringLiteral("porous_approximation"));
-    form->addRow(tr("Planned flow representation"), representation_);
+    const auto representationLabel = tr("Planned flow representation");
+    representation_->setAccessibleName(representationLabel);
+    form->addRow(flow, representationLabel, representation_);
     connect(representation_, &QComboBox::currentIndexChanged, this, [this] { markBuildingEdited(); });
-    buildingText("material", tr("Material / structural notes"));
-    buildingText("foundation", tr("Foundation / soil notes"));
-    buildingText("structural_reference", tr("Structural model reference (text)"));
-    buildingText("geometry_source", tr("Geometry source"));
+    buildingText(flow, "material", tr("Material and structure"));
+    buildingText(flow, "foundation", tr("Foundation and soil"));
+    buildingText(flow, "structural_reference", tr("Structural model reference"));
+    buildingText(flow, "geometry_source", tr("Geometry source"));
     buildingNotes_ = new QPlainTextEdit;
     buildingNotes_->setObjectName(QStringLiteral("building_notes"));
-    buildingNotes_->setMaximumHeight(100);
-    form->addRow(tr("Notes"), buildingNotes_);
+    buildingNotes_->setFixedHeight(buildingNotes_->fontMetrics().lineSpacing() * 4 + 12);
+    buildingNotes_->setAccessibleName(tr("Notes"));
+    form->addSpanningRow(form->addCategory(tr("Notes")), buildingNotes_);
     connect(buildingNotes_, &QPlainTextEdit::textChanged, this, [this] { markBuildingEdited(); });
-    scroll->setWidget(buildingForm_);
-    splitter->addWidget(scroll);
+    splitter->addWidget(form);
     splitter->setStretchFactor(1, 1);
+    splitter->setSizes({84, 480});
     buildingsLayout->addWidget(splitter, 1);
     tabs->addTab(buildingsPage, tr("Buildings"));
 
     auto* rfTabs = new QTabWidget;
     rfTabs->setObjectName(QStringLiteral("rfProfileTabs"));
-    auto* rfScroll = new QScrollArea;
-    rfScroll->setWidgetResizable(true);
-    auto* rfPage = new QWidget;
-    auto* rfForm = new QFormLayout(rfPage);
-    auto* rfNote = new QLabel(tr("RF design basis — draft. Applicability choices and reviewer names are metadata; no structural compliance result is calculated here."));
+    auto* rfForm = new PropertyGrid;
+    rfForm->setObjectName(QStringLiteral("rfDesignBasisPropertyGrid"));
+    auto* profile = rfForm->addCategory(tr("Profile"));
+    auto* rfNote = new QLabel(tr("This profile is a draft. It records applicability and review details without calculating structural compliance."));
     rfNote->setWordWrap(true);
-    rfForm->addRow(rfNote);
-    auto rfText = [this, rfForm](const QString& key, const QString& label) {
+    rfForm->addSpanningRow(profile, rfNote);
+    auto rfText = [this, rfForm](QTreeWidgetItem* category, const QString& key, const QString& label) {
         auto* input = new QLineEdit;
         input->setObjectName(QStringLiteral("rfProfile_") + key);
+        input->setAccessibleName(label);
         rfText_.insert(key, input);
-        rfForm->addRow(label, input);
+        rfForm->addRow(category, label, input);
         connect(input, &QLineEdit::textChanged, this, [this] { markRfEdited(); });
+        return input;
     };
-    rfText("profile_id", tr("Profile ID"));
-    rfText("profile_version", tr("Profile version"));
-    rfText("object_kind", tr("Object kind"));
-    rfText("project_stage", tr("Project stage"));
-    rfText("project_date", tr("Project date (YYYY-MM-DD)"));
-    rfText("classification_system", tr("Classification system"));
-    rfText("object_class", tr("Object class"));
-    rfText("reviewed_by", tr("Profile reviewer"));
-    rfText("reviewed_on", tr("Review date (YYYY-MM-DD)"));
+    rfText(profile, "profile_id", tr("Profile ID"));
+    rfText(profile, "profile_version", tr("Profile version"));
+    rfObjectKind_ = new QComboBox;
+    rfObjectKind_->setObjectName(QStringLiteral("rfProfile_object_kind"));
+    rfObjectKind_->setAccessibleName(tr("Object kind"));
+    rfObjectKind_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    rfObjectKind_->addItem(tr("Ordinary coastal building"), QStringLiteral("ordinary_coastal_building"));
+    rfObjectKind_->addItem(tr("Hydraulic structure"), QStringLiteral("hydraulic_structure"));
+    rfObjectKind_->addItem(tr("Bridge"), QStringLiteral("bridge"));
+    rfObjectKind_->addItem(tr("Special structure"), QStringLiteral("special_structure"));
+    rfObjectKind_->addItem(tr("Evacuation structure"), QStringLiteral("evacuation_structure"));
+    rfForm->addRow(profile, rfObjectKind_->accessibleName(), rfObjectKind_);
+    connect(rfObjectKind_, &QComboBox::currentIndexChanged, this, [this] { markRfEdited(); });
+    rfText(profile, "project_stage", tr("Project stage"));
+    rfText(profile, "project_date", tr("Project date"))->setPlaceholderText(tr("YYYY-MM-DD"));
+    rfText(profile, "classification_system", tr("Classification system"));
+    rfText(profile, "object_class", tr("Object class"));
+    auto* review = rfForm->addCategory(tr("Review"));
+    rfText(review, "reviewed_by", tr("Profile reviewer"));
+    rfText(review, "reviewed_on", tr("Review date"))->setPlaceholderText(tr("YYYY-MM-DD"));
     catalogDate_ = new QLabel;
     catalogDate_->setObjectName(QStringLiteral("rfProfile_catalogCheckedOn"));
-    rfForm->addRow(tr("Default catalogue metadata checked"), catalogDate_);
+    rfForm->addRow(review, tr("Catalogue checked"), catalogDate_, tr("Date the default catalogue metadata was checked."));
+    auto* basis = rfForm->addCategory(tr("Basis and notes"));
     rfBasis_ = new QPlainTextEdit;
     rfBasis_->setObjectName(QStringLiteral("rfProfile_application_basis"));
-    rfBasis_->setMaximumHeight(120);
-    rfForm->addRow(tr("Applicability basis"), rfBasis_);
+    rfBasis_->setFixedHeight(rfBasis_->fontMetrics().lineSpacing() * 4 + 12);
+    AddTextArea(rfForm, basis, tr("Applicability basis"), rfBasis_);
     rfNotes_ = new QPlainTextEdit;
     rfNotes_->setObjectName(QStringLiteral("rfProfile_notes"));
-    rfNotes_->setMaximumHeight(120);
-    rfForm->addRow(tr("Assumptions / notes"), rfNotes_);
+    rfNotes_->setFixedHeight(rfNotes_->fontMetrics().lineSpacing() * 4 + 12);
+    AddTextArea(rfForm, basis, tr("Assumptions and notes"), rfNotes_);
     connect(rfBasis_, &QPlainTextEdit::textChanged, this, [this] { markRfEdited(); });
     connect(rfNotes_, &QPlainTextEdit::textChanged, this, [this] { markRfEdited(); });
-    rfScroll->setWidget(rfPage);
-    rfTabs->addTab(rfScroll, tr("Design basis"));
+    rfTabs->addTab(rfForm, tr("Design basis"));
 
     auto* refsPage = new QWidget;
     auto* refsLayout = new QVBoxLayout(refsPage);
@@ -356,6 +394,7 @@ BuildingEditor::BuildingEditor(QWidget* parent) : QWidget(parent)
     layout->addLayout(commitActions);
     status_ = new QLabel;
     status_->setObjectName(QStringLiteral("buildingEditorStatus"));
+    status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(status_);
@@ -412,6 +451,11 @@ void BuildingEditor::refreshStatus(const QString& message)
 {
     if (!message.isEmpty()) { status_->setText(message); return; }
     if (!project_) { status_->setText(tr("No project.")); return; }
+    if (rfObjectKind_->currentData(UnknownObjectKindRole).toBool()) {
+        status_->setText(tr("Unknown RF object kind: %1. Select a supported kind to apply profile changes.")
+            .arg(rfObjectKind_->currentData().toString()));
+        return;
+    }
     status_->setText(hasPendingEdits()
         ? tr("Local edits are not yet in the project. Apply or discard them before changing the document.")
         : tr("%1 building(s). RF profile: draft; structural checks have not been executed.").arg(project_->modelDraft().buildings.size()));
@@ -457,7 +501,7 @@ void BuildingEditor::loadBuilding(const BuildingModel* building)
     loadedBuilding_ = building ? *building : BuildingModel{};
     buildingForm_->setEnabled(building != nullptr);
     const auto& value = loadedBuilding_;
-    const QHash<QString, QString> values{{"id", value.id}, {"name", value.name}, {"type", value.type},
+    const QHash<QString, QString> values{{"id", value.id}, {"name", value.name}, {"type", value.displayType()},
         {"purpose", value.purpose}, {"horizontal_crs", value.horizontalCrs}, {"vertical_datum", value.verticalDatum},
         {"base_elevation", Number(value.baseElevation)}, {"height", Number(value.height)},
         {"floor_elevation", value.floorElevation ? Number(*value.floorElevation) : QString{}},
@@ -477,10 +521,20 @@ void BuildingEditor::loadRfProfile(const RfDesignProfile& value)
     const QScopedValueRollback<bool> updating(updating_, true);
     loadedRf_ = value;
     const QHash<QString, QString> values{{"profile_id", value.profileId}, {"profile_version", value.profileVersion},
-        {"object_kind", value.objectKind}, {"project_stage", value.projectStage}, {"project_date", value.projectDate},
+        {"project_stage", value.projectStage}, {"project_date", value.projectDate},
         {"classification_system", value.classificationSystem}, {"object_class", value.objectClass},
         {"reviewed_by", value.reviewedBy}, {"reviewed_on", value.reviewedOn}};
     for (auto it = values.cbegin(); it != values.cend(); ++it) rfText_.value(it.key())->setText(it.value());
+    const int lastKind = rfObjectKind_->count() - 1;
+    if (rfObjectKind_->itemData(lastKind, UnknownObjectKindRole).toBool())
+        rfObjectKind_->removeItem(lastKind);
+    int kindIndex = rfObjectKind_->findData(value.objectKind);
+    if (kindIndex < 0) {
+        kindIndex = rfObjectKind_->count();
+        rfObjectKind_->addItem(tr("Unknown object kind: %1").arg(value.objectKind), value.objectKind);
+        rfObjectKind_->setItemData(kindIndex, true, UnknownObjectKindRole);
+    }
+    rfObjectKind_->setCurrentIndex(kindIndex);
     rfBasis_->setPlainText(value.applicationBasis);
     rfNotes_->setPlainText(value.notes);
     catalogDate_->setText(value.catalogCheckedOn);
@@ -528,7 +582,9 @@ bool BuildingEditor::captureBuilding(BuildingModel& output, QString* error) cons
 {
     output = loadedBuilding_;
     auto text = [this](const QString& key) { return buildingText_.value(key)->text().trimmed(); };
-    output.name = text("name"); output.type = text("type"); output.purpose = text("purpose");
+    output.name = text("name"); output.purpose = text("purpose");
+    const QString shownType = text("type");
+    if (shownType != loadedBuilding_.displayType().trimmed()) output.type = shownType;
     output.horizontalCrs = text("horizontal_crs"); output.verticalDatum = text("vertical_datum");
     output.material = text("material"); output.foundation = text("foundation");
     output.structuralReference = text("structural_reference"); output.geometrySource = text("geometry_source");
@@ -565,7 +621,13 @@ bool BuildingEditor::captureRfProfile(RfDesignProfile& output, QString* error) c
     output = loadedRf_;
     auto text = [this](const QString& key) { return rfText_.value(key)->text().trimmed(); };
     output.profileId = text("profile_id"); output.profileVersion = text("profile_version");
-    output.objectKind = text("object_kind"); output.projectStage = text("project_stage"); output.projectDate = text("project_date");
+    output.objectKind = rfObjectKind_->currentData().toString();
+    if (rfObjectKind_->currentData(UnknownObjectKindRole).toBool()) {
+        if (error) *error = tr("Unknown RF object kind: %1. Select a supported kind to apply profile changes.")
+            .arg(output.objectKind);
+        return false;
+    }
+    output.projectStage = text("project_stage"); output.projectDate = text("project_date");
     output.classificationSystem = text("classification_system"); output.objectClass = text("object_class");
     output.reviewedBy = text("reviewed_by"); output.reviewedOn = text("reviewed_on");
     output.applicationBasis = rfBasis_->toPlainText(); output.notes = rfNotes_->toPlainText();

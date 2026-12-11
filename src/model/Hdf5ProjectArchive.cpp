@@ -4,6 +4,7 @@
 #include "io/Hdf5BoundedRead.h"
 
 #include <QByteArrayView>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -429,20 +430,27 @@ bool Hdf5ProjectArchive::read(const QString& path, ProjectArchiveContents& outpu
 try
 {
     if (error) error->clear();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("HDF5 project open cancelled."));
+    if (control.isCancelled())
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled."));
     const QFileInfo source(path);
     if (!Hdf5Support::SafeFilePath(path) || source.size() <= 0 || static_cast<quint64>(source.size()) > MaximumPhysicalBytes)
-        return Fail(error, QStringLiteral("HDF5 project is missing, unsafe or oversized."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project is missing, unsafe or oversized."));
     const Fingerprint original = Stamp(path);
     QFile archive(path);
-    if (!archive.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) return Fail(error, archive.errorString());
+    if (!archive.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "Cannot open HDF5 project archive %1: %2")
+            .arg(path, archive.errorString()));
     const QString archiveHash = HashExact(archive, static_cast<quint64>(original.size), control, QStringLiteral("hdf5_project_archive_hash"));
     if (archiveHash.isEmpty() || !Unchanged(original))
-        return Fail(error, control.isCancelled() ? QStringLiteral("HDF5 project open cancelled.") : QStringLiteral("HDF5 project changed while hashing."));
+        return Fail(error, control.isCancelled()
+            ? QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled.")
+            : QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project changed while hashing."));
     archive.close();
     Hdf5Support::Guard guard(control);
-    if (!guard.ready()) return Fail(error, control.isCancelled()
-        ? QStringLiteral("HDF5 project open cancelled.") : QStringLiteral("HDF5 initialization failed."));
+    if (!guard.ready())
+        return Fail(error, control.isCancelled()
+            ? QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled.")
+            : QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 initialization failed."));
     Id access = Hdf5Support::FileAccess();
     Id file(access ? H5Fopen(NativeFilePath(path).toUtf8().constData(), H5F_ACC_RDONLY, access.get()) : -1, H5Fclose);
     Id root(file ? H5Gopen2(file.get(), "/", H5P_DEFAULT) : -1, H5Gclose);
@@ -455,10 +463,13 @@ try
         !HardGroup(file.get(), "/files", filesGroup, fileLinks) || fileLinks == 0 ||
         fileLinks > static_cast<hsize_t>(ProjectArchive::MaximumFiles - 1) || !manifestDataset ||
         !ByteShape(manifestDataset.get(), static_cast<quint64>(ProjectArchive::MaximumManifestBytes), manifestSize) || manifestSize == 0)
-        return Fail(error, QStringLiteral("HDF5 project root, manifest or entry count is invalid."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+            "HDF5 project root, manifest or entry count is invalid."));
     QByteArray manifestBytes;
     if (!ReadBytes(manifestDataset.get(), manifestSize, nullptr, &manifestBytes, nullptr, QStringLiteral("manifest"), control))
-        return Fail(error, control.isCancelled() ? QStringLiteral("HDF5 project open cancelled.") : QStringLiteral("Cannot decode the bounded HDF5 project manifest."));
+        return Fail(error, control.isCancelled()
+            ? QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled.")
+            : QCoreApplication::translate("Hdf5ProjectArchive", "Cannot decode the bounded HDF5 project manifest."));
     manifestDataset.close();
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(manifestBytes, &parseError);
@@ -470,17 +481,20 @@ try
         manifest.value(QStringLiteral("format")).toString() != QStringLiteral("nsktsh-project-hdf5") ||
         !Unsigned(manifest.value(QStringLiteral("schema_version")), 1, version) || version != 1 ||
         !Mode(manifest.value(QStringLiteral("storage_mode")).toString()) || !manifest.value(QStringLiteral("files")).isArray())
-        return Fail(error, QStringLiteral("HDF5 project manifest format, version or mode is unsupported."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+            "HDF5 project manifest format, version or mode is unsupported."));
     const QJsonArray bindings = manifest.value(QStringLiteral("files")).toArray();
     if (bindings.size() != static_cast<qsizetype>(fileLinks))
-        return Fail(error, QStringLiteral("HDF5 project manifest must bind every file dataset exactly once."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+            "HDF5 project manifest must bind every file dataset exactly once."));
     QSet<QString> names{ManifestCopyName.toCaseFolded()};
     QSet<QString> directories;
     QList<Record> records;
     quint64 total = manifestSize;
     bool hasWorkspace = false;
     for (qsizetype index = 0; index < bindings.size(); ++index) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("HDF5 project open cancelled."));
+        if (control.isCancelled())
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled."));
         const QJsonObject binding = bindings[index].toObject();
         const QString name = binding.value(QStringLiteral("path")).toString();
         const QString sha = binding.value(QStringLiteral("sha256")).toString();
@@ -493,18 +507,22 @@ try
             !Unsigned(binding.value(QStringLiteral("size_bytes")), ProjectArchive::MaximumFileBytes, size) ||
             size > ProjectArchive::MaximumTotalBytes - total ||
             (name == WorkspaceName && (size == 0 || size > static_cast<quint64>(WorkspaceDocument::MaximumDocumentBytes))))
-            return Fail(error, QStringLiteral("HDF5 project contains an unsafe, ambiguous or oversized file binding."));
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+                "HDF5 project contains an unsafe, ambiguous or oversized file binding."));
         Id dataset = Hdf5Support::OpenLocalDataset(file.get(), datasetName);
         quint64 actualSize = 0;
         if (!dataset || !ByteShape(dataset.get(), ProjectArchive::MaximumFileBytes, actualSize) || actualSize != size)
-            return Fail(error, QStringLiteral("HDF5 project dataset storage, type or declared size is invalid."));
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+                "HDF5 project dataset storage, type or declared size is invalid."));
         total += size;
         hasWorkspace = hasWorkspace || name == WorkspaceName;
         records.push_back({name, datasetName, size, sha});
     }
-    if (!hasWorkspace) return Fail(error, QStringLiteral("HDF5 project is missing workspace.json."));
+    if (!hasWorkspace)
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project is missing workspace.json."));
     QString cacheBase = cacheBaseDirectory;
-    if (!CacheDirectory(cacheBase)) return Fail(error, QStringLiteral("HDF5 project cache is unavailable or unsafe."));
+    if (!CacheDirectory(cacheBase))
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project cache is unavailable or unsafe."));
     ProjectMountLease mountLease;
     if (!ProjectMountStore::beginPrivate(cacheBase, archiveHash, original.size,
             total + static_cast<quint64>(manifestBytes.size()), QStringLiteral("hdf5"),
@@ -512,50 +530,64 @@ try
     const QDir staging(mountLease->rootDirectory());
     QByteArray workspace;
     for (const auto& record : std::as_const(records)) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("HDF5 project open cancelled."));
+        if (control.isCancelled())
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled."));
         if (!Parents(staging.path(), record.path))
-            return Fail(error, QStringLiteral("Cannot create a confined HDF5 project payload directory."));
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+                "Cannot create a confined HDF5 project payload directory."));
         QFile extracted(QDir(staging.path()).filePath(record.path));
-        if (!extracted.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Fail(error, extracted.errorString());
+        if (!extracted.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "Cannot extract HDF5 project payload %1: %2")
+                .arg(record.path, extracted.errorString()));
         Id dataset = Hdf5Support::OpenLocalDataset(file.get(), record.dataset);
         QString sha;
         bool diskReserveFailed = false;
         if (!dataset || !ReadBytes(dataset.get(), record.size, &extracted,
                 record.path == WorkspaceName ? &workspace : nullptr, &sha, record.path, control, &diskReserveFailed) ||
             sha != record.sha || !FlushExtracted(extracted, diskReserveFailed))
-            return Fail(error, control.isCancelled() ? QStringLiteral("HDF5 project open cancelled.")
+            return Fail(error, control.isCancelled()
+                ? QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled.")
                 : diskReserveFailed
-                    ? QStringLiteral("Insufficient free space to extract the HDF5 project and preserve its 64 MiB reserve.")
-                    : QStringLiteral("HDF5 project payload checksum, size or decoding failed: %1").arg(record.path));
+                    ? QCoreApplication::translate("Hdf5ProjectArchive",
+                        "Insufficient free space to extract the HDF5 project and preserve its 64 MiB reserve.")
+                    : QCoreApplication::translate("Hdf5ProjectArchive",
+                        "HDF5 project payload checksum, size or decoding failed: %1").arg(record.path));
         extracted.close();
     }
     if (!filesGroup.close() || !root.close() || !file.close())
-        return Fail(error, QStringLiteral("Cannot finish HDF5 project admission."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "Cannot finish HDF5 project admission."));
     if (!archive.open(QIODevice::ReadOnly | QIODevice::Unbuffered) ||
         HashExact(archive, static_cast<quint64>(original.size), control, QStringLiteral("hdf5_project_archive_verify")) != archiveHash ||
         !Unchanged(original) || workspace.isEmpty())
-        return Fail(error, control.isCancelled() ? QStringLiteral("HDF5 project open cancelled.") : QStringLiteral("HDF5 project changed during loading."));
+        return Fail(error, control.isCancelled()
+            ? QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled.")
+            : QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project changed during loading."));
     QFile retainedManifest(QDir(staging.path()).filePath(ManifestCopyName));
     if (!retainedManifest.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return Fail(error, QStringLiteral("Cannot retain the verified HDF5 project manifest."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "Cannot retain the verified HDF5 project manifest."));
     bool diskReserveFailed = false;
     for (qsizetype offset = 0; offset < manifestBytes.size();) {
-        if (control.isCancelled()) return Fail(error, QStringLiteral("HDF5 project open cancelled."));
+        if (control.isCancelled())
+            return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled."));
         const qint64 wanted = std::min<qint64>(static_cast<qint64>(ChunkBytes), manifestBytes.size() - offset);
         if (!WriteExtracted(retainedManifest, manifestBytes.constData() + offset, wanted, diskReserveFailed))
             return Fail(error, diskReserveFailed
-                ? QStringLiteral("Insufficient free space to retain the HDF5 project manifest and preserve its 64 MiB reserve.")
-                : QStringLiteral("Cannot retain the verified HDF5 project manifest."));
+                ? QCoreApplication::translate("Hdf5ProjectArchive",
+                    "Insufficient free space to retain the HDF5 project manifest and preserve its 64 MiB reserve.")
+                : QCoreApplication::translate("Hdf5ProjectArchive", "Cannot retain the verified HDF5 project manifest."));
         offset += static_cast<qsizetype>(wanted);
     }
     if (!FlushExtracted(retainedManifest, diskReserveFailed))
         return Fail(error, diskReserveFailed
-            ? QStringLiteral("Insufficient free space to retain the HDF5 project manifest and preserve its 64 MiB reserve.")
-            : QStringLiteral("Cannot retain the verified HDF5 project manifest."));
+            ? QCoreApplication::translate("Hdf5ProjectArchive",
+                "Insufficient free space to retain the HDF5 project manifest and preserve its 64 MiB reserve.")
+            : QCoreApplication::translate("Hdf5ProjectArchive", "Cannot retain the verified HDF5 project manifest."));
     retainedManifest.close();
-    if (control.isCancelled()) return Fail(error, QStringLiteral("HDF5 project open cancelled."));
+    if (control.isCancelled())
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive", "HDF5 project open cancelled."));
     if (!Hdf5Support::HasDiskReserve(staging.path()))
-        return Fail(error, QStringLiteral("Insufficient free space to publish the HDF5 project mount and preserve its 64 MiB reserve."));
+        return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+            "Insufficient free space to publish the HDF5 project mount and preserve its 64 MiB reserve."));
     ProjectArchiveContents candidate;
     candidate.workspaceBytes = std::move(workspace);
     candidate.storageMode = manifest.value(QStringLiteral("storage_mode")).toString();
@@ -568,6 +600,12 @@ try
     return true;
 }
 catch (const std::exception& exception)
-{ return Fail(error, QStringLiteral("HDF5 project open failed: %1").arg(QString::fromUtf8(exception.what()))); }
+{
+    return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+        "HDF5 project open failed: %1").arg(QString::fromUtf8(exception.what())));
+}
 catch (...)
-{ return Fail(error, QStringLiteral("HDF5 project open failed while processing metadata or resource limits.")); }
+{
+    return Fail(error, QCoreApplication::translate("Hdf5ProjectArchive",
+        "HDF5 project open failed while processing metadata or resource limits."));
+}

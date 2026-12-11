@@ -39,36 +39,36 @@ QString Key(const QString& path)
 }
 bool Safe(const QString& path, bool writing, QString* error)
 {
-    if (path.isEmpty() || !QFileInfo(path).isAbsolute()) return Fail(error, QStringLiteral("Promotion requires an absolute path."));
+    if (path.isEmpty() || !QFileInfo(path).isAbsolute()) return Fail(error, ProjectAssetPromotion::tr("Promotion requires an absolute path."));
     QString current = Absolute(path);
     QString drivePath = current;
     if (drivePath.startsWith(QStringLiteral("//?/")) || drivePath.startsWith(QStringLiteral("//./")))
         drivePath.remove(0, 4);
     if (writing && drivePath.startsWith(QStringLiteral("W:/"), Qt::CaseInsensitive))
-        return Fail(error, QStringLiteral("The promotion destination is read-only."));
+        return Fail(error, ProjectAssetPromotion::tr("The promotion destination is read-only."));
     for (const auto& part : current.split('/')) {
         const auto lower = part.toCaseFolded();
         if (lower == QStringLiteral("secrets") || lower.startsWith(QStringLiteral(".env")) ||
             lower.endsWith(QStringLiteral(".key")) || lower.endsWith(QStringLiteral(".pem")) || lower.endsWith(QStringLiteral(".pfx")))
-            return Fail(error, QStringLiteral("Promotion does not read or write secret paths."));
+            return Fail(error, ProjectAssetPromotion::tr("Promotion does not read or write secret paths."));
     }
     for (int depth = 0; depth < 1024; ++depth) {
         const QFileInfo info(current);
-        if (info.isSymLink() || info.isJunction()) return Fail(error, QStringLiteral("Promotion refuses linked paths."));
+        if (info.isSymLink() || info.isJunction()) return Fail(error, ProjectAssetPromotion::tr("Promotion refuses linked paths."));
         const auto parent = info.absolutePath();
         if (Key(parent) == Key(current)) return true;
         current = parent;
     }
-    return Fail(error, QStringLiteral("Promotion path exceeds its ancestry limit."));
+    return Fail(error, ProjectAssetPromotion::tr("Promotion path exceeds its ancestry limit."));
 }
 bool Cancel(const LoadControl& control, QString* error)
-{ return !control.isCancelled() || Fail(error, QStringLiteral("Asset promotion cancelled.")); }
+{ return !control.isCancelled() || Fail(error, ProjectAssetPromotion::tr("Asset promotion cancelled.")); }
 bool Space(const QString& parent, quint64 bytes, QString* error)
 {
     const QStorageInfo storage(parent);
     return (storage.isValid() && storage.isReady() && storage.bytesAvailable() >= 0 &&
         static_cast<quint64>(storage.bytesAvailable()) >= bytes + DiskReserve) ||
-        Fail(error, QStringLiteral("Insufficient free space for durable assets and the disk reserve."));
+        Fail(error, ProjectAssetPromotion::tr("Insufficient free space for durable assets and the disk reserve."));
 }
 
 // Only the public input ports are traversed. Historical provenance and output
@@ -127,7 +127,7 @@ bool Fingerprint(const QString& path, Entry& entry, const LoadControl& control, 
     const QFileInfo before(path);
     if (!before.isFile() || before.size() < 0 || static_cast<quint64>(before.size()) > maximumBytes ||
         (expectedSize >= 0 && before.size() != expectedSize))
-        return Fail(error, QStringLiteral("Asset is unavailable, grew beyond its admitted size, or exceeds its existing byte budget."));
+        return Fail(error, ProjectAssetPromotion::tr("Asset is unavailable, grew beyond its admitted size, or exceeds its existing byte budget."));
     entry.size = before.size(); entry.modified = before.lastModified();
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return Fail(error, file.errorString());
@@ -138,18 +138,18 @@ bool Fingerprint(const QString& path, Entry& entry, const LoadControl& control, 
         if (!Cancel(control, error)) return false;
         const qint64 amount = qMin(LoadIo::ChunkBytes, entry.size - completed);
         const auto bytes = file.read(amount);
-        if (bytes.size() != amount) return Fail(error, QStringLiteral("Asset was truncated while fingerprinting."));
+        if (bytes.size() != amount) return Fail(error, ProjectAssetPromotion::tr("Asset was truncated while fingerprinting."));
         digest.addData(bytes); completed += bytes.size();
         control.report({QStringLiteral("asset-promotion-hash"), path,
             static_cast<quint64>(completed), static_cast<quint64>(entry.size), 0, 0});
     }
     if (!Cancel(control, error)) return false;
     if (!file.read(1).isEmpty() || file.error() != QFile::NoError)
-        return Fail(error, QStringLiteral("Asset grew while fingerprinting."));
+        return Fail(error, ProjectAssetPromotion::tr("Asset grew while fingerprinting."));
     entry.sha = QString::fromLatin1(digest.result().toHex());
     const QFileInfo after(path);
     if (entry.sha.isEmpty() || file.pos() != entry.size || after.size() != entry.size || after.lastModified() != entry.modified ||
-        !Safe(path, false, error)) return Fail(error, control.isCancelled() ? QStringLiteral("Asset promotion cancelled.") : QStringLiteral("Asset changed while it was fingerprinted."));
+        !Safe(path, false, error)) return Fail(error, control.isCancelled() ? ProjectAssetPromotion::tr("Asset promotion cancelled.") : ProjectAssetPromotion::tr("Asset changed while it was fingerprinted."));
     return true;
 }
 struct TreeBudget {
@@ -161,9 +161,9 @@ struct TreeBudget {
     {
         const auto nameBytes = static_cast<quint64>(path.size()) * sizeof(QChar);
         if (entries >= ProjectAssetPromotion::MaximumEntries || nameBytes > MaximumPathBytes - pathBytes)
-            return Fail(error, QStringLiteral("Combined durable assets exceed the 20000 entry or 16 MiB path limit."));
+            return Fail(error, ProjectAssetPromotion::tr("Combined durable assets exceed the 20000 entry or 16 MiB path limit."));
         if (size > ProjectAssetPromotion::MaximumBytes - bytes)
-            return Fail(error, QStringLiteral("Combined durable assets exceed 64 GiB."));
+            return Fail(error, ProjectAssetPromotion::tr("Combined durable assets exceed 64 GiB."));
         ++entries;
         pathBytes += nameBytes;
         bytes += size;
@@ -174,7 +174,7 @@ struct TreeBudget {
 bool Tree(const QString& root, QVector<Entry>& entries, TreeBudget& budget,
           const LoadControl& control, QString* error, const QString& prefix = {})
 {
-    if (!Safe(root, false, error) || !QFileInfo(root).isDir()) return Fail(error, QStringLiteral("Managed asset root is unavailable."));
+    if (!Safe(root, false, error) || !QFileInfo(root).isDir()) return Fail(error, ProjectAssetPromotion::tr("Managed asset root is unavailable."));
     QVector<Entry> candidate; QSet<QString> names;
     const auto flags = QDirListing::IteratorFlag::Recursive | QDirListing::IteratorFlag::IncludeHidden | QDirListing::IteratorFlag::IncludeBrokenSymlinks;
     for (const auto& item : QDirListing(root, flags)) {
@@ -183,15 +183,15 @@ bool Tree(const QString& root, QVector<Entry>& entries, TreeBudget& budget,
         entry.relative = QDir(root).relativeFilePath(info.absoluteFilePath()); entry.directory = info.isDir();
         const auto identity = entry.relative.toCaseFolded();
         if (names.contains(identity) || !Safe(info.absoluteFilePath(), false, error) || (!info.isFile() && !info.isDir()))
-            return Fail(error, QStringLiteral("Asset tree contains an unsafe or duplicate path."));
+            return Fail(error, ProjectAssetPromotion::tr("Asset tree contains an unsafe or duplicate path."));
         const auto size = entry.directory ? 0 : info.size();
-        if (size < 0) return Fail(error, QStringLiteral("Asset size is unavailable."));
+        if (size < 0) return Fail(error, ProjectAssetPromotion::tr("Asset size is unavailable."));
         const auto path = prefix.isEmpty() ? entry.relative : prefix + '/' + entry.relative;
         if (!budget.add(path, static_cast<quint64>(size), error)) return false;
         names.insert(identity);
         if (!entry.directory) {
             if (!Fingerprint(info.absoluteFilePath(), entry, control, error, size)) return false;
-            if (entry.size != size) return Fail(error, QStringLiteral("Asset size changed during tree collection."));
+            if (entry.size != size) return Fail(error, ProjectAssetPromotion::tr("Asset size changed during tree collection."));
         }
         candidate.append(std::move(entry));
     }
@@ -223,7 +223,7 @@ struct Context {
     {
         if (!Safe(destination, true, error)) return false;
         parent = QFileInfo(destination).absolutePath();
-        if (!QFileInfo(parent).isDir()) return Fail(error, QStringLiteral("Promotion destination parent must be an existing safe directory."));
+        if (!QFileInfo(parent).isDir()) return Fail(error, ProjectAssetPromotion::tr("Promotion destination parent must be an existing safe directory."));
         nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
         finalPath = QDir(parent).filePath(QStringLiteral("tsunami-assets-") + nonce);
         return Cancel(control, error);
@@ -262,7 +262,7 @@ struct Context {
             QString root;
             if (!note(path, promote, &root)) return false;
             if (!privateTargetRoot.isEmpty() && !root.isEmpty() && Key(root) != Key(privateTargetRoot))
-                return Fail(error, QStringLiteral("A private RunConfig cannot link to another private workspace. Save to an external location to preserve the linked assets."));
+                return Fail(error, ProjectAssetPromotion::tr("A private RunConfig cannot link to another private workspace. Save to an external location to preserve the linked assets."));
             if (hasManagedDependency && !root.isEmpty()) *hasManagedDependency = true;
             return true;
         });
@@ -277,16 +277,16 @@ struct Context {
         const QFileInfo info(path);
         // An ordinary broken user link remains repairable; no private source is
         // adopted on the strength of an unreadable configuration.
-        if (!info.isFile()) return managed.isEmpty() || Fail(error, QStringLiteral("Managed RunConfig is unavailable."));
+        if (!info.isFile()) return managed.isEmpty() || Fail(error, ProjectAssetPromotion::tr("Managed RunConfig is unavailable."));
         QFile file(path); QByteArray bytes;
         if (info.size() > WorkspaceDocument::MaximumDocumentBytes || !file.open(QIODevice::ReadOnly) ||
             !LoadIo::ReadDocument(file, WorkspaceDocument::MaximumDocumentBytes, bytes, control, QStringLiteral("asset-promotion-config"))) {
             if (control.isCancelled()) return Cancel(control, error);
-            return managed.isEmpty() || Fail(error, QStringLiteral("Managed RunConfig is unreadable or exceeds 16 MiB."));
+            return managed.isEmpty() || Fail(error, ProjectAssetPromotion::tr("Managed RunConfig is unreadable or exceeds 16 MiB."));
         }
         QJsonParseError parse; const auto json = QJsonDocument::fromJson(bytes, &parse);
         if (parse.error != QJsonParseError::NoError || !json.isObject())
-            return managed.isEmpty() || Fail(error, QStringLiteral("Managed RunConfig is not a JSON object."));
+            return managed.isEmpty() || Fail(error, ProjectAssetPromotion::tr("Managed RunConfig is not a JSON object."));
         const auto original = json.object();
         auto value = original;
         const QDir fileDirectory = info.absoluteDir();
@@ -312,7 +312,7 @@ struct Context {
         if (createdDirectories.contains(relative)) return true;
         if (!rememberDirectory(QFileInfo(relative).path())) return false;
         const auto path = QDir(activePath).filePath(relative);
-        if (!Safe(path, true, error) || !QDir().mkdir(path)) return Fail(error, QStringLiteral("Cannot create owned asset directory."));
+        if (!Safe(path, true, error) || !QDir().mkdir(path)) return Fail(error, ProjectAssetPromotion::tr("Cannot create owned asset directory."));
         owned.append({relative, true, 0, {}, {}});
         createdDirectories.insert(relative);
         return true;
@@ -331,7 +331,7 @@ struct Context {
             offset += amount;
         }
         if (!Cancel(control, error) || !Space(parent, 0, error)) return false;
-        if (!file.commit()) return Fail(error, QStringLiteral("Cannot publish owned asset file."));
+        if (!file.commit()) return Fail(error, ProjectAssetPromotion::tr("Cannot publish owned asset file."));
         owned.append({relative, false, bytes.size(), {}, QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())}); return true;
     }
     bool copy(const Root& root, const Entry& entry)
@@ -342,20 +342,20 @@ struct Context {
         const auto source = QDir(root.source).filePath(entry.relative), destination = QDir(activePath).filePath(relative);
         if (!Safe(source, false, error) || !Safe(destination, true, error) || !Space(parent, static_cast<quint64>(entry.size), error)) return false;
         QFile input(source); QSaveFile output(destination); output.setDirectWriteFallback(false);
-        if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly)) return Fail(error, QStringLiteral("Cannot open durable asset copy."));
+        if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly)) return Fail(error, ProjectAssetPromotion::tr("Cannot open durable asset copy."));
         QCryptographicHash hash(QCryptographicHash::Sha256); qint64 copied = 0;
         while (copied < entry.size) {
             const auto amount = qMin(LoadIo::ChunkBytes, entry.size - copied);
             if (!Cancel(control, error) || !Space(parent, static_cast<quint64>(amount), error)) return false;
             const auto block = input.read(amount);
-            if (block.isEmpty() || output.write(block) != block.size()) return Fail(error, QStringLiteral("Asset copy was truncated or failed."));
+            if (block.isEmpty() || output.write(block) != block.size()) return Fail(error, ProjectAssetPromotion::tr("Asset copy was truncated or failed."));
             hash.addData(block); copied += block.size();
             control.report({QStringLiteral("asset-promotion-copy"), source, static_cast<quint64>(copied), static_cast<quint64>(entry.size), 0, 0});
         }
         if (!Cancel(control, error) || !Space(parent, 0, error)) return false;
         if (!input.read(1).isEmpty() || input.error() != QFile::NoError ||
             QString::fromLatin1(hash.result().toHex()) != entry.sha || !Safe(source, false, error) || !output.commit())
-            return Fail(error, QStringLiteral("Asset changed during its durable copy."));
+            return Fail(error, ProjectAssetPromotion::tr("Asset changed during its durable copy."));
         owned.append({relative, false, entry.size, {}, entry.sha}); return true;
     }
     bool publish()
@@ -376,7 +376,7 @@ struct Context {
             Paths(configuration, [&](QString& path) { path = map(path); return true; });
             auto bytes = QJsonDocument(configuration).toJson(QJsonDocument::Indented);
             if (bytes.size() > WorkspaceDocument::MaximumDocumentBytes)
-                return Fail(error, QStringLiteral("Relocated RunConfig exceeds 16 MiB."));
+                return Fail(error, ProjectAssetPromotion::tr("Relocated RunConfig exceeds 16 MiB."));
             if (!budget.add(QFileInfo(clone.relative).path(), 0, error) ||
                 !budget.add(clone.relative, static_cast<quint64>(bytes.size()), error)) return false;
             cloneContents.append(std::move(bytes));
@@ -386,10 +386,10 @@ struct Context {
                 !Tree(root.source, root.entries, budget, control, error, root.relative)) return false;
         }
         if (!Space(parent, budget.bytes, error) || !Safe(finalPath, true, error)) return false;
-        if (QFileInfo::exists(finalPath)) return Fail(error, QStringLiteral("Unique durable asset destination already exists."));
+        if (QFileInfo::exists(finalPath)) return Fail(error, ProjectAssetPromotion::tr("Unique durable asset destination already exists."));
         const auto pendingPath = finalPath + QStringLiteral(".pending");
         if (!Safe(pendingPath, true, error)) return false;
-        if (!QDir().mkdir(pendingPath)) return Fail(error, QStringLiteral("Cannot create unique durable asset staging directory."));
+        if (!QDir().mkdir(pendingPath)) return Fail(error, ProjectAssetPromotion::tr("Cannot create unique durable asset staging directory."));
         activePath = pendingPath;
         if (!write(QLatin1String(Marker), markerBytes)) return false;
         for (const auto& root : roots) {
@@ -401,21 +401,21 @@ struct Context {
             Entry current;
             if (!Fingerprint(clone.source, current, control, error, -1, WorkspaceDocument::MaximumDocumentBytes)) return false;
             if (current.sha != clone.digest)
-                return Fail(error, QStringLiteral("RunConfig changed before its durable clone was published."));
+                return Fail(error, ProjectAssetPromotion::tr("RunConfig changed before its durable clone was published."));
             if (!write(clone.relative, cloneContents.at(index))) return false;
         }
         for (const auto& root : roots) {
             QVector<Entry> current; TreeBudget currentBudget;
             if (!Tree(root.source, current, currentBudget, control, error)) return false;
             if (!SameTree(root.entries, current, true))
-                return Fail(error, QStringLiteral("Managed assets changed during promotion; no referring document was published."));
+                return Fail(error, ProjectAssetPromotion::tr("Managed assets changed during promotion; no referring document was published."));
         }
         QVector<Entry> actual; TreeBudget actualBudget;
         std::sort(owned.begin(), owned.end(), [](const Entry& a, const Entry& b) { return a.relative < b.relative; });
         if (!Tree(activePath, actual, actualBudget, control, error) || !Cancel(control, error) ||
             !Space(parent, 0, error) || !Safe(finalPath, true, error)) return false;
         if (!SameTree(owned, actual, false) || QFileInfo::exists(finalPath) || !QDir().rename(activePath, finalPath))
-            return Fail(error, QStringLiteral("Cannot publish a complete verified durable asset generation."));
+            return Fail(error, ProjectAssetPromotion::tr("Cannot publish a complete verified durable asset generation."));
         activePath = finalPath;
         return true;
     }
@@ -457,12 +457,12 @@ bool RequestPaths(Context& context, const RunRequest& request, bool promote, Run
         if (machine.isEmpty()) continue;
         QString root;
         if (!context.note(Absolute(machine), false, &root)) return false;
-        if (promote && !root.isEmpty()) return Fail(context.error, QStringLiteral("CLI executables must be installed outside a private project workspace."));
+        if (promote && !root.isEmpty()) return Fail(context.error, ProjectAssetPromotion::tr("CLI executables must be installed outside a private project workspace."));
     }
     for (const auto& destination : {request.requestDirectory, request.packageDirectory}) {
         QString root;
         if (!context.note(Absolute(destination), false, &root)) return false;
-        if (promote && !root.isEmpty()) return Fail(context.error, QStringLiteral("Durable run directories must be outside a private project workspace."));
+        if (promote && !root.isEmpty()) return Fail(context.error, ProjectAssetPromotion::tr("Durable run directories must be outside a private project workspace."));
     }
     const auto ordinary = [&](const QString& value, QString* output) {
         if (value.isEmpty()) return true;
@@ -566,7 +566,7 @@ try {
                     WorkspaceScenarioStorage::RegisteredFileIdentity captured;
                     if (!managed.isEmpty()) {
                         if (registeredFiles.size() >= ProjectArchive::MaximumFiles)
-                            return Fail(error, QStringLiteral("Registered managed references exceed the existing 20000-entry bound."));
+                            return Fail(error, ProjectAssetPromotion::tr("Registered managed references exceed the existing 20000-entry bound."));
                         if (!WorkspaceScenarioStorage::CaptureRegisteredBytes(original, declaredSha,
                                 registeredMaximum, captured, control, error,
                                 [&] { return Safe(original, false, error); })) return false;
@@ -583,6 +583,10 @@ try {
         const bool remainsExternal = external || layer.kind == WorkspaceLayerKind::Parameters ||
             ((!all) && (layer.kind == WorkspaceLayerKind::ResultField || layer.kind == WorkspaceLayerKind::TimeFrame)) ||
             layer.kind == WorkspaceLayerKind::Group || layer.kind == WorkspaceLayerKind::Annotation;
+        // The live document continues using the original until reopened. A
+        // relative locator must survive the base change on Save As.
+        if (layer.kind == WorkspaceLayerKind::MapOverlay && !layer.sourcePath.isEmpty())
+            layer.sourcePath = Absolute(layer.sourcePath, base);
         QString managed;
         if (layer.rasterSource && !context.note(Absolute(layer.sourcePath, base), remainsExternal, &managed)) return false;
         if (layer.rasterSource && remainsExternal && !managed.isEmpty()) {
@@ -613,7 +617,7 @@ try {
                 ProjectAssetPromotion::MaximumBytes, control, error,
                 [&] { return Safe(captured.first, false, error); })) return false;
     rewritten = std::move(candidate); transaction = std::move(owner); return true;
-} catch (...) { return Fail(error, QStringLiteral("Durable project asset preparation failed.")); }
+} catch (...) { return Fail(error, ProjectAssetPromotion::tr("Durable project asset preparation failed.")); }
 
 bool ProjectAssetPromotion::prepareRequest(RunRequest& request,
     std::shared_ptr<ProjectAssetPromotion>& transaction, QString* error, const LoadControl& control,
@@ -625,12 +629,12 @@ try {
     if (!context.initialize(request.requestDocumentPath())) return false;
     if (!canonicalSourceDirectory.isEmpty() && !Safe(canonicalSourceDirectory, false, error)) return false;
     if (QFileInfo::exists(request.configPath()))
-        return Fail(error, QStringLiteral("Prepare durable inputs before staging and validating the RunConfig."));
+        return Fail(error, ProjectAssetPromotion::tr("Prepare durable inputs before staging and validating the RunConfig."));
     RunRequest candidate = request;
     if (!RequestPaths(context, request, true, &candidate, canonicalSourceDirectory)) return false;
     if (!context.publish()) return false;
     request = std::move(candidate); transaction = std::move(owner); return true;
-} catch (...) { return Fail(error, QStringLiteral("Durable run input preparation failed.")); }
+} catch (...) { return Fail(error, ProjectAssetPromotion::tr("Durable run input preparation failed.")); }
 
 bool ProjectAssetPromotion::prepareScenario(const QJsonObject& configuration,
     const QString& sourceConfigPath, const QString& destinationConfigPath, QJsonObject& rewritten,
@@ -650,7 +654,7 @@ try {
     else if (!Paths(candidate, [&](QString& path) { path = context.map(path); return true; })) return false;
     if (!context.publish()) return false;
     rewritten = std::move(candidate); transaction = std::move(owner); return true;
-} catch (...) { return Fail(error, QStringLiteral("Durable scenario input preparation failed.")); }
+} catch (...) { return Fail(error, ProjectAssetPromotion::tr("Durable scenario input preparation failed.")); }
 
 bool ProjectAssetPromotion::requestContainsManagedReferences(const RunRequest& request,
     bool& managed, QString* error, const LoadControl& control)
@@ -659,4 +663,4 @@ try {
     Context context; context.error = error; context.control = control;
     if (!RequestPaths(context, request, false, nullptr)) return false;
     managed = context.hasManaged; return true;
-} catch (...) { return Fail(error, QStringLiteral("Run input lifetime validation failed.")); }
+} catch (...) { return Fail(error, ProjectAssetPromotion::tr("Run input lifetime validation failed.")); }

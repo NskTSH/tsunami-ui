@@ -6,6 +6,7 @@
 #include "model/ApplicationRetirementCoordinator.h"
 #include "ui/GridScene.h"
 #include "ui/GridViewerWidget.h"
+#include "ui/Localization.h"
 #include "ui/MainWindow.h"
 
 #include <QCoreApplication>
@@ -189,6 +190,8 @@ int main(int argc, char* argv[])
 #ifdef TSUNAMI_UI_VERSION
     app.setApplicationVersion(QStringLiteral(TSUNAMI_UI_VERSION));
 #endif
+    InstallTranslators(app, ApplicationStateRepository{}.language());
+
     const QString crashDumpDirectory =
         ApplicationStoragePaths::standard().crashDumpsRoot;
     QString crashDumpError;

@@ -86,9 +86,15 @@ bool ValidateParameterSnapshot(const QJsonObject& snapshot, QString* error)
         if (!FiniteNumber(snapshot, key, context, error)) return false;
         const double value = snapshot.value(key).toDouble();
         const QString field = QString::fromLatin1(key);
+        // A spherical grid takes its spacing from the raster, and a variable axis
+        // (type 1, as in the Japan Sea files) carries no constant step: the
+        // simulator's legacy importer accepts 0 there and refuses only negatives.
+        const bool variableAxis =
+            (field == "delta_x_step" && snapshot.value("delta_x_type").toInt() != 0) ||
+            (field == "delta_y_step" && snapshot.value("delta_y_type").toInt() != 0);
         const bool allowZero = field == "minimum_depth_to_calculate" ||
             ((field == "delta_x_step" || field == "delta_y_step") &&
-             snapshot.value("coord_system").toString() == "Spherical");
+             (snapshot.value("coord_system").toString() == "Spherical" || variableAxis));
         if (value < 0.0 || (!allowZero && value == 0.0))
             return Fail(error, context + ": '" + key + (allowZero ? "' must be nonnegative." : "' must be positive."));
     }

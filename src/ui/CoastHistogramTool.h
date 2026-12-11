@@ -5,6 +5,8 @@
 #include <QWidget>
 #include <vector>
 #include <QCheckBox>
+#include <QPolygonF>
+#include <optional>
 
 class QLabel;
 class QToolButton;
@@ -36,8 +38,18 @@ public:
     bool exportCsv(const QString& path, QString* error = nullptr) const;
     bool exportGraph(const QString& path, QString* error = nullptr) const;
 
-    // Set the rectangular region (in grid coordinates) and eta_max data
+    // The legacy rectangle takes inclusive row/column indices. Polygon
+    // vertices instead use scene coordinates, with cells centred at n + 0.5.
     void setRegion(int rowMin, int rowMax, int colMin, int colMax);
+    void setRegion(const QRectF& rect);
+    void setPolygon(const QPolygonF& polygon);
+    const QPolygonF& polygon() const { return polygon_; }
+    // A tabified dock can be obscured while its child widget remains visible.
+    void setDockVisible(bool visible);
+    bool outlineVisible() const { return dockVisible_.value_or(isVisible()); }
+    void setCoordinateReference(const QString& crs, bool spherical);
+    static bool containsCell(const QPolygonF& polygon, int row, int column);
+    static QRect cellBounds(const QRectF& bounds, int rows, int columns);
     void setEtaMaxData(const std::vector<double>& etaMax, int rows, int cols);
     void updateEtaMaxData();
 
@@ -59,12 +71,15 @@ signals:
     void coastlineCellsCalculated(const QVector<QPointF>& cells);
     void showCoastlineChanged(bool visible);
     void coastlineLabelsReady(const QMap<int, QPointF>& labels);
+    void outlineChanged();
 
 private slots:
     void onShowCoastlineToggled(bool state);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private:
     struct CoastNode {
@@ -81,6 +96,11 @@ private:
 
     int droppedComponentCount_ = 0;
     int displayedNodeCount_ = 0;
+    double coastLengthCells_ = 0.0;
+    std::optional<double> coastLengthKm_;
+    QString horizontalCrs_;
+    bool spherical_ = false;
+    std::optional<bool> dockVisible_;
     QString resultContext_;
     QString resultUnits_ = QStringLiteral("m");
     AnalysisContext analysisContext_;
@@ -105,9 +125,7 @@ private:
     int etaCols_ = 0;
     double minDepth_ = 7.0;
 
-    bool hasRegion_ = false;
-    int regionRowMin_ = 0, regionRowMax_ = 0;
-    int regionColMin_ = 0, regionColMax_ = 0;
+    QPolygonF polygon_;
 
     std::vector<CoastNode> coastNodes_;
     QLabel* infoLabel_ = nullptr;

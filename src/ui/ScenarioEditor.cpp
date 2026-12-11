@@ -41,6 +41,8 @@ const QStringList sourceKeys = {"id", "role", "version", "license", "uri", "hori
 
 class GeometryPreview final : public QWidget
 {
+    Q_DECLARE_TR_FUNCTIONS(GeometryPreview)
+
 public:
     explicit GeometryPreview(QWidget* parent) : QWidget(parent) { setMinimumSize(240, 190); }
     ScenarioGeometry geometry;
@@ -107,21 +109,29 @@ ScenarioEditor::ScenarioEditor(QWidget* parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("scenarioEditor"));
     auto* layout = new QVBoxLayout(this);
-    auto* toolbar = new QHBoxLayout;
+    auto* documentButtons = new QHBoxLayout;
     auto* newButton = new QPushButton(tr("New coastal scenario"), this);
     newButton->setObjectName("scenarioNewButton");
     auto* openButton = new QPushButton(tr("Open RunConfig..."), this);
     auto* saveButton = new QPushButton(tr("Save"), this);
     auto* saveAsButton = new QPushButton(tr("Save as..."), this);
     saveButton_ = saveButton; saveAsButton_ = saveAsButton;
-    for (auto* button : {newButton, openButton, saveButton, saveAsButton}) toolbar->addWidget(button);
-    toolbar->addStretch();
-    layout->addLayout(toolbar);
+    documentButtons->addWidget(newButton);
+    documentButtons->addWidget(openButton);
+    documentButtons->addStretch();
+    layout->addLayout(documentButtons);
+    auto* saveButtons = new QHBoxLayout;
+    saveButtons->addWidget(saveButton);
+    saveButtons->addWidget(saveAsButton);
+    saveButtons->addStretch();
+    layout->addLayout(saveButtons);
     path_ = new QLabel(this);
+    path_->setWordWrap(true);
     path_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(path_);
-    auto* splitter = new QSplitter(this);
+    auto* splitter = new QSplitter(Qt::Vertical, this);
     auto* tabs = new QTabWidget(splitter);
+    tabs->setUsesScrollButtons(true);
     auto* side = new QWidget(splitter);
     auto* sideLayout = new QVBoxLayout(side);
     preview_ = new GeometryPreview(side);
@@ -156,9 +166,10 @@ ScenarioEditor::ScenarioEditor(QWidget* parent) : QWidget(parent)
         scroll->setWidgetResizable(true);
         auto* page = new QWidget(scroll);
         auto* pageLayout = new QVBoxLayout(page);
+        const QString sectionLabel = tr(qPrintable(section));
         const QString optionalSection = sectionPath(section);
         if (!optionalSection.isEmpty()) {
-            auto* enabled = new QCheckBox(tr("Enable %1").arg(section), page);
+            auto* enabled = new QCheckBox(tr("Enable %1").arg(sectionLabel), page);
             enabled->setObjectName(optionalSection + QStringLiteral(".enabled"));
             sections_.insert(optionalSection, enabled);
             pageLayout->addWidget(enabled);
@@ -174,6 +185,7 @@ ScenarioEditor::ScenarioEditor(QWidget* parent) : QWidget(parent)
         }
         auto* form = new QFormLayout;
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         for (const auto& field : ScenarioDocument::fields()) {
             if (field.section != section) continue;
             QWidget* widget = nullptr;
@@ -198,7 +210,7 @@ ScenarioEditor::ScenarioEditor(QWidget* parent) : QWidget(parent)
             widget->setObjectName(field.path);
             widget->setToolTip(field.path);
             editors_.insert(field.path, widget);
-            form->addRow(field.label, widget);
+            form->addRow(tr(qPrintable(field.label)), widget);
         }
         pageLayout->addLayout(form);
         if (QStringList{"topobathymetry", "roughness", "structures"}.contains(section)) {
@@ -209,16 +221,21 @@ ScenarioEditor::ScenarioEditor(QWidget* parent) : QWidget(parent)
             pageLayout->addLayout(assetButtons);
             connect(browse, &QPushButton::clicked, this, [this, section]() { browseRaster(section); });
             connect(fingerprint, &QPushButton::clicked, this, [this, section]() { fingerprintRaster(section); });
-            pageLayout->addWidget(new QLabel(tr("Source provenance (all source rows are retained)"), page));
+            auto* provenance = new QLabel(tr("Source provenance (all source rows are retained)"), page);
+            provenance->setWordWrap(true);
+            pageLayout->addWidget(provenance);
             auto* table = new QTableWidget(0, static_cast<int>(sourceKeys.size()), page);
             table->setObjectName(QStringLiteral("%1Provenance").arg(section));
-            table->setHorizontalHeaderLabels(sourceKeys);
+            table->setHorizontalHeaderLabels({tr("ID"), tr("Role"), tr("Version"),
+                tr("License"), tr("URI"), tr("Horizontal CRS"), tr("Axis order"),
+                tr("Vertical datum"), tr("Vertical units"), tr("Vertical values")});
             table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
             table->setMinimumHeight(160);
             sourceTables_.insert(section, table);
             pageLayout->addWidget(table);
             connect(table, &QTableWidget::itemChanged, this, [this, section]() { sourceTableEdited(section); });
-            auto* sourceButtons = new QHBoxLayout;
+            auto* sourceButtons = new QVBoxLayout;
+            sourceButtons->setAlignment(Qt::AlignLeft);
             auto* add = new QPushButton(tr("Add source"), page);
             auto* remove = new QPushButton(tr("Remove selected source"), page);
             sourceButtons->addWidget(add); sourceButtons->addWidget(remove);
@@ -249,7 +266,7 @@ ScenarioEditor::ScenarioEditor(QWidget* parent) : QWidget(parent)
         }
         pageLayout->addStretch();
         scroll->setWidget(page);
-        tabs->addTab(scroll, section);
+        tabs->addTab(scroll, sectionLabel);
     }
     connect(newButton, &QPushButton::clicked, this, [this]() {
         if (!confirmDiscard()) return;
@@ -425,7 +442,7 @@ void ScenarioEditor::fieldEdited(const QString& path)
         }
     }
     QString error;
-    if (!valid) error = tr("%1 needs a complete finite %2.").arg(found->label,
+    if (!valid) error = tr("%1 needs a complete finite %2.").arg(tr(qPrintable(found->label)),
         found->kind == ScenarioField::Kind::Integer ? tr("non-negative integer") : tr("number"));
     else if (path.startsWith("coastal_data.") && (path.endsWith(".asset.path") || path.endsWith(".asset.sha256"))) {
         const QString role = path.section('.', 1, 1);

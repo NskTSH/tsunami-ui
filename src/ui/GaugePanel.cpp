@@ -6,6 +6,7 @@
 #include <QFutureWatcher>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QCoreApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -24,6 +25,8 @@
 
 class GaugeChart final : public QWidget
 {
+    Q_DECLARE_TR_FUNCTIONS(GaugeChart)
+
 public:
     explicit GaugeChart(QWidget* parent = nullptr) : QWidget(parent)
     {
@@ -119,8 +122,14 @@ GaugePanel::GaugePanel(QWidget* parent) : QWidget(parent)
     auto* remove = new QPushButton(tr("Remove"));
     auto* import = new QPushButton(tr("Import points…"));
     auto* exportPoints = new QPushButton(tr("Export points…"));
-    for (QPushButton* button : {add, map, remove, import, exportPoints}) pointButtons->addWidget(button);
+    for (QPushButton* button : {add, map, remove}) pointButtons->addWidget(button);
+    pointButtons->addStretch();
     layout->addLayout(pointButtons);
+    auto* transferButtons = new QHBoxLayout;
+    transferButtons->addWidget(import);
+    transferButtons->addWidget(exportPoints);
+    transferButtons->addStretch();
+    layout->addLayout(transferButtons);
     pointsTable_ = new QTableWidget(0, 3);
     pointsTable_->setObjectName(QStringLiteral("gaugePointsTable"));
     pointsTable_->setHorizontalHeaderLabels({tr("ID"), tr("X"), tr("Y")});

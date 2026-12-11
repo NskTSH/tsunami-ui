@@ -16,7 +16,7 @@ protected:
         auto operation = std::move(operation_);
         try { outcome_ = operation(); }
         catch (const std::exception& error) { outcome_.report.insert("error", QString::fromUtf8(error.what())); }
-        catch (...) { outcome_.report.insert("error", QStringLiteral("Source inspection failed without publication.")); }
+        catch (...) { outcome_.report.insert("error", DomainBuilderWidget::tr("Source inspection failed without publication.")); }
         operation = {}; // release worker-only capture before finished/native tail
     }
 private:

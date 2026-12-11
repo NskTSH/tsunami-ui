@@ -1,6 +1,7 @@
 #include "ui/DomainBuilderWidget.h"
 #include "ui/PreparedDomainInspector.h"
 #include "model/Project.h"
+#include "UiRetirementTestOwner.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -53,7 +54,9 @@ bool hasError(const DomainBuilderWidget& builder, const QString& text)
 class DomainInspectionWorkflowTests : public QObject
 {
     Q_OBJECT
+    UiRetirementTestOwner retirement_;
 private slots:
+    void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
     void sourceQualityAndCropInvalidation();
     void sharedGeometryRulesAndBudgets();
     void prepareInspectSharedUndoSaveReopen();
@@ -67,14 +70,17 @@ void DomainInspectionWorkflowTests::sourceQualityAndCropInvalidation()
     QVERIFY(temporary.isValid());
     const auto source = temporary.filePath("source.asc"), output = temporary.filePath("prepared");
     QVERIFY(writeSource(source, true));
+    QString error;
+    const auto project = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(project, &error), qPrintable(error));
     DomainBuilderWidget builder;
+    builder.setProject(project.data());
     auto state = stateFor(builder, source, output);
     state.insert("crop_enabled", true);
     state.insert("crop_row", 1);
     state.insert("crop_column", 1);
     state.insert("crop_rows", 6);
     state.insert("crop_columns", 6);
-    QString error;
     QVERIFY2(builder.setDraftState(state, &error), qPrintable(error));
     QVERIFY(!builder.inspectionReport().value("source_checked").toBool());
     QSignalSpy checked(&builder, &DomainBuilderWidget::inspectionFinished);
@@ -146,7 +152,10 @@ void DomainInspectionWorkflowTests::prepareInspectSharedUndoSaveReopen()
     QVERIFY(temporary.isValid());
     const auto source = temporary.filePath("source.asc");
     QVERIFY(writeSource(source));
-    Project project;
+    QString error;
+    const auto projectOwner = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(projectOwner, &error), qPrintable(error));
+    Project& project = *projectOwner;
     DomainBuilderWidget first, second;
     first.setProject(&project);
     second.setProject(&project);
@@ -160,7 +169,6 @@ void DomainInspectionWorkflowTests::prepareInspectSharedUndoSaveReopen()
     adaptation.insert("enabled", true);
     definition.insert("adaptation", adaptation);
     state.insert("definition", definition);
-    QString error;
     QVERIFY2(first.setDraftState(state, &error), qPrintable(error));
     QVERIFY2(first.commitPendingDraft(&error), qPrintable(error));
     QCOMPARE(second.draftState(), state);
@@ -171,6 +179,7 @@ void DomainInspectionWorkflowTests::prepareInspectSharedUndoSaveReopen()
     QVERIFY2(first.inspectionReport().value("errors").toArray().isEmpty(), qPrintable(first.findChild<QLabel*>("domainInspectionReport")->text()));
     QSignalSpy prepared(&first, &DomainBuilderWidget::workFinished);
     first.findChild<QPushButton*>("domainPrepareButton")->click();
+    QVERIFY2(first.isBusy(), qPrintable(first.findChild<QLabel*>("domainBuilderStatus")->text()));
     QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 30000);
     QVERIFY2(first.inspectionReport().value("prepared_verified").toBool(), qPrintable(first.findChild<QLabel*>("domainBuilderStatus")->text()));
     const auto admitted = project.modelDraft().domainPreparation;
@@ -236,11 +245,13 @@ void DomainInspectionWorkflowTests::cancelledAndSupersededChecksNeverPublish()
     QVERIFY(temporary.isValid());
     const auto source = temporary.filePath("source.asc");
     QVERIFY(writeSource(source));
-    Project project;
+    QString error;
+    const auto projectOwner = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(projectOwner, &error), qPrintable(error));
+    Project& project = *projectOwner;
     DomainBuilderWidget builder;
     builder.setProject(&project);
     auto state = stateFor(builder, source, temporary.filePath("prepared"));
-    QString error;
     QVERIFY2(builder.setDraftState(state, &error), qPrintable(error));
     QVERIFY2(builder.commitPendingDraft(&error), qPrintable(error));
     QSignalSpy checked(&builder, &DomainBuilderWidget::inspectionFinished);
@@ -292,10 +303,11 @@ void DomainInspectionWorkflowTests::geographicDraftRemainsSaveableAndUndoableBut
     QVERIFY(!hasError(first, "Geographic CRS"));
     QVERIFY(project.redo());
     QCOMPARE(first.draftState(), geographic);
-    Project reopened;
-    QVERIFY2(reopened.loadProject(saved, &error, true), qPrintable(error));
+    const auto reopened = QSharedPointer<Project>::create();
+    QVERIFY2(reopened->loadProject(saved, &error, true), qPrintable(error));
+    QVERIFY2(retirement_.installProject(reopened, &error), qPrintable(error));
     DomainBuilderWidget restored;
-    restored.setProject(&reopened);
+    restored.setProject(reopened.data());
     QCOMPARE(restored.draftState(), geographic);
     QVERIFY(hasError(restored, "Geographic CRS"));
     QSignalSpy checked(&restored, &DomainBuilderWidget::inspectionFinished);
@@ -308,6 +320,7 @@ void DomainInspectionWorkflowTests::geographicDraftRemainsSaveableAndUndoableBut
     QVERIFY(!report.contains("Geometry preflight passed"));
     QSignalSpy finished(&restored, &DomainBuilderWidget::workFinished);
     restored.findChild<QPushButton*>("domainPrepareButton")->click();
+    QVERIFY2(restored.isBusy(), qPrintable(restored.findChild<QLabel*>("domainBuilderStatus")->text()));
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
     QVERIFY(restored.findChild<QLabel*>("domainBuilderStatus")->text().contains("Geographic CRS"));
     QVERIFY(!QFile::exists(temporary.filePath("prepared")));

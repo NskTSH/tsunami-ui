@@ -2,6 +2,7 @@
 #include "SolverGridProvenance.h"
 #include "solver/PreparedBuildingGeometry.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -81,22 +82,22 @@ QString AnalysisContext::caption() const
 {
     TerminalResultDataset metadata;
     metadata.datasetType = field;
-    const QString time = (metadata.isAccumulated() ? QStringLiteral("accumulated through %1 s")
-        : metadata.isStatic() ? QStringLiteral("evidence through %1 s") : QStringLiteral("t=%1 s"))
+    const QString time = (metadata.isAccumulated() ? QCoreApplication::translate("AnalysisContext", "accumulated through %1 s")
+        : metadata.isStatic() ? QCoreApplication::translate("AnalysisContext", "evidence through %1 s") : QCoreApplication::translate("AnalysisContext", "t=%1 s"))
         .arg(Number(timeSeconds));
-    QString caption = QStringLiteral("Run: %1 | %2 [%3] | %4 | Dataset: %5")
+    QString caption = QCoreApplication::translate("AnalysisContext", "Run: %1 | %2 [%3] | %4 | Dataset: %5")
         .arg(runId, field, units, time, datasetId);
-    if (!referenceRunId.isEmpty()) caption += QStringLiteral(" | Reference: %1").arg(referenceRunId);
+    if (!referenceRunId.isEmpty()) caption += QCoreApplication::translate("AnalysisContext", " | Reference: %1").arg(referenceRunId);
     if (!operation.isEmpty()) caption += QStringLiteral(" | %1").arg(operation);
-    if (!sourceManifestSha256.isEmpty()) caption += QStringLiteral(" | Source manifest: %1").arg(sourceManifestSha256);
-    if (!referenceManifestSha256.isEmpty()) caption += QStringLiteral(" | Reference manifest: %1").arg(referenceManifestSha256);
+    if (!sourceManifestSha256.isEmpty()) caption += QCoreApplication::translate("AnalysisContext", " | Source manifest: %1").arg(sourceManifestSha256);
+    if (!referenceManifestSha256.isEmpty()) caption += QCoreApplication::translate("AnalysisContext", " | Reference manifest: %1").arg(referenceManifestSha256);
     if (!comparisonNorms.isEmpty()) caption += QStringLiteral(" | L1=%1 [%2]; L2=%3 [%4]; RMS=%5 [%6]")
         .arg(Number(comparisonNorms.value("l1").toDouble()), comparisonNorms.value("l1_units").toString(),
              Number(comparisonNorms.value("l2").toDouble()), comparisonNorms.value("l2_units").toString(),
              Number(comparisonNorms.value("rms").toDouble()), units);
-    caption += QStringLiteral(" | CRS: %1 | Datum: %2").arg(horizontalCrs, verticalDatum);
+    caption += QCoreApplication::translate("AnalysisContext", " | CRS: %1 | Datum: %2").arg(horizontalCrs, verticalDatum);
     if (metadata.requiresInundationMask())
-        caption += QStringLiteral(" | Values apply only where land and inundation-extent masks are 1; zero outside is not an observed value");
+        caption += QCoreApplication::translate("AnalysisContext", " | Values apply only where land and inundation-extent masks are 1; zero outside is not an observed value");
     return caption;
 }
 
@@ -128,12 +129,52 @@ QJsonObject AnalysisContext::toJson() const
                 ? QJsonValue(timeSeconds) : QJsonValue(QJsonValue::Null)}};
 }
 
+bool InundationSupport::matches(int rows, int columns) const
+{
+    const auto matchesShape = [rows, columns](const std::shared_ptr<const FrameData>& mask) {
+        return mask && mask->rows == rows && mask->cols == columns && ValidFrame(*mask, false);
+    };
+    return matchesShape(land) && matchesShape(extent);
+}
+
+bool InundationSupport::contains(std::size_t sample) const
+{
+    return land && extent && sample < land->values.size() && sample < extent->values.size() &&
+        land->values[sample] == 1.0 && extent->values[sample] == 1.0;
+}
+
+std::optional<std::array<QString, 2>> ResultComparison::inundationMaskIds(
+    const ResultDataset& dataset, const TerminalResultDataset& field, QString* error)
+{
+    const std::array types{QStringLiteral("land_mask"), QStringLiteral("inundation_extent_mask")};
+    std::array<QString, 2> matches;
+    const auto ids = dataset.datasetIds();
+    for (std::size_t i = 0; i < types.size(); ++i) {
+        QStringList candidates;
+        for (const auto& id : ids) {
+            const auto mask = dataset.datasetMetadata(id);
+            if (mask && mask->datasetType == types[i] && mask->rows == field.rows &&
+                mask->columns == field.columns && mask->orientation == field.orientation &&
+                mask->horizontalCrs == field.horizontalCrs && mask->verticalDatum == field.verticalDatum &&
+                (i == 0 || (mask->timestep == field.timestep && mask->timeSeconds == field.timeSeconds)))
+                candidates.append(id);
+        }
+        if (candidates.size() != 1) {
+            Fail(error, QCoreApplication::translate("ResultComparison", "Missing or ambiguous %1 support for %2.")
+                .arg(types[i], field.id));
+            return std::nullopt;
+        }
+        matches[i] = candidates.front();
+    }
+    return matches;
+}
+
 std::optional<ResultComparisonOutput> ResultComparison::subtract(
     const ResultComparisonInput& a, const ResultComparisonInput& b, QString* error)
 {
     if (error) error->clear();
     if (!ValidInput(a) || !ValidInput(b)) {
-        Fail(error, QStringLiteral("Comparison requires finite raster data, known time/units and explicit grid identity."));
+        Fail(error, QCoreApplication::translate("ResultComparison", "Comparison requires finite raster data, known time/units and explicit grid identity."));
         return std::nullopt;
     }
     const auto& x = a.metadata;
@@ -143,7 +184,14 @@ std::optional<ResultComparisonOutput> ResultComparison::subtract(
         x.dtype != y.dtype || x.units != y.units || x.horizontalCrs != y.horizontalCrs ||
         x.verticalDatum != y.verticalDatum || x.timeSeconds != y.timeSeconds ||
         a.frame->rows != b.frame->rows || a.frame->cols != b.frame->cols || a.cellArea != b.cellArea || a.areaUnits != b.areaUnits) {
-        Fail(error, QStringLiteral("Incompatible fields: grid, shape, representation, units, CRS, datum and physical time must match exactly; no resampling is performed."));
+        Fail(error, QCoreApplication::translate("ResultComparison", "Incompatible fields: grid, shape, representation, units, CRS, datum and physical time must match exactly; no resampling is performed."));
+        return std::nullopt;
+    }
+    const bool requiresInundationSupport = x.requiresInundationMask();
+    if (requiresInundationSupport &&
+        (!a.inundationSupport.matches(a.frame->rows, a.frame->cols) ||
+         !b.inundationSupport.matches(b.frame->rows, b.frame->cols))) {
+        Fail(error, QCoreApplication::translate("ResultComparison", "Both fields require matching inundation support masks."));
         return std::nullopt;
     }
     ResultComparisonOutput output;
@@ -156,15 +204,16 @@ std::optional<ResultComparisonOutput> ResultComparison::subtract(
     double l2 = 0;
     for (size_t i = 0; i < a.frame->values.size(); ++i) {
         if ((a.validMask && (*a.validMask)[i] > 1) || (b.validMask && (*b.validMask)[i] > 1)) {
-            Fail(error, QStringLiteral("Comparison masks must contain only zero or one.")); return std::nullopt;
+            Fail(error, QCoreApplication::translate("ResultComparison", "Comparison masks must contain only zero or one.")); return std::nullopt;
         }
         const bool valid = (!a.validMask || (*a.validMask)[i]) && (!b.validMask || (*b.validMask)[i]) &&
+            (!requiresInundationSupport || (a.inundationSupport.contains(i) && b.inundationSupport.contains(i))) &&
             std::isfinite(a.frame->values[i]) && std::isfinite(b.frame->values[i]);
         output.validMask.push_back(valid ? 1 : 0);
         if (!valid) { output.frame.values.push_back(0); ++output.norms.excludedSamples; continue; }
         const double value = a.frame->values[i] - b.frame->values[i];
         if (!std::isfinite(value)) {
-            Fail(error, QStringLiteral("Comparison overflowed; no derived field was published."));
+            Fail(error, QCoreApplication::translate("ResultComparison", "Comparison overflowed; no derived field was published."));
             return std::nullopt;
         }
         output.frame.values.push_back(value);
@@ -181,7 +230,7 @@ std::optional<ResultComparisonOutput> ResultComparison::subtract(
     norms.rms = l2 / std::sqrt(norms.supportArea);
     if (!norms.validSamples || !std::isfinite(norms.l1) || !std::isfinite(norms.l2) ||
         !std::isfinite(norms.supportArea) || !std::isfinite(norms.rms)) {
-        Fail(error, QStringLiteral("Comparison has no shared finite valid support or its norms overflowed.")); return std::nullopt;
+        Fail(error, QCoreApplication::translate("ResultComparison", "Comparison has no shared finite valid support or its norms overflowed.")); return std::nullopt;
     }
     norms.fieldUnits = x.units; norms.areaUnits = a.areaUnits;
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -206,7 +255,7 @@ QJsonObject ComparisonNorms::toJson() const
         {"l1_units", fieldUnits + "*" + areaUnits}, {"l2_units", fieldUnits + "*sqrt(" + areaUnits + ")"},
         {"rms_units", fieldUnits}, {"l1_definition", "sum(w*abs(A-B))"}, {"l2_definition", "sqrt(sum(w*(A-B)^2))"},
         {"rms_definition", "sqrt(sum(w*(A-B)^2)/sum(w))"},
-        {"support", "Intersection of provided binary masks and finite A/B; absent mask means all finite cells. Excluded difference cells contain zero, not observations."},
+        {"support", "Intersection of finite A/B, any terrain masks and the required land and extent masks of both inundation fields. Excluded difference cells contain zero, not observations."},
         {"weights", areaUnits == "m2" ? "Uniform verified Cartesian cell area, m2" : "Unit cell weights; physical area is unverified"},
         {"alignment", "Exact grid identity, shape, units, CRS, datum and physical time; no resampling"}};
 }
@@ -220,7 +269,7 @@ std::optional<ProfileGridGeometry> ResultComparison::metricProfileGeometry(const
         static_cast<quint64>(frame.rows) != provenance.rows() || static_cast<quint64>(frame.cols) != provenance.columns() ||
         !std::isfinite(provenance.spacingX()) || !std::isfinite(provenance.spacingY()) ||
         provenance.spacingX() <= 0 || provenance.spacingY() <= 0) {
-        Fail(error, QStringLiteral("Physical profile axes require verified metric root registration matching the displayed north-first raster."));
+        Fail(error, QCoreApplication::translate("ResultComparison", "Physical profile axes require verified metric root registration matching the displayed north-first raster."));
         return std::nullopt;
     }
     ProfileGridGeometry geometry;
@@ -229,7 +278,7 @@ std::optional<ProfileGridGeometry> ResultComparison::metricProfileGeometry(const
     geometry.columnStep = provenance.spacingX(); geometry.rowStep = -provenance.spacingY(); geometry.coordinateUnits = "m";
     geometry.validMask = provenance.validMask();
     if (!std::isfinite(geometry.origin.x()) || !std::isfinite(geometry.origin.y())) {
-        Fail(error, QStringLiteral("Physical profile coordinates overflowed.")); return std::nullopt;
+        Fail(error, QCoreApplication::translate("ResultComparison", "Physical profile coordinates overflowed.")); return std::nullopt;
     }
     return geometry;
 }
@@ -247,7 +296,11 @@ std::optional<QVector<ProfileSample>> ResultComparison::samplePolyline(
         !std::isfinite(geometry.rowStep) || geometry.rowStep == 0.0 ||
         (geometry.validMask && geometry.validMask->size() != frame.values.size()) ||
         (interpolation != ProfileInterpolation::Nearest && interpolation != ProfileInterpolation::Bilinear)) {
-        Fail(error, QStringLiteral("Invalid raster, explicit grid geometry, polyline or sample count (2..1000000)."));
+        Fail(error, QCoreApplication::translate("ResultComparison", "Invalid raster, explicit grid geometry, polyline or sample count (2..1000000)."));
+        return std::nullopt;
+    }
+    if (geometry.inundationSupport && !geometry.inundationSupport->matches(frame.rows, frame.cols)) {
+        Fail(error, QCoreApplication::translate("ResultComparison", "Profile requires matching inundation support masks."));
         return std::nullopt;
     }
     QVector<double> distances;
@@ -266,7 +319,7 @@ std::optional<QVector<ProfileSample>> ResultComparison::samplePolyline(
             std::max({1.0, std::abs(point.y()), std::abs(geometry.origin.y())}) / std::abs(geometry.rowStep));
         if (!finitePoint(point) || !std::isfinite(col) || !std::isfinite(row) ||
             col < -colTolerance || row < -rowTolerance || col > frame.cols - 1 + colTolerance || row > frame.rows - 1 + rowTolerance) {
-            Fail(error, QStringLiteral("Polyline leaves raster sample-center bounds; extrapolation is disabled."));
+            Fail(error, QCoreApplication::translate("ResultComparison", "Polyline leaves raster sample-center bounds; extrapolation is disabled."));
             return std::nullopt;
         }
         if (i > 0) total += std::hypot(point.x() - vertices.at(i - 1).x(),
@@ -274,7 +327,7 @@ std::optional<QVector<ProfileSample>> ResultComparison::samplePolyline(
         distances.append(total);
     }
     if (!std::isfinite(total) || total <= 0.0) {
-        Fail(error, QStringLiteral("Polyline must have a positive finite length."));
+        Fail(error, QCoreApplication::translate("ResultComparison", "Polyline must have a positive finite length."));
         return std::nullopt;
     }
     QVector<ProfileSample> samples;
@@ -284,8 +337,10 @@ std::optional<QVector<ProfileSample>> ResultComparison::samplePolyline(
                             static_cast<size_t>(column)];
     };
     const auto validAt = [&](int row, int column) {
-        return !geometry.validMask || (*geometry.validMask)[static_cast<std::size_t>(row) * static_cast<std::size_t>(frame.cols) +
-            static_cast<std::size_t>(column)] == 1;
+        const auto sample = static_cast<std::size_t>(row) * static_cast<std::size_t>(frame.cols) +
+            static_cast<std::size_t>(column);
+        return (!geometry.validMask || (*geometry.validMask)[sample] == 1) &&
+            (!geometry.inundationSupport || geometry.inundationSupport->contains(sample));
     };
     qsizetype segment = 1;
     for (int i = 0; i < sampleCount; ++i) {
@@ -300,7 +355,7 @@ std::optional<QVector<ProfileSample>> ResultComparison::samplePolyline(
         double value = 0.0;
         if (interpolation == ProfileInterpolation::Nearest) {
             if (!validAt(static_cast<int>(std::round(row)), static_cast<int>(std::round(col)))) {
-                Fail(error, QStringLiteral("Profile crosses absent terrain support; masked samples are not observations.")); return std::nullopt;
+                Fail(error, QCoreApplication::translate("ResultComparison", "Profile crosses an area without valid field support.")); return std::nullopt;
             }
             value = valueAt(static_cast<int>(std::round(row)), static_cast<int>(std::round(col)));
         } else {
@@ -312,13 +367,13 @@ std::optional<QVector<ProfileSample>> ResultComparison::samplePolyline(
             const double v = row - r0;
             if (((1 - u) * (1 - v) > 0 && !validAt(r0, c0)) || (u * (1 - v) > 0 && !validAt(r0, c1)) ||
                 ((1 - u) * v > 0 && !validAt(r1, c0)) || (u * v > 0 && !validAt(r1, c1))) {
-                Fail(error, QStringLiteral("Profile interpolation crosses absent terrain support.")); return std::nullopt;
+                Fail(error, QCoreApplication::translate("ResultComparison", "Profile interpolation crosses an area without valid field support.")); return std::nullopt;
             }
             value = (valueAt(r0, c0) * (1.0 - u) + valueAt(r0, c1) * u) * (1.0 - v) +
                     (valueAt(r1, c0) * (1.0 - u) + valueAt(r1, c1) * u) * v;
         }
         if (!std::isfinite(value)) {
-            Fail(error, QStringLiteral("Profile interpolation overflowed."));
+            Fail(error, QCoreApplication::translate("ResultComparison", "Profile interpolation overflowed."));
             return std::nullopt;
         }
         samples.append({distance, p.x(), p.y(), value});
@@ -334,7 +389,7 @@ bool ResultComparison::writeProfileCsv(const QString& path,
 {
     if (error) error->clear();
     if (samples.isEmpty() || coordinateUnits.isEmpty())
-        return Fail(error, QStringLiteral("A nonempty profile and coordinate units are required."));
+        return Fail(error, QCoreApplication::translate("ResultComparison", "A nonempty profile and coordinate units are required."));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return Fail(error, file.errorString());
     const QByteArray header = "run_id,reference_run_id,dataset_id,field,time_seconds,value_units,horizontal_crs,vertical_datum,grid_identity,operation,distance,coordinate_units,x,y,value,analysis_context_sha256,analysis_context_json\r\n";
@@ -348,7 +403,7 @@ bool ResultComparison::writeProfileCsv(const QString& path,
     for (const ProfileSample& sample : samples) {
         if (!std::isfinite(sample.distance) || !std::isfinite(sample.x) ||
             !std::isfinite(sample.y) || !std::isfinite(sample.value))
-            return Fail(error, QStringLiteral("CSV export rejected a non-finite profile sample."));
+            return Fail(error, QCoreApplication::translate("ResultComparison", "CSV export rejected a non-finite profile sample."));
         QStringList row = prefix;
         row.append({Number(sample.distance), Csv(coordinateUnits), Number(sample.x), Number(sample.y), Number(sample.value)});
         row.append({Csv(metadataHash), Csv(first ? QString::fromUtf8(metadata) : QString())}); first = false;

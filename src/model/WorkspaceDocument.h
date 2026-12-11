@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QPointF>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <optional>
@@ -24,7 +25,26 @@ enum class WorkspaceLayerKind
     Annotation,
     Parameters,
     InputRaster,
+    // Drawn over the fields: shoreline, calculation grid, MC/DG lines and meshes.
+    MapOverlay,
 };
+
+// What a MapOverlay layer draws (its WorkspaceLayerData::datasetId).
+namespace MapOverlayRole
+{
+// Derived from the terrain / the calculation parameters; kept by the document.
+inline const QString Shoreline = QStringLiteral("shoreline");
+inline const QString Sources = QStringLiteral("sources");
+inline const QString ComputationMask = QStringLiteral("computation_mask");
+inline const QString ComputationalGrid = QStringLiteral("computational_grid");
+// Parts of an MC/DG overlay description (sourcePath = its .json), under a group.
+inline const QString HybridLines = QStringLiteral("mcdg_lines");
+inline const QString HybridField = QStringLiteral("mcdg_field");
+inline const QString HybridMesh = QStringLiteral("mcdg_mesh");
+inline const QString HybridGrid = QStringLiteral("mcdg_grid");
+bool IsKnown(const QString& role);
+bool IsHybrid(const QString& role);
+} // namespace MapOverlayRole
 
 struct WorkspaceLayerData
 {
@@ -46,7 +66,24 @@ struct WorkspaceLayerState
     std::optional<double> rangeMinimum;
     std::optional<double> rangeMaximum;
     QString blendMode = QStringLiteral("normal");
+    // How the layer is drawn in this view beyond the fields above: legend,
+    // line colour and width, isolines... (see WorkspaceLayerStyle).
+    QJsonObject style;
 };
+
+// Keys of WorkspaceLayerState::style. Absent keys take the defaults.
+namespace WorkspaceLayerStyle
+{
+inline const QString Legend = QStringLiteral("legend");               // bool
+inline const QString LegendCorner = QStringLiteral("legend_corner");  // top_left|top_right|bottom_left|bottom_right
+inline const QString LineColor = QStringLiteral("line_color");        // "#rrggbb" or "#aarrggbb"
+inline const QString LineWidth = QStringLiteral("line_width");        // pixels, 0.5..10
+inline const QString Isolines = QStringLiteral("isolines");           // bool
+inline const QString IsolineColor = QStringLiteral("isoline_color");  // colour
+inline const QString IsolineCount = QStringLiteral("isoline_count");  // 2..50
+constexpr int MaximumKeys = 16;
+bool Validate(const QJsonObject& style, QString* error = nullptr);
+} // namespace WorkspaceLayerStyle
 
 struct WorkspaceCameraState
 {
@@ -141,7 +178,12 @@ struct WorkspaceExecutionState
 class WorkspaceDocument
 {
 public:
-    static constexpr int CurrentSchemaVersion = 6;
+    static constexpr int CurrentSchemaVersion = 7;
+    // Ids of the overlays the document derives from its terrain and parameters.
+    static const QString ShorelineLayerId;
+    static const QString SourcesLayerId;
+    static const QString ComputationMaskLayerId;
+    static const QString ComputationalGridLayerId;
     static constexpr qsizetype MaximumDocumentBytes = 16 * 1024 * 1024;
     static constexpr qsizetype MaximumLayers = 4096;
     static constexpr qsizetype MaximumViews = 64;
@@ -186,6 +228,10 @@ public:
     bool removeLayer(const QString& id, QString* error = nullptr);
     bool moveLayerInView(const QString& viewId, const QString& layerId,
                          int destinationIndex, QString* error = nullptr);
+    // The whole drawing order of a view at once (first = bottom); the ids must
+    // be exactly those of its layer states.
+    bool setLayerOrderInView(const QString& viewId, const QStringList& order,
+                             QString* error = nullptr);
     bool setLayerState(const QString& viewId, const WorkspaceLayerState& state,
                        QString* error = nullptr);
     bool setResultSelection(const QString& viewId,
@@ -216,6 +262,9 @@ public:
 private:
     static QString nextViewId(const QVector<WorkspaceViewState>& views);
     void ensureLayerStates(const WorkspaceLayerData& layer);
+    // Shoreline with a terrain layer; sources, mask and calculation grid with a
+    // parameters layer; removed with them.
+    void syncDerivedOverlays();
 
     QString name_ = QStringLiteral("Untitled");
     WorkspaceExecutionState execution_;

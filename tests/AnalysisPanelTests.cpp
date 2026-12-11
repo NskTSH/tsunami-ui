@@ -1,4 +1,6 @@
 #include "ui/AnalysisPanel.h"
+#include "ui/MapLegend.h"
+#include "ui/ProfileTool.h"
 #include "model/Project.h"
 #include "model/SolverGridProvenance.h"
 
@@ -7,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QFont>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,7 +24,9 @@
 #include <QTreeWidget>
 #include <QXmlStreamReader>
 #include <QtTest>
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace {
 bool Write(const QString& path, const QByteArray& bytes)
@@ -37,14 +42,27 @@ QString Hash(const QByteArray& bytes)
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 }
 
+struct PackageField {
+    QString id, type, units;
+    QByteArray bytes;
+    int timestep = 2;
+    double timeSeconds = 8.5;
+};
+
 QString Package(const QString& root, const QString& runId, double step = 1.0, bool bathymetry = true,
                 const QByteArray& inputIdentity = QByteArray("same grid with georeferencing"),
-                const QJsonObject& diagnostics = {}, const QString& diagnosticId = QStringLiteral("diagnostics_summary"))
+                const QJsonObject& diagnostics = {}, const QString& diagnosticId = QStringLiteral("diagnostics_summary"),
+                const QList<PackageField>& extraFields = {},
+                const QString& horizontalCrs = QStringLiteral("local_cartesian_unspecified"),
+                const QString& verticalDatum = QStringLiteral("simulation_input_unspecified"))
 {
     const QString path = QDir(root).filePath(runId);
     if (!QDir().mkpath(QDir(path).filePath(QStringLiteral("results")))) return {};
+    QList<PackageField> fields{{"state_eta", "water_surface_elevation", "m", "1 2\n3 4\n"}};
+    if (bathymetry) fields.append(PackageField{"coastal_bathymetry", "bathymetry_depth", "m", "10 10\n10 10\n"});
+    fields.append(extraFields);
     QStringList index{QStringLiteral("NSKTSH-RESULT-INDEX-V1"), QStringLiteral("schema_version=1"),
-        QStringLiteral("run_id=") + runId, QStringLiteral("dataset_count=%1").arg(bathymetry ? 2 : 1)};
+        QStringLiteral("run_id=") + runId, QStringLiteral("dataset_count=%1").arg(fields.size())};
     QJsonArray artifacts;
     const auto artifact = [](const QString& id, const QString& relative, const QByteArray& bytes,
                              const QString& dtype, const QJsonArray& shape) {
@@ -54,27 +72,28 @@ QString Package(const QString& root, const QString& runId, double step = 1.0, bo
             {QStringLiteral("shape"), shape}, {QStringLiteral("dtype"), dtype},
             {QStringLiteral("size_bytes"), static_cast<double>(bytes.size())}};
     };
-    for (int i = 0; i < (bathymetry ? 2 : 1); ++i) {
-        const QString id = i == 0 ? QStringLiteral("state_eta") : QStringLiteral("coastal_bathymetry");
-        const QString type = i == 0 ? QStringLiteral("water_surface_elevation") : QStringLiteral("bathymetry_depth");
-        const QByteArray bytes = i == 0 ? QByteArray("1 2\n3 4\n") : QByteArray("10 10\n10 10\n");
+    for (qsizetype i = 0; i < fields.size(); ++i) {
+        const auto& field = fields.at(i);
+        const QString& id = field.id;
+        const QByteArray& bytes = field.bytes;
         const QString relative = QStringLiteral("results/") + id + QStringLiteral(".txt");
         if (!Write(QDir(path).filePath(relative), bytes)) return {};
         artifacts.append(artifact(id, relative, bytes, QStringLiteral("float64-text-matrix"), {2, 2}));
         const QString prefix = QStringLiteral("dataset.%1.").arg(i);
         index.append({prefix + QStringLiteral("id=") + id,
-            prefix + QStringLiteral("artifact_id=") + id, prefix + QStringLiteral("dataset_type=") + type,
-            prefix + QStringLiteral("timestep=2"), prefix + QStringLiteral("time_seconds=8.5"),
+            prefix + QStringLiteral("artifact_id=") + id, prefix + QStringLiteral("dataset_type=") + field.type,
+            prefix + QStringLiteral("timestep=%1").arg(field.timestep),
+            prefix + QStringLiteral("time_seconds=%1").arg(field.timeSeconds),
             prefix + QStringLiteral("rows=2"), prefix + QStringLiteral("columns=2"),
             prefix + QStringLiteral("orientation=x_rows_y_columns"), prefix + QStringLiteral("dtype=float64"),
-            prefix + QStringLiteral("units=m"), prefix + QStringLiteral("horizontal_crs=local_cartesian_unspecified"),
-            prefix + QStringLiteral("vertical_datum=simulation_input_unspecified"),
+            prefix + QStringLiteral("units=") + field.units, prefix + QStringLiteral("horizontal_crs=") + horizontalCrs,
+            prefix + QStringLiteral("vertical_datum=") + verticalDatum,
             prefix + QStringLiteral("sha256=") + Hash(bytes)});
     }
     const QByteArray indexBytes = (index.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
     if (!Write(QDir(path).filePath(QStringLiteral("results/index.v1")), indexBytes)) return {};
     artifacts.append(artifact(QStringLiteral("result_index"), QStringLiteral("results/index.v1"),
-        indexBytes, QStringLiteral("result-index-v1"), {bathymetry ? 2 : 1}));
+        indexBytes, QStringLiteral("result-index-v1"), {fields.size()}));
     if (!diagnostics.isEmpty()) {
         const QByteArray bytes = QJsonDocument(diagnostics).toJson(QJsonDocument::Compact);
         if (!Write(QDir(path).filePath("results/diagnostics.json"), bytes)) return {};
@@ -97,6 +116,24 @@ QString Package(const QString& root, const QString& runId, double step = 1.0, bo
             {QStringLiteral("message"), QStringLiteral("fixture")}, {QStringLiteral("details"), QJsonArray{}}}}};
     return Write(QDir(path).filePath(QStringLiteral("run_manifest.json")), QJsonDocument(manifest).toJson()) ? path : QString();
 }
+
+QString InundationPackage(const QString& root, const QString& runId, const QByteArray& values,
+                          const QByteArray& extent, int extentTimestep = 2, double extentTimeSeconds = 8.5)
+{
+    return Package(root, runId, 1, true, "same grid with georeferencing", {}, {},
+        {{"arrival", "first_inundation_arrival_time", "s", values},
+         {"initial_land", "land_mask", "1", "1 1\n1 0\n", 0, 0.0},
+         {"observed_extent", "inundation_extent_mask", "1", extent, extentTimestep, extentTimeSeconds}},
+        QStringLiteral("EPSG:32654"), QStringLiteral("MSL"));
+}
+
+QPointF PositionOf(const FrameData& frame, double marker)
+{
+    const auto value = std::find(frame.values.cbegin(), frame.values.cend(), marker);
+    if (value == frame.values.cend()) return {-1, -1};
+    const auto index = value - frame.values.cbegin();
+    return {static_cast<double>(index % frame.cols), static_cast<double>(index / frame.cols)};
+}
 }
 
 class AnalysisPanelTests : public QObject {
@@ -104,6 +141,11 @@ class AnalysisPanelTests : public QObject {
 private slots:
     void polylineProfileUsesSampleCoordinatesAndEmitsPersistence();
     void exactGridSelfComparisonPublishesZeroWithoutReplacingProject();
+    void inundationComparisonUsesIntersectionOfBothRuns();
+    void inundationProfileRequiresItsOwnLandAndExtentSupport();
+    void inundationProfileRejectsAnExtentFromAnotherTime();
+    void rowProfileOmitsInundationWithoutSupport();
+    void rowProfileKeepsObservedZerosAndGaps();
     void identicalBathyValuesWithDifferentSpacingAreRejected();
     void identicalDepthMatricesWithDifferentGridOriginsAreRejected();
     void replacedManifestCannotRedefineTheSelectedModelGrid();
@@ -242,6 +284,176 @@ void AnalysisPanelTests::exactGridSelfComparisonPublishesZeroWithoutReplacingPro
     QCOMPARE(panel.curves().at(0).points, panel.curves().at(1).points);
 }
 
+void AnalysisPanelTests::inundationComparisonUsesIntersectionOfBothRuns()
+{
+    QTemporaryDir root;
+    const auto pathA = InundationPackage(root.path(), "inundation-a", "0 5\n0 0\n", "1 1\n0 1\n");
+    const auto pathB = InundationPackage(root.path(), "inundation-b", "3 0\n9 0\n", "1 0\n1 1\n");
+    QVERIFY(!pathA.isEmpty() && !pathB.isEmpty());
+    Project project;
+    QString error;
+    auto* a = project.resultDatasetForPath(pathA, &error);
+    QVERIFY2(a, qPrintable(error));
+    auto* b = project.resultDatasetForPath(pathB, &error);
+    QVERIFY2(b, qPrintable(error));
+    const auto aFrame = a->frame("arrival");
+    const auto bFrame = b->frame("arrival");
+    QVERIFY(aFrame && bFrame);
+    const auto shared = PositionOf(*bFrame, 3.0);
+    const auto onlyA = PositionOf(*aFrame, 5.0);
+    const auto onlyB = PositionOf(*bFrame, 9.0);
+    QVERIFY(shared.x() >= 0 && onlyA.x() >= 0 && onlyB.x() >= 0);
+
+    const auto referenceLayer = project.addResultLayer("Run B", pathB, "arrival");
+    QVERIFY(!referenceLayer.isEmpty());
+    AnalysisPanel panel(&project, project.views().front().id);
+    panel.setActiveResult(a, "arrival", aFrame, nullptr, {});
+    QVERIFY(panel.selectComparisonLayers({}, referenceLayer));
+    QSignalSpy finished(&panel, &AnalysisPanel::comparisonFinished);
+    panel.compareSelected();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+    QVERIFY2(finished.first().first().toBool(), qPrintable(panel.statusText()));
+    QVERIFY(panel.comparisonNorms());
+    QCOMPARE(panel.comparisonNorms()->validSamples, quint64{1});
+    QCOMPARE(panel.comparisonNorms()->excludedSamples, quint64{3});
+    QCOMPARE(panel.comparisonNorms()->supportArea, 1.0);
+    QCOMPARE(panel.comparisonNorms()->rms, 3.0);
+    QVERIFY(panel.differenceFrame());
+    QCOMPARE(panel.differenceFrame()->minVal, -3.0);
+    QCOMPARE(panel.differenceFrame()->maxVal, -3.0);
+
+    // Both curves can show the genuine zero arrival in common support.
+    panel.setProfilePolyline({shared, shared + (onlyA - shared) / 4.0});
+    QVERIFY2(panel.calculateProfile(&error), qPrintable(error));
+    QCOMPARE(panel.curves().size(), qsizetype(2));
+    QCOMPARE(panel.curves().at(0).points.first().y(), 0.0);
+    QCOMPARE(panel.curves().at(1).points.first().y(), 3.0);
+    const auto previousA = panel.curves().at(0).points;
+    const auto previousB = panel.curves().at(1).points;
+    // A accepts all samples on this line. B excludes the endpoint.
+    panel.setProfilePolyline({shared, onlyA});
+    QVERIFY(!panel.calculateProfile(&error));
+    QVERIFY(error.contains("support"));
+    QCOMPARE(panel.curves().at(0).points, previousA);
+    QCOMPARE(panel.curves().at(1).points, previousB);
+    // The other direction checks that the primary curve has its own mask too.
+    panel.setProfilePolyline({shared, onlyB});
+    QVERIFY(!panel.calculateProfile(&error));
+    QVERIFY(error.contains("support"));
+}
+
+void AnalysisPanelTests::inundationProfileRequiresItsOwnLandAndExtentSupport()
+{
+    QTemporaryDir root;
+    const auto path = InundationPackage(root.path(), "profile-support", "2 4\n0 0\n", "1 1\n0 1\n");
+    QVERIFY(!path.isEmpty());
+    ResultDataset dataset;
+    QString error;
+    QVERIFY2(dataset.loadRunPackage(path, {}, &error), qPrintable(error));
+    const auto frame = dataset.frame("arrival");
+    QVERIFY(frame);
+    const auto start = PositionOf(*frame, 2.0);
+    const auto end = PositionOf(*frame, 4.0);
+    QVERIFY(start.x() >= 0 && end.x() >= 0);
+    AnalysisPanel panel(nullptr, "view");
+    panel.setActiveResult(&dataset, "arrival", frame, nullptr, {});
+    panel.setProfilePolyline({start, end});
+    QVERIFY2(panel.calculateProfile(&error), qPrintable(error));
+    QCOMPARE(panel.curves().first().points.first().y(), 2.0);
+    QCOMPARE(panel.curves().first().points.last().y(), 4.0);
+    const auto previous = panel.curves().first().points;
+    const QPointF across = start.x() == end.x() ? QPointF(1 - start.x(), start.y()) : QPointF(start.x(), 1 - start.y());
+    for (const QPointF& point : {across, across + end - start}) {
+        panel.setProfilePolyline({start, point});
+        QVERIFY(!panel.calculateProfile(&error));
+        QVERIFY(error.contains("support"));
+        QCOMPARE(panel.curves().first().points, previous);
+    }
+}
+
+void AnalysisPanelTests::inundationProfileRejectsAnExtentFromAnotherTime()
+{
+    QTemporaryDir root;
+    const auto path = InundationPackage(root.path(), "wrong-extent-time", "2 4\n0 0\n", "1 1\n0 0\n", 1, 5.0);
+    QVERIFY(!path.isEmpty());
+    ResultDataset dataset;
+    QString error;
+    QVERIFY2(dataset.loadRunPackage(path, {}, &error), qPrintable(error));
+    const auto frame = dataset.frame("arrival");
+    QVERIFY(frame);
+    AnalysisPanel panel(nullptr, "view");
+    panel.setActiveResult(&dataset, "arrival", frame, nullptr, {});
+    panel.setProfilePolyline({PositionOf(*frame, 2.0), PositionOf(*frame, 4.0)});
+    QVERIFY(!panel.calculateProfile(&error));
+    QVERIFY(error.contains("inundation_extent_mask"));
+    QVERIFY(panel.curves().isEmpty());
+}
+
+void AnalysisPanelTests::rowProfileOmitsInundationWithoutSupport()
+{
+    ProfileTool tool;
+    tool.setFrameData({0.0, 0.0}, 1, 2);
+    AnalysisContext context;
+    context.field = QStringLiteral("first_inundation_arrival_time");
+    context.units = QStringLiteral("s");
+    tool.setAnalysisContext(context);
+    QVERIFY(tool.profileValues().empty());
+    QVERIFY(tool.exportCurves().isEmpty());
+}
+
+void AnalysisPanelTests::rowProfileKeepsObservedZerosAndGaps()
+{
+    const auto mask = [](const std::vector<double>& values) {
+        auto frame = std::make_shared<FrameData>();
+        frame->rows = 1;
+        frame->cols = 5;
+        frame->values = values;
+        return frame;
+    };
+    ProfileTool tool;
+    tool.resize(640, 380);
+    tool.setFrameData({0.0, 0.0, 0.0, 4.0, 6.0}, 1, 5);
+    AnalysisContext context;
+    context.runId = QStringLiteral("observed-arrival");
+    context.datasetId = QStringLiteral("arrival");
+    context.field = QStringLiteral("first_inundation_arrival_time");
+    context.units = QStringLiteral("s");
+    context.timeSeconds = 8.5;
+    context.horizontalCrs = QStringLiteral("EPSG:32654");
+    context.verticalDatum = QStringLiteral("MSL");
+    tool.setAnalysisContext(context);
+    tool.setInundationSupport({mask({1, 0, 1, 1, 1}), mask({1, 1, 0, 1, 1})});
+    QCOMPARE(tool.profileValues().size(), std::size_t{5});
+    QCOMPARE(tool.profileValues().at(0), 0.0);
+    QVERIFY(std::isnan(tool.profileValues().at(1)));
+    QVERIFY(std::isnan(tool.profileValues().at(2)));
+    QCOMPARE(tool.profileValues().at(3), 4.0);
+    QCOMPARE(tool.profileValues().at(4), 6.0);
+    const auto curves = tool.exportCurves();
+    QCOMPARE(curves.size(), qsizetype{2});
+    QCOMPARE(curves.at(0).points, QVector<QPointF>({{0, 0}}));
+    QCOMPARE(curves.at(1).points, QVector<QPointF>({{3, 4}, {4, 6}}));
+    QTemporaryDir root;
+    const auto csv = root.filePath("supported-profile.csv");
+    QString error;
+    QVERIFY2(tool.exportCsv(csv, &error), qPrintable(error));
+    const auto bytes = Read(csv);
+    QCOMPARE(bytes.count('\n'), qsizetype{4});
+    QVERIFY(bytes.contains(",0,0,0,0\r\n"));
+    QVERIFY(bytes.contains(",3,0,3,4\r\n"));
+
+    const auto capture = qEnvironmentVariable("TSUNAMI_PROFILE_CAPTURE");
+    if (!capture.isEmpty()) {
+        tool.show();
+        QCoreApplication::processEvents();
+        QVERIFY(tool.grab().save(capture));
+    }
+
+    tool.setFrameData({0, 0, 0, 0, 0}, 1, 5);
+    QVERIFY(tool.profileValues().empty());
+    QVERIFY(tool.exportCurves().isEmpty());
+}
+
 void AnalysisPanelTests::identicalBathyValuesWithDifferentSpacingAreRejected()
 {
     QTemporaryDir root;
@@ -355,18 +567,27 @@ void AnalysisPanelTests::mapAndGraphExportsRetainContext()
     context.timeSeconds = 8.5;
     QGraphicsScene scene;
     scene.addRect(0, 0, 20, 20, QPen(Qt::blue), QBrush(Qt::blue));
-    QImage legend(20, 100, QImage::Format_RGB32);
-    legend.fill(Qt::red);
+    QGraphicsView view(&scene);
+    view.resize(500, 300);
+    MapLegend legend(view.viewport());
+    legend.setTitle(QStringLiteral("Peak surface"));
+    legend.setUnit(QStringLiteral("metres"));
+    legend.setRange(3.0, 17.0);
+    legend.setScheme(ColorScheme::fromStops({}, {{0.0, qRgb(100, 25, 115)}, {1.0, qRgb(250, 70, 180)}}));
+    legend.show();
+    view.show();
+    QCoreApplication::processEvents();
+    QVERIFY(legend.isVisible());
     QString error;
     const QString png = root.filePath(QStringLiteral("map.png"));
-    QVERIFY2(AnalysisExport::writeMapPng(png, scene, QRectF(0, 0, 20, 20), QSize(800, 600), legend, context, &error), qPrintable(error));
+    QVERIFY2(AnalysisExport::writeMapPng(png, scene, QRectF(0, 0, 20, 20), QSize(800, 600), {}, context, &error), qPrintable(error));
     QImage read(png);
     QVERIFY(!read.isNull());
     const auto metadata = QJsonDocument::fromJson(read.text(QStringLiteral("AnalysisContext")).toUtf8()).object();
     QCOMPARE(metadata.value(QStringLiteral("run_id")).toString(), context.runId);
     QCOMPARE(metadata.value(QStringLiteral("time_seconds")).toDouble(), 8.5);
     const QString svg = root.filePath(QStringLiteral("map.svg"));
-    QVERIFY2(AnalysisExport::writeMapSvg(svg, scene, QRectF(0, 0, 20, 20), legend, context, &error), qPrintable(error));
+    QVERIFY2(AnalysisExport::writeMapSvg(svg, scene, QRectF(0, 0, 20, 20), {}, context, &error), qPrintable(error));
     QFile svgFile(svg);
     QVERIFY(svgFile.open(QIODevice::ReadOnly));
     const QByteArray svgBytes = svgFile.readAll();
@@ -380,7 +601,9 @@ void AnalysisPanelTests::mapAndGraphExportsRetainContext()
     const auto svgContext = QJsonDocument::fromJson(description.toUtf8()).object();
     QCOMPARE(svgContext.value(QStringLiteral("run_id")).toString(), context.runId);
     QCOMPARE(svgContext.value(QStringLiteral("time_seconds")).toDouble(), 8.5);
-    QVERIFY(svgBytes.contains("<image")); // Supplied raster legend is embedded.
+    QVERIFY(svgBytes.contains("Peak surface"));
+    QVERIFY(svgBytes.contains("metres"));
+    QVERIFY(svgBytes.contains("<image")); // The visible legend's colour bar is rasterized.
     const QVector<AnalysisCurve> curves{{QStringLiteral("A"), {{1.25, 2}, {8.5, 3}}, Qt::blue}};
     QVERIFY2(AnalysisExport::writeGraphPdf(root.filePath(QStringLiteral("profile.pdf")), curves,
         QStringLiteral("time"), QStringLiteral("s"), context, &error), qPrintable(error));

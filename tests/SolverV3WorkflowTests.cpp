@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <optional>
 
 #ifndef NSKTSH_TEST_SOLVER_V3
@@ -235,8 +236,8 @@ void SolverV3WorkflowTests::mainWindowRunOwnsV3InputsSavesAndRepeats()
     QVERIFY2(project->gridDataset()->loadASC(fixture->source, &error), qPrintable(error));
     QVERIFY2(project->setModelDraft(fixture->draft, &error), qPrintable(error));
     QVERIFY2(project->setRunProfile(fixture->profile, &error), qPrintable(error));
-    MainWindow window(project, {}, nullptr, retirement_.coordinator());
-    auto* runner = window.findChild<SimulationRunnerWidget*>(); auto* editor = window.findChild<BuildingEditor*>();
+    auto window = std::make_unique<MainWindow>(project, QString(), nullptr, retirement_.coordinator());
+    auto* runner = window->findChild<SimulationRunnerWidget*>(); auto* editor = window->findChild<BuildingEditor*>();
     QVERIFY(runner && editor);
     auto* launch = runner->findChild<QPushButton*>("launchSimulationButton"); QVERIFY(launch);
     QTRY_VERIFY_WITH_TIMEOUT(launch->isEnabled(), 15000);
@@ -278,7 +279,7 @@ void SolverV3WorkflowTests::mainWindowRunOwnsV3InputsSavesAndRepeats()
     QCOMPARE(geometryHash, originalGeometry.value("geometry_sha256").toString());
     QCOMPARE(Text(request->abiV3()->structures.geometry_sha256), geometryHash);
     QCOMPARE(SolverStructuresGeometrySha256(snapshot->abi().grids[0], snapshot->abiV3()->structures, "EPSG:32654", "MSL", &error), geometryHash);
-    const auto* viewer = window.findChild<GridViewerWidget*>(); QVERIFY(viewer);
+    const auto* viewer = window->findChild<GridViewerWidget*>(); QVERIFY(viewer);
     QTRY_VERIFY_WITH_TIMEOUT(viewer->activeResultDataset() && viewer->activeResultDataset()->runId() == runId, 15000);
     const QString portablePath = root.filePath("sdk-v3-portable.tsunamiproj");
     QVERIFY2(project->saveProject(portablePath, ProjectStorageMode::Hdf5EmbeddedAll, &error), qPrintable(error));
@@ -286,7 +287,14 @@ void SolverV3WorkflowTests::mainWindowRunOwnsV3InputsSavesAndRepeats()
     QVERIFY2(editor->commitPendingEdits(&error), qPrintable(error));
     QCOMPARE(loads->objectMetadata("signal-a"), originalGeometry);
     QCOMPARE(snapshot->abiV3()->structures.objects[0].top_elevation, 10.0);
-    QVERIFY(QFile::remove(fixture->source)); QVERIFY(QFile::remove(fixture->scenario));
+    // The live inspector may still hold the original terrain open on Windows.
+    window.reset();
+    project.reset();
+    QVERIFY2(retirement_.drainRetired(&error), qPrintable(error));
+    QFile source(fixture->source);
+    QFile scenario(fixture->scenario);
+    QVERIFY2(source.remove(), qPrintable(source.errorString()));
+    QVERIFY2(scenario.remove(), qPrintable(scenario.errorString()));
 
     SimulationRunnerWidget cold;
     auto* history = cold.findChild<QListWidget*>("runHistoryList");QVERIFY(history);

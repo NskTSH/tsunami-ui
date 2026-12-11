@@ -13,6 +13,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QToolBar>
 #include <algorithm>
@@ -45,24 +46,30 @@ private:
 BuildingMapTools::BuildingMapTools(QGraphicsView* view, QGraphicsScene* scene, QObject* parent)
     : QObject(parent), view_(view), scene_(scene)
 {
-    toolbar_ = new QToolBar(tr("Buildings on map"), view);
+    toolbar_ = new QToolBar(tr("Building tools"), view);
     toolbar_->setObjectName("buildingMapTools");
-    const auto action = [this](const QString& label, const QString& name, auto callback, bool editing) {
-        auto* item = toolbar_->addAction(label); item->setObjectName(name);
+    toolbar_->setMovable(false); toolbar_->setFloatable(false);
+    // The modes are shown; Finish, Remove and Cancel appear on the map while a
+    // tool is active (and answer Enter, Delete and Esc).
+    const QString legend = tr("Blue: source contour, orange: mapped cells, red: exterior faces.");
+    const auto action = [this, &legend](const QString& label, const QString& name, auto callback, bool editing,
+                                        bool shown, std::optional<Mode> mode = std::nullopt) {
+        auto* item = new QAction(label, toolbar_); item->setObjectName(name);
         connect(item, &QAction::triggered, this, callback);
         if (editing) editingActions_.append(item);
+        if (shown) { toolbar_->addAction(item); item->setToolTip(label + QStringLiteral(". ") + legend); }
+        if (mode) { item->setCheckable(true); modeActions_.append({item, *mode}); }
     };
-    action(tr("Navigate"), "buildingMapNavigate", [this] { discardInteraction(); }, false);
-    action(tr("Select"), "buildingMapSelect", [this] { setMode(Mode::Select); }, true);
-    action(tr("Draw building"), "buildingMapDraw", [this] { setMode(Mode::Draw); }, true);
-    action(tr("Move vertex"), "buildingMapMoveVertex", [this] { setMode(Mode::MoveVertex); }, true);
-    action(tr("Move building"), "buildingMapMoveBuilding", [this] { setMode(Mode::MoveBuilding); }, true);
-    action(tr("Finish"), "buildingMapFinish", [this] { finishPolygon(); }, true);
-    action(tr("Remove"), "buildingMapRemove", [this] { removeSelected(); }, true);
-    action(tr("Cancel"), "buildingMapCancel", [this] { discardInteraction(); }, false);
-    auto* legend = new QLabel(tr("Blue: source contour | Orange: mapped cells | Red: exterior faces"));
-    legend->setObjectName("buildingMapLegend"); toolbar_->addWidget(legend);
-    status_ = new QLabel; status_->setObjectName("buildingMapStatus"); toolbar_->addWidget(status_);
+    action(tr("Navigate"), "buildingMapNavigate", [this] { discardInteraction(); }, false, false);
+    action(tr("Select"), "buildingMapSelect", [this] { setMode(Mode::Select); }, true, true, Mode::Select);
+    action(tr("Draw building"), "buildingMapDraw", [this] { setMode(Mode::Draw); }, true, true, Mode::Draw);
+    action(tr("Move vertex"), "buildingMapMoveVertex", [this] { setMode(Mode::MoveVertex); }, true, true, Mode::MoveVertex);
+    action(tr("Move building"), "buildingMapMoveBuilding", [this] { setMode(Mode::MoveBuilding); }, true, true, Mode::MoveBuilding);
+    action(tr("Finish"), "buildingMapFinish", [this] { finishPolygon(); }, true, false);
+    action(tr("Remove"), "buildingMapRemove", [this] { removeSelected(); }, true, false);
+    action(tr("Cancel"), "buildingMapCancel", [this] { discardInteraction(); }, false, false);
+    auto* legendLabel = new QLabel(legend, toolbar_); legendLabel->setObjectName("buildingMapLegend"); legendLabel->hide();
+    status_ = new QLabel(toolbar_); status_->setObjectName("buildingMapStatus"); status_->hide();
     if (view_) { view_->installEventFilter(this); view_->viewport()->installEventFilter(this); }
     if (scene_) connect(scene_, &QGraphicsScene::sceneRectChanged, this, [this] { refreshOverlay(); });
     updateActions(); refreshOverlay();
@@ -77,8 +84,15 @@ BuildingMapTools::~BuildingMapTools()
 }
 QWidget* BuildingMapTools::toolsWidget() const { return toolbar_.data(); }
 QString BuildingMapTools::statusText() const { return status_ ? status_->text() : QString(); }
+void BuildingMapTools::setStatus(const QString& text)
+{ if (status_) status_->setText(text); syncModeActions(); emit toolStateChanged(); }
+void BuildingMapTools::syncModeActions()
+{ for (const auto& [action, mode] : modeActions_) if (action) { const QSignalBlocker blocker(action); action->setChecked(mode_ == mode); } }
+bool BuildingMapTools::toolActive() const { return mode_ != Mode::Navigate || hasPendingInteraction(); }
+bool BuildingMapTools::canFinishTool() const { return mode_ == Mode::Draw; }
+bool BuildingMapTools::canRemoveTool() const { return mode_ != Mode::Draw && mode_ != Mode::Navigate && selectedBuilding(); }
 bool BuildingMapTools::fail(QString* error, const QString& text)
-{ if (error) *error = text; if (status_) status_->setText(text); emit validationFailed(text); return false; }
+{ if (error) *error = text; setStatus(text); emit validationFailed(text); return false; }
 bool BuildingMapTools::registrationAvailable() const
 {
     return grid_ && grid_->isLoaded() && grid_->isGeoreferenced() && grid_->rows() > 0 && grid_->cols() > 0 &&
@@ -121,7 +135,7 @@ void BuildingMapTools::setContext(GridDataset* grid, const QString& crs, const Q
             grid_->xllCorner() == pendingX_ && grid_->yllCorner() == pendingY_ && grid_->cellSize() == pendingCell_;
         contextSuspended_ = !same || !editable_;
         if (changed || contextSuspended_) setPreparedPreview({});
-        if (contextSuspended_ && status_) status_->setText(tr("Building edit suspended: the source context changed. Restore its context or Cancel; pending world coordinates are retained."));
+        if (contextSuspended_) setStatus(tr("Building edit suspended: the source context changed. Restore its context or Cancel; pending world coordinates are retained."));
     } else {
         if (changed) { cancelInteraction(); setPreparedPreview({}); }
         if (!editingAvailable()) cancelInteraction();
@@ -177,7 +191,7 @@ void BuildingMapTools::cancelInteraction()
     pendingFootprint_.clear(); original_.reset(); ghost_.reset(); dragging_ = false; dragVertex_ = -1;
     dragFootprint_.clear(); mode_ = Mode::Navigate; consumeRelease_ = false; contextSuspended_ = false;
     if (view_) view_->viewport()->unsetCursor();
-    if (status_) status_->clear();
+    setStatus({});
     setPendingState(); updateActions();
 }
 void BuildingMapTools::discardInteraction()
@@ -201,7 +215,7 @@ bool BuildingMapTools::setMode(Mode mode, QString* error)
     if (hasPendingInteraction()) return fail(error, tr("Finish or cancel the pending building edit first."));
     cancelInteraction(); mode_ = mode;
     if (view_) { view_->viewport()->setCursor(Qt::CrossCursor); view_->setFocus(); }
-    if (status_) status_->setText(mode == Mode::Draw
+    setStatus(mode == Mode::Draw
         ? tr("Click continuous world vertices; Enter/Finish closes the polygon, Backspace removes a vertex, Esc cancels.")
         : tr("Select a compatible building; drag in a move mode. Esc cancels; Delete requests removal."));
     refreshOverlay(); return true;
@@ -414,7 +428,8 @@ void BuildingMapTools::setPreparedPreview(std::shared_ptr<const PreparedBuilding
 }
 bool BuildingMapTools::eventFilter(QObject* watched, QEvent* event)
 {
-    if (!view_ || (watched != view_ && watched != view_->viewport())) return QObject::eventFilter(watched, event);
+    if (mapInputPaused_ || !view_ || (watched != view_ && watched != view_->viewport()))
+        return QObject::eventFilter(watched, event);
     if (event->type() == QEvent::KeyPress && mode_ != Mode::Navigate) {
         auto* key = static_cast<QKeyEvent*>(event);
         if (key->key() == Qt::Key_Escape) { discardInteraction(); return true; }

@@ -34,6 +34,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtTest>
@@ -109,6 +110,7 @@ private slots:
     void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
 private slots:
     void drawingPublishesOneSharedUndoableBuilding();
+    void mapSelectionShowsAndRaisesBuildingProperties();
     void vertexMoveAndDeleteRetainStableIdentity();
     void pendingGeometryIsIncludedInProjectSave_data();
     void pendingGeometryIsIncludedInProjectSave();
@@ -122,6 +124,71 @@ private slots:
     void canceledLargePreviewCannotAdmitStaleContext();
     void terrainAbovePreviewCellBudgetIsRejected();
 };
+
+void BuildingMapWorkflowTests::mapSelectionShowsAndRaisesBuildingProperties()
+{
+    Fixture fixture;
+    QString error;
+    QVERIFY2(fixture.create(&error), qPrintable(error));
+    MainWindow window(fixture.project, {}, nullptr, retirement_.coordinator());
+    ShowCanvas(window);
+    auto* controller = window.buildingMapController_;
+    auto* tools = window.gridViewer_->buildingMapTools();
+    QTRY_VERIFY2_WITH_TIMEOUT(controller->editingAvailable(), qPrintable(controller->statusText()), 15000);
+    QVERIFY2(Draw(tools, Rectangle, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
+    QVERIFY2(Draw(tools, {{8, 9}, {10, 9}, {10, 7}, {8, 7}}, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
+    const auto buildings = fixture.project->modelDraft().buildings;
+    QCOMPARE(buildings.size(), 2);
+
+    // The building editor is the Buildings page of the Properties panel.
+    auto* dock = window.findChild<QDockWidget*>("propertiesDock");
+    auto* editor = window.buildingEditor_;
+    auto* tabs = window.findChild<QTabWidget*>("buildingEditorTabs");
+    auto* catalog = window.findChild<QListWidget*>("buildingCatalog");
+    QVERIFY(dock && tabs && catalog);
+    window.findChild<QAction*>("buildingMapSelect")->trigger();
+    QCOMPARE(tools->mode(), BuildingMapTools::Mode::Select);
+    window.showProperties(MainWindow::PropertiesPage::Empty);
+    tabs->setCurrentIndex(1);
+    catalog->setCurrentRow(0);
+    QCOMPARE(window.buildingEditor_->selectedBuildingId(), buildings.at(0).id);
+    QCOMPARE(tools->selectedId(), buildings.at(0).id);
+    QVERIFY(!editor->isVisible());
+    QCOMPARE(tabs->currentIndex(), 1);
+
+    auto* view = View(window);
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->mapFromScene(QPointF(12, 12)));
+    QVERIFY(!editor->isVisible());
+    auto* height = window.findChild<QLineEdit*>("building_height");
+    QVERIFY(height);
+    height->setText(QStringLiteral("invalid height"));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->mapFromScene(QPointF(9, 8)));
+    QVERIFY(!editor->isVisible());
+    QCOMPARE(catalog->currentRow(), 0);
+    QCOMPARE(height->text(), QStringLiteral("invalid height"));
+    window.buildingEditor_->discardPendingEdits();
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->mapFromScene(QPointF(9, 8)));
+    QTRY_VERIFY(dock->isVisible() && editor->isVisible() && !editor->visibleRegion().isEmpty());
+    QCOMPARE(window.propertiesPage(), MainWindow::PropertiesPage::Buildings);
+    QCOMPARE(tabs->currentIndex(), 0);
+    QCOMPARE(catalog->currentRow(), 1);
+    QCOMPARE(window.buildingEditor_->selectedBuildingId(), buildings.at(1).id);
+
+    // Another object in the Properties panel; selecting the building brings it back.
+    window.showProperties(MainWindow::PropertiesPage::Domain);
+    QTRY_VERIFY(!editor->isVisible());
+    tabs->setCurrentIndex(1);
+    QTRY_VERIFY2_WITH_TIMEOUT(controller->editingAvailable(), qPrintable(controller->statusText()), 15000);
+    QVERIFY(tools->selectAt(QPointF(9, 8)));
+    QCOMPARE(tools->selectedId(), buildings.at(1).id);
+    QCOMPARE(tabs->currentIndex(), 0);
+    QTRY_COMPARE(window.propertiesPage(), MainWindow::PropertiesPage::Buildings);
+    QVERIFY(dock->isVisible() && editor->isVisible());
+    QVERIFY(window.rect().contains(dock->geometry().center()));
+    QCOMPARE(catalog->currentRow(), 1);
+}
 
 void BuildingMapWorkflowTests::drawingPublishesOneSharedUndoableBuilding()
 {
@@ -251,15 +318,20 @@ void BuildingMapWorkflowTests::pendingPeerFormAndCommittedPeerEditsRejectStaleDr
     QVERIFY(tools->updateDrag(QPointF(2.5, 13), &error));
     second.buildingEditor_->findChild<QLineEdit*>("building_name")->setText("Peer pending name");
     QVERIFY(second.buildingEditor_->hasPendingEdits());
+    QSignalSpy history(fixture.project.data(), &Project::historyChanged);
     QVERIFY(tools->finishDrag(&error));
     QVERIFY(controller->hasPendingEdits());
-    QVERIFY(!second.buildingEditor_->hasPendingEdits());
-    QCOMPARE(fixture.project->modelDraft().buildings.first().name, QStringLiteral("Peer pending name"));
+    QVERIFY(second.buildingEditor_->hasPendingEdits());
+    QCOMPARE(second.buildingEditor_->findChild<QLineEdit*>("building_name")->text(), QStringLiteral("Peer pending name"));
+    QCOMPARE(fixture.project->modelDraft().buildings.first().name, original.name);
     QCOMPARE(fixture.project->modelDraft().buildings.first().footprint, original.footprint);
-    QVERIFY(controller->statusText().contains("changed this building"));
+    QCOMPARE(history.count(), 0);
     QVERIFY(!controller->commitPendingEdits(&error));
+    QVERIFY2(error.contains("/buildings"), qPrintable(error));
     QVERIFY(!fixture.project->saveProject(fixture.directory.filePath("conflicted.tsunamiproj"), &error));
     controller->discardPendingEdits();
+    QVERIFY2(second.buildingEditor_->commitPendingEdits(&error), qPrintable(error));
+    QCOMPARE(fixture.project->modelDraft().buildings.first().name, QStringLiteral("Peer pending name"));
     QTRY_VERIFY_WITH_TIMEOUT(controller->editingAvailable(), 15000);
     QVERIFY(tools->setMode(BuildingMapTools::Mode::MoveVertex, &error));
     QVERIFY(tools->beginDrag(QPointF(3, 13), &error));
@@ -287,18 +359,30 @@ void BuildingMapWorkflowTests::peerDomainCrsChangeRetainsDrawingUntilOriginalCon
     const auto pending = tools->pendingFootprint();
     auto* peerCrs = second.domainBuilder_->findChild<QLineEdit*>("domainHorizontalCrs");
     QVERIFY(peerCrs);
+    const auto originalDomain = fixture.project->modelDraft().domainPreparation;
     peerCrs->setText("EPSG:32654");
     QVERIFY(second.domainBuilder_->hasPendingDraft());
+    QSignalSpy history(fixture.project.data(), &Project::historyChanged);
     QVERIFY(!controller->commitPendingEdits(&error));
-    QCOMPARE(fixture.project->modelDraft().domainPreparation.value("horizontal_crs").toString(), QStringLiteral("EPSG:32654"));
+    QVERIFY2(error.contains("different terrain context"), qPrintable(error));
+    QCOMPARE(fixture.project->modelDraft().domainPreparation, originalDomain);
+    QVERIFY(second.domainBuilder_->hasPendingDraft());
+    QCOMPARE(peerCrs->text(), QStringLiteral("EPSG:32654"));
     QVERIFY(controller->hasPendingEdits());
     QCOMPARE(tools->pendingFootprint(), pending);
     QVERIFY(fixture.project->modelDraft().buildings.isEmpty());
+    QCOMPARE(history.count(), 0);
+
+    second.domainBuilder_->discardPendingDraft();
+    auto remoteDomain = originalDomain;
+    remoteDomain.insert("horizontal_crs", "EPSG:32654");
+    QVERIFY2(fixture.project->setDomainPreparationDraft(remoteDomain, &error), qPrintable(error));
     QTRY_VERIFY_WITH_TIMEOUT(!controller->isPreviewBusy(), 15000);
     QVERIFY(!controller->editingAvailable());
     QVERIFY2(controller->statusText().contains("another terrain context"), qPrintable(controller->statusText()));
-    peerCrs->setText("LOCAL_METRES");
-    QVERIFY(second.domainBuilder_->commitPendingDraft(&error));
+    QVERIFY(!controller->commitPendingEdits(&error));
+    QCOMPARE(tools->pendingFootprint(), pending);
+    QVERIFY2(fixture.project->setDomainPreparationDraft(originalDomain, &error), qPrintable(error));
     QTRY_VERIFY2_WITH_TIMEOUT(controller->editingAvailable(), qPrintable(controller->statusText()), 15000);
     QCOMPARE(tools->pendingFootprint(), pending);
     QVERIFY2(controller->commitPendingEdits(&error), qPrintable(error));

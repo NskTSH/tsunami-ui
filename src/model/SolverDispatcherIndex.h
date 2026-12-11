@@ -35,11 +35,14 @@ struct SolverDispatcherScan
 class SolverDispatcherIndex final
 {
 public:
+    enum class ScanPurpose { Admission, NewAttempt, History };
+
     static constexpr qint64 MaximumMetadataBytes = 1024 * 1024;
     static constexpr qsizetype MaximumEntries = 4096;
     static constexpr qint64 MaximumScanBytes = 64 * 1024 * 1024;
 
     static bool entryPath(const QString& directory);
     static SolverDispatcherRecord readSummary(const QString& directory);
-    static SolverDispatcherScan scan(const QString& applicationRoot);
+    static SolverDispatcherScan scan(const QString& applicationRoot,
+                                    ScanPurpose purpose = ScanPurpose::Admission);
 };

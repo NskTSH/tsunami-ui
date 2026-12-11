@@ -6,6 +6,7 @@
 #include <QRectF>
 #include <QVector>
 #include <optional>
+#include <utility>
 
 class GridDataset;
 class QGraphicsView;
@@ -53,7 +54,13 @@ public:
     bool capturePendingRegion(Region& original, QRect& proposed, QString* error = nullptr) const;
     void cancelInteraction();
     void refreshOverlay();
+    // The active tool, as shown by the map's tool hint (Finish/Cancel).
+    bool toolActive() const { return mode_ != Mode::Navigate || hasPendingInteraction(); }
+    bool canFinishTool() const { return hasPendingInteraction(); }
+    void setMapInputPaused(bool paused) { mapInputPaused_ = paused; }
+    bool mapInputPaused() const { return mapInputPaused_; }
 signals:
+    void toolStateChanged();
     void interactionStarted(bool* allowed);
     void interactionChanged(bool pending);
     void proposalEdited();
@@ -66,6 +73,7 @@ private:
     friend class DomainMapOverlay;
     const Region* selected() const;
     bool fail(QString*, const QString&);
+    void setStatus(const QString&);
     bool activate(QString*);
     void updateActions();
     void paintOverlay(QPainter*);
@@ -78,6 +86,8 @@ private:
     QPointer<QToolBar> toolbar_;
     QPointer<QLabel> status_;
     QPointer<QComboBox> targets_;
+    QAction* targetAction_ = nullptr;
+    QVector<std::pair<QPointer<QAction>, Mode>> modeActions_;
     QVector<QPointer<QAction>> actions_;
     QVector<Region> regions_;
     QString selectedId_ = QStringLiteral("root");
@@ -86,4 +96,5 @@ private:
     std::optional<QRect> proposal_;
     QPoint anchor_, fixedCorner_;
     bool editable_ = false, dragging_ = false, suspended_ = false, destroying_ = false;
+    bool mapInputPaused_ = false;
 };

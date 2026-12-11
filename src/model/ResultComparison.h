@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QPointF>
 #include <QVector>
+#include <array>
 #include <limits>
 #include <cstdint>
 #include <optional>
@@ -36,6 +37,15 @@ struct AnalysisContext {
                                        const QString& gridIdentity = {});
 };
 
+struct InundationSupport {
+    std::shared_ptr<const FrameData> land;
+    std::shared_ptr<const FrameData> extent;
+
+    bool matches(int rows, int columns) const;
+    // A row-major sample is observed only when both masks are one.
+    bool contains(std::size_t sample) const;
+};
+
 struct ResultComparisonInput {
     QString runId;
     TerminalResultDataset metadata;
@@ -47,6 +57,7 @@ struct ResultComparisonInput {
     std::shared_ptr<const std::vector<std::uint8_t>> validMask;
     double cellArea = 1;
     QString areaUnits = QStringLiteral("cell2");
+    InundationSupport inundationSupport; // Required for inundation fields.
 };
 
 struct ComparisonNorms {
@@ -73,6 +84,7 @@ struct ProfileGridGeometry {
     double rowStep = 1.0;
     QString coordinateUnits = QStringLiteral("cell");
     std::shared_ptr<const std::vector<std::uint8_t>> validMask;
+    std::optional<InundationSupport> inundationSupport;
 };
 
 enum class ProfileInterpolation { Nearest, Bilinear };
@@ -86,6 +98,9 @@ struct ProfileSample {
 
 class ResultComparison {
 public:
+    // Resolve the unique land and same-epoch extent mask, in that order.
+    static std::optional<std::array<QString, 2>> inundationMaskIds(
+        const ResultDataset& dataset, const TerminalResultDataset& field, QString* error = nullptr);
     // Only already admitted metric root provenance can produce physical axes.
     static std::optional<ProfileGridGeometry> metricProfileGeometry(
         const FrameData& frame, const SolverGridProvenance& provenance, QString* error = nullptr);

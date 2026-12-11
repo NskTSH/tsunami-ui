@@ -3,6 +3,7 @@
 #include "model/RasterSource.h"
 #include "model/ScenarioDocument.h"
 #include "io/Hdf5Raster.h"
+#include "UiRetirementTestOwner.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -62,7 +63,9 @@ bool HdfGrid(const QString& path, QString* error)
 class RasterImportWorkflowTests : public QObject
 {
     Q_OBJECT
+    UiRetirementTestOwner retirement_;
 private slots:
+    void cleanup() { retirement_.finishOrFail(__FILE__, __LINE__); }
     void oldDraftAbsenceKeepsExactSnapshot();
     void exactSourceOptionsSaveOpenUndoAndPreview();
     void sourceControlsPublishValidSettings();
@@ -231,7 +234,9 @@ void RasterImportWorkflowTests::prepareSourceAndSaveScenario()
     } else {
         QVERIFY2(HdfGrid(source, &error), qPrintable(error));
     }
-    Project project;
+    const auto projectOwner = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(projectOwner, &error), qPrintable(error));
+    Project& project = *projectOwner;
     DomainBuilderWidget builder;
     builder.setProject(&project);
     QVERIFY(builder.setDraftState(Configure(builder, source, temporary.filePath("prepared"), &options), &error));
@@ -251,6 +256,7 @@ void RasterImportWorkflowTests::prepareSourceAndSaveScenario()
     QCOMPARE(preview.elevations.front(), -10.0);
     QSignalSpy finished(&builder, &DomainBuilderWidget::workFinished);
     builder.findChild<QPushButton*>("domainPrepareButton")->click();
+    QVERIFY2(builder.isBusy(), qPrintable(builder.findChild<QLabel*>("domainBuilderStatus")->text()));
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
     const auto manifest = project.modelDraft().domainPreparation.value("prepared_manifest_path").toString();
     QVERIFY2(!manifest.isEmpty(), qPrintable(builder.findChild<QLabel*>("domainBuilderStatus")->text()));
@@ -299,8 +305,11 @@ void RasterImportWorkflowTests::missingZRegistrationAndConflictingHdfConventionF
     QVERIFY(temporary.isValid());
     const auto sourceZ = temporary.filePath("source.z");
     QVERIFY(Write(sourceZ, ZGrid()));
-    DomainBuilderWidget builder;
     QString error;
+    const auto project = QSharedPointer<Project>::create();
+    QVERIFY2(retirement_.installProject(project, &error), qPrintable(error));
+    DomainBuilderWidget builder;
+    builder.setProject(project.data());
     QVERIFY(builder.setDraftState(Configure(builder, sourceZ, temporary.filePath("missing-registration")), &error));
     QVERIFY(!builder.preparationOptions(&error));
     QVERIFY(error.contains("registration", Qt::CaseInsensitive) || error.contains("coordinates", Qt::CaseInsensitive));
@@ -311,6 +320,7 @@ void RasterImportWorkflowTests::missingZRegistrationAndConflictingHdfConventionF
     QVERIFY(builder.setDraftState(Configure(builder, sourceHdf, temporary.filePath("conflict"), &options), &error));
     QSignalSpy finished(&builder, &DomainBuilderWidget::workFinished);
     builder.findChild<QPushButton*>("domainPrepareButton")->click();
+    QVERIFY2(builder.isBusy(), qPrintable(builder.findChild<QLabel*>("domainBuilderStatus")->text()));
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
     QVERIFY(!QFile::exists(temporary.filePath("conflict")));
     QVERIFY(builder.draftState().value("prepared_manifest_path").toString().isEmpty());
