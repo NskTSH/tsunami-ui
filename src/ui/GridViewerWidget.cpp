@@ -932,17 +932,18 @@ QIcon GridViewerWidget::colorIcon(const QColor& c) const
 
 void GridViewerWidget::addBathymetryLayer(const QString& filename)
 {
+    const QSignalBlocker blocker(layerTree_);
     removeBathymetryLayerItem();
 
     bathItem_ = new QTreeWidgetItem(catBathymetry_);
     bathItem_->setText(0, filename);
-    bathItem_->setCheckState(0, Qt::Checked);
+    bathItem_->setCheckState(0, scene_->showBathymetry() ? Qt::Checked : Qt::Unchecked);
     bathItem_->setIcon(0, colorIcon(QColor(0, 100, 200)));
     bathItem_->setFlags(bathItem_->flags() | Qt::ItemIsUserCheckable);
 
     bathIsoItem_ = new QTreeWidgetItem(bathItem_);
     bathIsoItem_->setText(0, tr("Isolines"));
-    bathIsoItem_->setCheckState(0, Qt::Unchecked);
+    bathIsoItem_->setCheckState(0, scene_->showBathIsolines() ? Qt::Checked : Qt::Unchecked);
     bathIsoItem_->setIcon(0, colorIcon(QColor(40, 40, 40)));
     bathIsoItem_->setFlags(bathIsoItem_->flags() | Qt::ItemIsUserCheckable);
     bathIsoItem_->setToolTip(0, tr("Double-click to change color"));
@@ -1200,6 +1201,20 @@ bool GridViewerWidget::presentWorkspaceResult(
         clearWorkspaceResult();
         return false;
     }
+    applyingResultPresentation_ = true;
+    gradient_->setDefinedLimits(std::nullopt);
+    gradient_->loadPreset(state.palette);
+    const double paletteMinimum = state.rangeMinimum.value_or(frame->minVal);
+    const double paletteMaximum = state.rangeMaximum.value_or(frame->maxVal);
+    gradient_->setRange(paletteMinimum, paletteMaximum);
+    gradient_->setEnabled(true);
+    applyingResultPresentation_ = false;
+    scene_->setDgFieldPalette(state.palette, paletteMinimum, paletteMaximum);
+
+    // A style edit can reuse the selected frame and its analysis inputs.
+    if (activeResults_ == dataset && activeDatasetId_ == datasetId &&
+        activeResultLayerId_ == layerId && activeFrame_ == frame) return true;
+
     const bool seriesChanged = activeResults_ != dataset ||
         !dataset->seriesDatasetIds(activeDatasetId_).contains(datasetId);
     if (seriesChanged) {
@@ -1233,18 +1248,6 @@ bool GridViewerWidget::presentWorkspaceResult(
         activeResultDescription_ += tr(" | 1 marks output without scientific qualification");
     setResultContext(tr("Selected: %1").arg(activeResultDescription_),
         tr("Legend, cursor probe and analysis use this selected layer. Other visible layers may be composited on the map."));
-    applyingResultPresentation_ = true;
-    // The layer's own range is the scale here, not limits of an earlier preview.
-    gradient_->setDefinedLimits(std::nullopt);
-    gradient_->loadPreset(state.palette);
-    gradient_->setRange(state.rangeMinimum.value_or(frame->minVal),
-                        state.rangeMaximum.value_or(frame->maxVal));
-    // Workspace palettes/ranges persist in the layer; the legend only shows them
-    // and opens the palette window bound to the layer.
-    gradient_->setEnabled(true);
-    applyingResultPresentation_ = false;
-    scene_->setDgFieldPalette(state.palette, state.rangeMinimum.value_or(frame->minVal),
-                              state.rangeMaximum.value_or(frame->maxVal));
     scene_->setOverlayData(frame->values, frame->rows, frame->cols,
                            frame->minVal, frame->maxVal);
     profileTool_->setFrameData(frame->values, frame->rows, frame->cols);
@@ -1474,7 +1477,7 @@ bool GridViewerWidget::presentMapOverlays(const MapOverlayPresentation& overlays
     const bool isolines = overlays.bathymetryStyle.value(WorkspaceLayerStyle::Isolines).toBool(false);
     const QColor isolineColour = colourOf(overlays.bathymetryStyle, WorkspaceLayerStyle::IsolineColor, QColor(40, 40, 40));
     const int isolineCount = overlays.bathymetryStyle.value(WorkspaceLayerStyle::IsolineCount).toInt(10);
-    if (isolines && (isolineCount != isolineCount_ || !isolinesShown_)) {
+    if (isolines && (isolineCount != isolineCount_ || !scene_->showBathIsolines())) {
         scene_->autoComputeBathIsolineLevels(isolineCount);
         isolineCount_ = isolineCount;
     }
@@ -1482,8 +1485,11 @@ bool GridViewerWidget::presentMapOverlays(const MapOverlayPresentation& overlays
         appliedIsolineColour_ = isolineColour;
         scene_->setBathIsolineColor(isolineColour);
     }
-    if (isolines != isolinesShown_) scene_->setShowBathIsolines(isolines);
-    isolinesShown_ = isolines;
+    scene_->setShowBathIsolines(isolines);
+    if (bathIsoItem_) {
+        const QSignalBlocker blocker(layerTree_);
+        bathIsoItem_->setCheckState(0, isolines ? Qt::Checked : Qt::Unchecked);
+    }
 
     bool loaded = true;
     if (overlays.hybridPath.isEmpty()) {
@@ -1851,11 +1857,13 @@ void GridViewerWidget::onLayerTreeContextMenu(QPoint pos)
         menu.exec(layerTree_->viewport()->mapToGlobal(pos));
 }
 
-void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename)
+void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename, const bool fitCamera)
 {
+    GridScene::RasterUpdate rasterUpdate(*scene_);
     if (canvasTool_ != CanvasTool::Pan) cancelActiveTool();
     clearSelection();
     grid_ = grid;
+    isolineCount_ = 0;
     // Another terrain may fit an overlay that did not fit the previous one, and
     // the shown one may not fit the new terrain: the next presentation checks again.
     failedHybridPath_.clear();
@@ -1894,11 +1902,17 @@ void GridViewerWidget::setGridDataset(GridDataset* grid, const QString& filename
             }
         }
 
-        scene_->rebuildRaster();
-        view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
-        reportMapViewport();
     }
+    rasterUpdate.finish();
+    if (fitCamera) fitTerrainInView();
     emit terrainContextChanged();
+}
+
+void GridViewerWidget::fitTerrainInView()
+{
+    if (!grid_ || !grid_->isLoaded()) return;
+    view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
+    reportMapViewport();
 }
 
 void GridViewerWidget::reportMapViewport()

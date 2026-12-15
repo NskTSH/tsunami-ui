@@ -116,6 +116,7 @@ private slots:
     void layerListOrdersAndHidesLayersOfTheMap();
     void objectTreeShowsDerivedOverlaysAndChecksTheMap();
     void lineColourOfAnOverlayIsAPropertyOfTheMap();
+    void newMapReusesTerrainWithTheSamePaletteAndRange();
     void secondMapWindowKeepsItsOwnLayers();
     void objectsAreDraggedFromTheTreeToMapsAndLists();
     void mapWindowsAreUndoneWithoutLosingEarlierEdits();
@@ -323,6 +324,52 @@ void MapWindowsWorkflowTests::lineColourOfAnOverlayIsAPropertyOfTheMap()
     QVERIFY(!window->gridViewer_->legendAt(QStringLiteral("bottom_right"))->isVisible());
     legend->setChecked(false);
     QTRY_VERIFY(!window->gridViewer_->legendAt(QStringLiteral("top_left"))->isVisible());
+}
+
+void MapWindowsWorkflowTests::newMapReusesTerrainWithTheSamePaletteAndRange()
+{
+    MainWindow* created = nullptr;
+    const auto project = makeProject(&created);
+    std::unique_ptr<MainWindow> window(created);
+    QVERIFY(project);
+    const QString firstId = window->viewId();
+    const QString bathymetry = QStringLiteral("bathymetry");
+    auto* first = window->gridViewer_->scene();
+    const auto tileKey = [&](const GridScene& scene, const QString& viewId) {
+        const double z = 1.0 + 10.0 * OrderOf(*project, viewId, bathymetry);
+        for (auto* item : scene.items()) {
+            auto* tile = qgraphicsitem_cast<QGraphicsPixmapItem*>(item);
+            if (tile && tile->zValue() == z) return tile->pixmap().cacheKey();
+        }
+        return qint64{0};
+    };
+    const auto start = first->bathymetryColourPasses();
+    const auto reference = tileKey(*first, firstId);
+    QVERIFY(reference);
+    QString error;
+    const QString secondId = project->addView({}, QStringLiteral("Second"));
+    window->openMapWindow(secondId);
+    auto* second = window->extraMaps_.front().viewer->scene();
+    qInfo() << "Colour passes while opening second map:" << first->bathymetryColourPasses() - start
+            << second->bathymetryColourPasses();
+    QCOMPARE(first->bathymetryColourPasses(), start);
+    QCOMPARE(second->bathymetryColourPasses(), 0ULL);
+    QCOMPARE(tileKey(*second, secondId), reference);
+
+    auto state = *State(*project, secondId, bathymetry);
+    const auto initial = state;
+    state.rangeMinimum = 0.0;
+    state.rangeMaximum = 50.0;
+    QVERIFY2(project->setLayerState(secondId, state, &error), qPrintable(error));
+    QCOMPARE(second->bathymetryColourPasses(), 1ULL);
+    QVERIFY(tileKey(*second, secondId) != reference);
+    state.palette = QStringLiteral("hot_r");
+    QVERIFY2(project->setLayerState(secondId, state, &error), qPrintable(error));
+    QCOMPARE(second->bathymetryColourPasses(), 2ULL);
+    QVERIFY2(project->setLayerState(secondId, initial, &error), qPrintable(error));
+    QCOMPARE(second->bathymetryColourPasses(), 2ULL);
+    QCOMPARE(tileKey(*second, secondId), reference);
+    QCOMPARE(tileKey(*first, firstId), reference);
 }
 
 void MapWindowsWorkflowTests::secondMapWindowKeepsItsOwnLayers()

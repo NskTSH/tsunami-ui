@@ -11,4 +11,6 @@
 // value per triangle. A bound field can declare mesh.element_value_dataset_id;
 // otherwise it corresponds to state_eta_max. Relative file names resolve
 // against the JSON's folder.
-std::shared_ptr<HybridOverlay> LoadHybridOverlay(const QString& path, QString* error = nullptr);
+// Windows share a live, immutable parse when the description and its tables
+// have the same contents.
+std::shared_ptr<const HybridOverlay> LoadHybridOverlay(const QString& path, QString* error = nullptr);

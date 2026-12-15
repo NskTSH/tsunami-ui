@@ -295,14 +295,9 @@ GridScene::GridScene(QObject* parent)
 
 void GridScene::setGridDataset(GridDataset* grid)
 {
+    const bool hadTerrain = bool(terrainCache_);
     grid_ = grid;
-    if (grid_ && grid_->isLoaded()) {
-        rebuildRaster();
-    } else {
-        for (auto* item : std::as_const(shorelineItems_)) delete item;
-        shorelineItems_.clear();
-        clearMapTiles();
-    }
+    if (hadTerrain || (grid_ && grid_->isLoaded())) rebuildRaster();
 }
 
 void GridScene::setGradient(GradientEditor* gradient)
@@ -330,8 +325,34 @@ void GridScene::setParameterSet(ParameterSet* params)
     params_ = params;
 }
 
+GridScene::RasterUpdate::RasterUpdate(GridScene& scene) : scene_(&scene)
+{
+    ++scene_->rasterUpdateDepth_;
+}
+
+GridScene::RasterUpdate::~RasterUpdate()
+{
+    finish();
+}
+
+void GridScene::RasterUpdate::finish()
+{
+    GridScene* scene = std::exchange(scene_, nullptr);
+    if (!scene || --scene->rasterUpdateDepth_ != 0) return;
+    const bool rebuild = std::exchange(scene->rasterUpdatePending_, false);
+    const bool refreshHybrid = std::exchange(scene->hybridRefreshPending_, false);
+    if (rebuild) scene->rebuildRaster();
+    else if (refreshHybrid) scene->refreshHybridOverlay();
+}
+
 void GridScene::rebuildRaster()
 {
+    if (rasterUpdateDepth_) {
+        rasterUpdatePending_ = true;
+        return;
+    }
+    ++rasterRebuilds_;
+
     QRectF savedSelectionRect;
     if (selectionRectItem_) {
         savedSelectionRect = selectionRectItem_->rect();
@@ -367,6 +388,7 @@ void GridScene::rebuildRaster()
     }
 
     const bool hasGrid = grid_ && grid_->isLoaded();
+    useTerrainCache(hasGrid ? grid_->sharedData() : nullptr);
 
     // Determine scene rect from grid or overlay
     if (hasGrid) {
@@ -378,6 +400,7 @@ void GridScene::rebuildRaster()
         setSceneRect(0, 0, overlayCols_, overlayRows_);
     } else {
         clearMapTiles();
+        emit rasterRebuilt();
         return;
     }
 
@@ -437,6 +460,26 @@ void GridScene::rebuildRaster()
     {
         setSelectedRegion(savedSelectionRect);
     }
+    emit rasterRebuilt();
+}
+
+void GridScene::useTerrainCache(const std::shared_ptr<const TerrainRows>& data)
+{
+    if (terrainCache_ && terrainCache_->data.lock() == data && data) return;
+    terrainCache_.reset();
+    bathymetryTileCache_.reset();
+    if (!data) return;
+
+    // Only the GUI thread accesses these pixmaps. The index owns no terrain
+    // or render data and snapshots from separate projects have different rows.
+    static QHash<const TerrainRows*, std::weak_ptr<TerrainRenderCache>> caches;
+    caches.removeIf([](decltype(caches)::iterator it) { return it.value().expired(); });
+    terrainCache_ = caches.value(data.get()).lock();
+    if (!terrainCache_ || terrainCache_->data.lock() != data) {
+        terrainCache_ = std::make_shared<TerrainRenderCache>();
+        terrainCache_->data = data;
+        caches.insert(data.get(), terrainCache_);
+    }
 }
 
 void GridScene::renderBathymetryTiles()
@@ -450,8 +493,6 @@ void GridScene::renderBathymetryTiles()
     // scale starts at zero, not at the highest land.
     const double minV = bathymetryRangeMinimum_.value_or(bathymetryPalette_.isEmpty() ? grid_->minValue() : 0.0);
     const double maxV = bathymetryRangeMaximum_.value_or(grid_->maxValue());
-    const ColorMapper mapper = bathymetryPalette_.isEmpty()
-        ? gradient_->mapper(minV, maxV) : LayerMapper(bathymetryPalette_, minV, maxV);
     // Land (depth <= 0): the map tiles show it. Beneath them, a plain land
     // colour (as the map's own) keeps the coast visible where no tile came.
     const QRgb landColor = qRgb(242, 239, 233);
@@ -468,29 +509,29 @@ void GridScene::renderBathymetryTiles()
         landItem->setOpacity(bathymetryOpacity_);
         landItem->setZValue(landZ);
     };
-    // The same terrain in the same colours: the tiles of the last rebuild.
-    // (The legacy shared gradient has no revision to compare, so it is not cached.)
-    const auto data = grid_->sharedData();
-    BathymetryTileCache& cache = bathymetryTileCache_;
-    const bool cacheable = !bathymetryPalette_.isEmpty() && data;
-    if (cacheable && !cache.data.expired() && cache.data.lock() == data && cache.rows == rows &&
-        cache.cols == cols && cache.hasNoData == grid_->hasNoData() && cache.nodata == grid_->nodataValue() &&
-        cache.palette == bathymetryPalette_ && cache.minimum == minV && cache.maximum == maxV) {
-        for (const auto& tile : std::as_const(cache.tiles)) place(tile.at, tile.water, tile.land);
-        return;
-    }
-    cache = {};
+    // The legacy gradient is mutable and has no palette identity.
+    const bool cacheable = !bathymetryPalette_.isEmpty() && terrainCache_;
     if (cacheable) {
-        cache.data = data;
-        cache.rows = rows;
-        cache.cols = cols;
-        cache.hasNoData = grid_->hasNoData();
-        cache.nodata = grid_->nodataValue();
-        cache.palette = bathymetryPalette_;
-        cache.minimum = minV;
-        cache.maximum = maxV;
+        for (const auto& entry : std::as_const(terrainCache_->tileSets)) {
+            const auto tiles = entry.lock();
+            if (!tiles || tiles->palette != bathymetryPalette_ ||
+                tiles->minimum != minV || tiles->maximum != maxV) continue;
+            bathymetryTileCache_ = tiles;
+            for (const auto& tile : tiles->tiles) place(tile.at, tile.water, tile.land);
+            return;
+        }
     }
+    bathymetryTileCache_.reset();
+    const auto tiles = cacheable ? std::make_shared<BathymetryTiles>() : nullptr;
+    if (tiles) {
+        tiles->palette = bathymetryPalette_;
+        tiles->minimum = minV;
+        tiles->maximum = maxV;
+    }
+    const ColorMapper mapper = bathymetryPalette_.isEmpty()
+        ? gradient_->mapper(minV, maxV) : LayerMapper(bathymetryPalette_, minV, maxV);
 
+    ++bathymetryColourPasses_;
     for (int ty = 0; ty < rows; ty += TILE_SIZE) {
         for (int tx = 0; tx < cols; tx += TILE_SIZE) {
             int tw = std::min(TILE_SIZE, cols - tx);
@@ -521,8 +562,13 @@ void GridScene::renderBathymetryTiles()
             const QPixmap water = QPixmap::fromImage(tile);
             const QPixmap landPixmap = hasLand ? QPixmap::fromImage(land) : QPixmap();
             place(QPoint(tx, ty), water, landPixmap);
-            if (cacheable) cache.tiles.push_back({QPoint(tx, ty), water, landPixmap});
+            if (tiles) tiles->tiles.push_back({QPoint(tx, ty), water, landPixmap});
         }
+    }
+    if (tiles) {
+        terrainCache_->tileSets.removeIf([](const auto& entry) { return entry.expired(); });
+        terrainCache_->tileSets.append(tiles);
+        bathymetryTileCache_ = tiles;
     }
 }
 
@@ -949,15 +995,18 @@ void GridScene::setOverlayData(const std::vector<double>& data, int rows, int co
     overlayMin_ = minVal;
     overlayMax_ = maxVal;
     hasOverlay_ = true;
+    if (workspaceRasterMode_ && showOverlayIso_) rebuildRaster();
 }
 
 void GridScene::clearOverlay()
 {
+    const bool removeIsolines = hasOverlay_ && workspaceRasterMode_ && showOverlayIso_;
     hasOverlay_ = false;
     overlayImage_ = QImage();
     overlayData_.clear();
     overlayRows_ = 0;
     overlayCols_ = 0;
+    if (removeIsolines) rebuildRaster();
 }
 
 bool GridScene::setWorkspaceRasterLayers(
@@ -1035,6 +1084,8 @@ bool GridScene::setWorkspaceRasterLayers(
         ids.insert(layer.id);
     }
 
+    if (workspaceRasterMode_ && workspaceRasterLayers_ == layers) return true;
+
     for (auto iterator = workspaceImageCache_.begin();
          iterator != workspaceImageCache_.end();) {
         if (!ids.contains(iterator.key())) iterator = workspaceImageCache_.erase(iterator);
@@ -1048,6 +1099,7 @@ bool GridScene::setWorkspaceRasterLayers(
 
 void GridScene::clearWorkspaceRasterLayers()
 {
+    if (!workspaceRasterMode_) return;
     workspaceRasterLayers_.clear();
     workspaceImageCache_.clear();
     workspaceRasterMode_ = false;
@@ -1113,23 +1165,24 @@ void GridScene::renderWorkspaceRasterLayers()
         // in the project's figures. A non-zero value there (run-up) is drawn.
         const bool landMasked = grid_ && grid_->isLoaded() &&
             grid_->rows() == layer.frame->rows && grid_->cols() == layer.frame->cols;
-        QString landKey = landMasked
-            ? QStringLiteral("%1x%2:%3:%4").arg(grid_->rows()).arg(grid_->cols())
-                  .arg(grid_->minValue(), 0, 'g', 17).arg(grid_->maxValue(), 0, 'g', 17)
-            : QString();
+        const auto terrain = landMasked ? grid_->sharedData() : nullptr;
+        QString nativeStrips;
         // In the registered field, native triangles replace the DG columns.
         // Include the actual ranges in the image key because two descriptions
         // for the same run may have different strips.
         if (&layer == nativeLayer) {
             for (const HybridStrip& strip : hybridOverlay_->strips)
                 if (strip.method == QStringLiteral("DG"))
-                    landKey += QStringLiteral("|dg:%1-%2").arg(strip.beginColumn).arg(strip.endColumn);
+                    nativeStrips += QStringLiteral("|dg:%1-%2").arg(strip.beginColumn).arg(strip.endColumn);
         }
         if (!cachedFrame || cachedFrame.get() != layer.frame.get() ||
             cached.palette != layer.palette || cached.minimum != minimum ||
             cached.maximum != maximum || cached.zeroIsTransparent != layer.zeroIsTransparent ||
-            masksChanged || cached.landKey != landKey || cached.image.isNull()) {
-            cached.landKey = landKey;
+            masksChanged || cached.terrain.owner_before(terrain) || terrain.owner_before(cached.terrain) ||
+            cached.nativeStrips != nativeStrips ||
+            cached.pixmap.isNull()) {
+            cached.terrain = terrain;
+            cached.nativeStrips = nativeStrips;
             cached.frame = layer.frame;
             cached.palette = layer.palette;
             cached.minimum = minimum;
@@ -1137,9 +1190,8 @@ void GridScene::renderWorkspaceRasterLayers()
             cached.zeroIsTransparent = layer.zeroIsTransparent;
             cached.supportMasks.clear();
             for (const auto& mask : layer.supportMasks) cached.supportMasks.push_back(mask);
-            cached.image = QImage(
-                layer.frame->cols, layer.frame->rows, QImage::Format_ARGB32);
-            cached.image.fill(Qt::transparent);
+            QImage image(layer.frame->cols, layer.frame->rows, QImage::Format_ARGB32);
+            image.fill(Qt::transparent);
             const ColorMapper mapper = LayerMapper(layer.palette, minimum, maximum);
             const QRgb undefined = mapper.map(std::numeric_limits<double>::quiet_NaN());
             std::vector<bool> dgColumn;
@@ -1151,7 +1203,7 @@ void GridScene::renderWorkspaceRasterLayers()
                 }
             }
             for (int row = 0; row < layer.frame->rows; ++row) {
-                auto* pixels = reinterpret_cast<QRgb*>(cached.image.scanLine(row));
+                auto* pixels = reinterpret_cast<QRgb*>(image.scanLine(row));
                 for (int column = 0; column < layer.frame->cols; ++column) {
                     if (!dgColumn.empty() && dgColumn[static_cast<std::size_t>(column)]) continue;
                     const std::size_t sample =
@@ -1172,9 +1224,10 @@ void GridScene::renderWorkspaceRasterLayers()
                     pixels[column] = mapper.map(value);
                 }
             }
+            cached.pixmap = QPixmap::fromImage(std::move(image));
         }
         auto* item = new CompositionPixmapItem(
-            QPixmap::fromImage(cached.image), CompositionMode(layer.blendMode));
+            cached.pixmap, CompositionMode(layer.blendMode));
         addItem(item);
         item->setPos(0, 0);
         item->setOpacity(layer.opacity);
@@ -1330,20 +1383,28 @@ void GridScene::autoComputeOverlayIsolineLevels(int count)
 
 void GridScene::setShowBathymetry(bool show)
 {
+    if (showBathymetry_ == show) return;
     showBathymetry_ = show;
     rebuildRaster();
 }
 void GridScene::setShowComputationMask(bool show) { showMask_ = show; rebuildRaster(); }
 void GridScene::setShowSubgridLines(bool show) { showSubgrids_ = show; rebuildRaster(); }
 void GridScene::setShowSources(bool show) { showSources_ = show; rebuildRaster(); }
-void GridScene::setShowBathIsolines(bool show) { showBathIso_ = show; rebuildRaster(); }
+void GridScene::setShowBathIsolines(bool show)
+{
+    if (showBathIso_ == show) return;
+    showBathIso_ = show;
+    rebuildRaster();
+}
 void GridScene::setShowOverlayIsolines(bool show) { showOverlayIso_ = show; rebuildRaster(); }
 
 void GridScene::setBathymetryPresentation(const bool visible, const double opacity,
                                           const double zValue)
 {
+    const double clamped = std::clamp(opacity, 0.0, 1.0);
+    if (showBathymetry_ == visible && bathymetryOpacity_ == clamped && bathymetryZ_ == zValue) return;
     showBathymetry_ = visible;
-    bathymetryOpacity_ = std::clamp(opacity, 0.0, 1.0);
+    bathymetryOpacity_ = clamped;
     bathymetryZ_ = zValue;
     rebuildRaster();
 }
@@ -1456,6 +1517,23 @@ void GridScene::setOverlayOrder(const QHash<QString, double>& order)
 
 void GridScene::renderShoreline()
 {
+    if (!terrainCache_) return;
+    if (!terrainCache_->shoreline) {
+        terrainCache_->shoreline = buildShorelinePaths();
+        emit shorelineGeometryBuilt();
+    }
+    double top = std::max(bathymetryZ_, overlayZ_);
+    for (const auto& layer : workspaceRasterLayers_) top = std::max(top, layer.zValue + 0.5);
+    for (const auto& path : *terrainCache_->shoreline) {
+        auto* item = addPath(path, shorelinePen_);
+        stackOverlay(item, MapOverlayRole::Shoreline, top + 5.8);
+        item->setData(0, QStringLiteral("shoreline"));
+        shorelineItems_.append(item);
+    }
+}
+
+QVector<QPainterPath> GridScene::buildShorelinePaths() const
+{
     const int rows = grid_->rows();
     const int cols = grid_->cols();
     const auto water = [this](int row, int column) {
@@ -1464,18 +1542,13 @@ void GridScene::renderShoreline()
     const auto land = [this](int row, int column) {
         return grid_->isValidCell(row, column) && grid_->value(row, column) <= 0.0;
     };
-    // Above every result raster: the coast stays readable over the run-up.
-    double top = std::max(bathymetryZ_, overlayZ_);
-    for (const auto& layer : workspaceRasterLayers_) top = std::max(top, layer.zValue + 0.5);
     constexpr int BatchSize = 8192;
+    QVector<QPainterPath> paths;
     QPainterPath path;
     int inBatch = 0;
     const auto flush = [&] {
         if (inBatch == 0) return;
-        auto* item = addPath(path, shorelinePen_);
-        stackOverlay(item, MapOverlayRole::Shoreline, top + 5.8);
-        item->setData(0, QStringLiteral("shoreline"));
-        shorelineItems_.append(item);
+        paths.append(path);
         path = QPainterPath();
         inBatch = 0;
     };
@@ -1499,6 +1572,7 @@ void GridScene::renderShoreline()
         }
     }
     flush();
+    return paths;
 }
 
 void GridScene::setBathymetryPalette(const QString& palette, const std::optional<double> minimum,
@@ -1513,7 +1587,7 @@ void GridScene::setBathymetryPalette(const QString& palette, const std::optional
     bathymetryPalette_ = usable;
     bathymetryRangeMinimum_ = low;
     bathymetryRangeMaximum_ = high;
-    rebuildRaster();
+    if (grid_ && grid_->isLoaded() && showBathymetry_) rebuildRaster();
 }
 
 void GridScene::setHybridOverlay(std::shared_ptr<const HybridOverlay> overlay)
@@ -1522,25 +1596,29 @@ void GridScene::setHybridOverlay(std::shared_ptr<const HybridOverlay> overlay)
     dgFieldImage_ = QImage();
     dgFieldImageKey_.clear();
     hybridMeshEdges_.clear();
-    if (hybridOverlay_) {
-        // Each shared edge once: sorted node pairs, no invented triangulation.
-        std::vector<std::uint64_t> keys;
-        keys.reserve(static_cast<std::size_t>(hybridOverlay_->triangles.size()) * 3U);
-        for (const auto& triangle : hybridOverlay_->triangles) {
-            for (int edge = 0; edge < 3; ++edge) {
-                const auto a = static_cast<std::uint64_t>(triangle[static_cast<std::size_t>(edge)]);
-                const auto b = static_cast<std::uint64_t>(triangle[static_cast<std::size_t>((edge + 1) % 3)]);
-                keys.push_back((std::min(a, b) << 32U) | std::max(a, b));
-            }
-        }
-        std::sort(keys.begin(), keys.end());
-        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-        hybridMeshEdges_.reserve(static_cast<qsizetype>(keys.size()));
-        for (const auto key : keys)
-            hybridMeshEdges_.append(QLineF(hybridOverlay_->nodes.at(static_cast<qsizetype>(key >> 32U)),
-                                           hybridOverlay_->nodes.at(static_cast<qsizetype>(key & 0xffffffffULL))));
-    }
     rebuildRaster();
+}
+
+void GridScene::buildHybridMeshEdges()
+{
+    if (!hybridMeshEdges_.isEmpty() || hybridOverlay_->triangles.isEmpty()) return;
+    ++dgMeshEdgeBuilds_;
+    // Each shared edge once, from the node pairs of the supplied triangles.
+    std::vector<std::uint64_t> keys;
+    keys.reserve(static_cast<std::size_t>(hybridOverlay_->triangles.size()) * 3U);
+    for (const auto& triangle : hybridOverlay_->triangles) {
+        for (int edge = 0; edge < 3; ++edge) {
+            const auto a = static_cast<std::uint64_t>(triangle[static_cast<std::size_t>(edge)]);
+            const auto b = static_cast<std::uint64_t>(triangle[static_cast<std::size_t>((edge + 1) % 3)]);
+            keys.push_back((std::min(a, b) << 32U) | std::max(a, b));
+        }
+    }
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    hybridMeshEdges_.reserve(static_cast<qsizetype>(keys.size()));
+    for (const auto key : keys)
+        hybridMeshEdges_.append(QLineF(hybridOverlay_->nodes.at(static_cast<qsizetype>(key >> 32U)),
+                                       hybridOverlay_->nodes.at(static_cast<qsizetype>(key & 0xffffffffULL))));
 }
 
 void GridScene::setShowStrips(const bool show) { if (showStrips_ != show) { showStrips_ = show; refreshHybridOverlay(); } }
@@ -1566,6 +1644,10 @@ void GridScene::setDgFieldPalette(const QString& palette, const double low, cons
 
 void GridScene::refreshHybridOverlay()
 {
+    if (rasterUpdateDepth_) {
+        hybridRefreshPending_ = true;
+        return;
+    }
     stripSeamItems_.clear();
     dgMeshItems_.clear();
     cellGridItem_ = nullptr;
@@ -1661,7 +1743,8 @@ void GridScene::renderHybridOverlay()
     }
 
     // DG mesh edges in bounded batches.
-    if (showDgMesh_ && !hybridMeshEdges_.isEmpty()) {
+    if (showDgMesh_) {
+        buildHybridMeshEdges();
         constexpr qsizetype BatchSize = 4096;
         for (qsizetype start = 0; start < hybridMeshEdges_.size(); start += BatchSize) {
             QPainterPath path;

@@ -259,6 +259,16 @@ LayerPropertiesWidget::LayerPropertiesWidget(QWidget* parent)
         });
     });
     addRow(scaleCategory_, tr("Legend corner"), legendCorner_);
+    // Comparing maps: the same palette and one range for this quantity everywhere.
+    commonScale_ = new QToolButton(this);
+    commonScale_->setObjectName(QStringLiteral("layerCommonScale"));
+    commonScale_->setText(tr("Same scale in all maps"));
+    commonScale_->setToolTip(tr("Give every field of this quantity shown in the map windows this palette "
+                                "and one range from the lowest to the highest of their values, to compare colours"));
+    connect(commonScale_, &QToolButton::clicked, this, [this] {
+        if (!layerId_.isEmpty()) emit commonScaleRequested(layerId_);
+    });
+    commonScaleRow_ = addRow(scaleCategory_, tr("Compare"), commonScale_);
 
     // Line overlays: shoreline, calculation grid, MC/DG lines and meshes.
     linesCategory_ = addCategory(tr("Lines"));
@@ -425,6 +435,9 @@ void LayerPropertiesWidget::refresh()
     const bool scaled = HasColourScale(layer->kind);
     scaleCategory_->setHidden(!scaled);
     if (!scaled) return;
+    // Results compared between map windows.
+    commonScaleRow_->setHidden(project_->views().size() < 2 ||
+        (layer->kind != WorkspaceLayerKind::ResultField && layer->kind != WorkspaceLayerKind::TimeFrame));
     legend_->setChecked(state->style.value(WorkspaceLayerStyle::Legend).toBool(false));
     {
         const QSignalBlocker blockCorner(legendCorner_);

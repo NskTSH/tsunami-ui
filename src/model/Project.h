@@ -3,12 +3,14 @@
 #include <QObject>
 #include <QHash>
 #include <QPointer>
+#include <QScopedValueRollback>
 #include <QSharedPointer>
 #include <QWeakPointer>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <memory>
+#include <utility>
 
 #include "WorkspaceDocument.h"
 #include "ProjectStorage.h"
@@ -107,6 +109,13 @@ public:
     bool showObjectsInView(const QString& viewId, const QStringList& ids, bool visible,
                            QString* error = nullptr)
     { return showObjectsInView(viewId, ids, visible, ShowObjects{}, error); }
+    // Comparing map windows: every shown field of the same quantity (dataset
+    // type and units) in every view takes the palette that layerId has in
+    // viewId and one range from the lowest to the highest value of their
+    // loaded frames — one undoable change. Returns how many layer states
+    // changed (0 with error when there is nothing to compare yet).
+    int applyCommonScale(const QString& viewId, const QString& layerId, QString* error = nullptr,
+                         std::pair<double, double>* range = nullptr);
     bool setLayerState(const QString& viewId, const WorkspaceLayerState& state,
                        QString* error = nullptr);
     bool setResultSelection(const QString& viewId,
@@ -159,6 +168,11 @@ public:
     int openViewWindowCount() const { return openViewWindows_; }
     void beginSharedDataChange() { emit sharedDataAboutToChange(); }
     void finishSharedDataChange() { emit sharedDataChanged(); }
+    // Intermediate layer/view signals still update document readers. Map
+    // presentation waits for the publication's final signal.
+    QScopedValueRollback<bool> deferLayerPresentation()
+    { return QScopedValueRollback<bool>(layerPresentationDeferred_, true); }
+    bool layerPresentationDeferred() const { return layerPresentationDeferred_; }
     // Shared by every window. Check before publishing worker data or paths.
     quint64 beginGridLoad() { invalidateRasterSources(); return gridLoadGenerationExhausted_ ? 0 : gridLoadGeneration_; }
     bool isCurrentGridLoad(quint64 generation) const
@@ -256,12 +270,15 @@ signals:
                                quint64 bytesCompleted, quint64 bytesTotal,
                                quint64 datasetsCompleted, quint64 datasetsTotal);
     void resultPackageFinished(const QString& path, bool success, const QString& error);
+    void resultPackagePublished(const QString& path);
     void resultFrameProgress(const QString& path, const QString& datasetId,
                              const QString& phase, quint64 bytesCompleted, quint64 bytesTotal);
     void resultFrameFinished(const QString& path, const QString& datasetId,
                              bool success, const QString& error);
 
 private:
+    void finishResultPackagePublication(const QString& path, bool success, const QString& error, quint64 epoch);
+    bool layerPresentationDeferred_ = false;
     friend class AsyncPackageLoaderTests; // Exact registered native I/O test observation only.
     void markDirty();
     void advanceAuthoringRevision();

@@ -800,7 +800,7 @@
     <message>
         <location line="+3"/>
         <source>The selected frame is still loading or could not be read; export it once it is shown.</source>
-        <translation type="unfinished"></translation>
+        <translation>Выбранный кадр ещё загружается или не прочитан; экспортируйте его, когда он появится на карте.</translation>
     </message>
     <message>
         <location line="+2"/>
@@ -6049,7 +6049,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Экспорт точек…</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="+11"/>
         <source>ID</source>
         <translation>ID</translation>
     </message>
@@ -7283,6 +7283,21 @@ Right-click to remove the overlay.</source>
         <translation>Угол</translation>
     </message>
     <message>
+        <location line="+4"/>
+        <source>Same scale in all maps</source>
+        <translation>Одна шкала во всех картах</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Give every field of this quantity shown in the map windows this palette and one range from the lowest to the highest of their values, to compare colours</source>
+        <translation>Дать всем полям этой величины в окнах карт эту палитру и один диапазон — от наименьшего до наибольшего из их значений, чтобы цвета можно было сравнивать</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Compare</source>
+        <translation>Сравнение</translation>
+    </message>
+    <message>
         <location line="+3"/>
         <source>Lines</source>
         <translation>Линии</translation>
@@ -7339,7 +7354,7 @@ Right-click to remove the overlay.</source>
         <translation>Цвет изолиний</translation>
     </message>
     <message>
-        <location line="+123"/>
+        <location line="+126"/>
         <source>The layer&apos;s own scheme (edited in the palette window)</source>
         <translation>Собственная цветовая схема слоя (изменяется в окне палитры)</translation>
     </message>
@@ -7362,7 +7377,7 @@ Right-click to remove the overlay.</source>
 <context>
     <name>MainWindow</name>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="+168"/>
+        <location filename="../src/ui/MainWindow.cpp" line="+170"/>
         <source>Tsunami Simulator UI</source>
         <translation>Tsunami Simulator UI</translation>
     </message>
@@ -7373,12 +7388,17 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+16"/>
-        <location line="+61"/>
+        <location line="+65"/>
         <source>%1: %2</source>
         <translation>%1: %2</translation>
     </message>
     <message>
-        <location line="-17"/>
+        <location line="-41"/>
+        <source>The map the results were opened for is closed; they are in the object tree, drag them onto a map.</source>
+        <translation>Карта, для которой открывались результаты, закрыта; они в дереве объектов — перетащите их на карту.</translation>
+    </message>
+    <message>
+        <location line="+24"/>
         <source>Result loading stopped: %1</source>
         <translation>Загрузка результатов остановлена: %1</translation>
     </message>
@@ -7409,12 +7429,12 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1442"/>
+        <location line="+1458"/>
         <source>Tsunami Project (*.tsunamiproj);;All Files (*)</source>
         <translation>Проект Tsunami (*.tsunamiproj);;Все файлы (*)</translation>
     </message>
     <message>
-        <location line="-1436"/>
+        <location line="-1452"/>
         <source>Open &amp;Recent</source>
         <translation>Н&amp;едавние проекты</translation>
     </message>
@@ -7493,14 +7513,14 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1371"/>
+        <location line="+1387"/>
         <source>Could not save %1:
 %2</source>
         <translation>Не удалось сохранить %1:
 %2</translation>
     </message>
     <message>
-        <location line="-1361"/>
+        <location line="-1377"/>
         <source>Open &amp;Bathymetry...</source>
         <translation>Открыть &amp;батиметрию...</translation>
     </message>
@@ -7546,12 +7566,12 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+4"/>
-        <location line="+2020"/>
+        <location line="+2036"/>
         <source>Load a bathymetry grid before exporting HDF5.</source>
         <translation>Перед экспортом в HDF5 загрузите сетку батиметрии.</translation>
     </message>
     <message>
-        <location line="-2017"/>
+        <location line="-2033"/>
         <source>Export Bathymetry as HDF5</source>
         <translation>Экспортировать батиметрию в HDF5</translation>
     </message>
@@ -7659,12 +7679,12 @@ Qt %2
     </message>
     <message>
         <location line="+15"/>
-        <location line="+515"/>
+        <location line="+531"/>
         <source>Properties</source>
         <translation>Свойства</translation>
     </message>
     <message>
-        <location line="-512"/>
+        <location line="-528"/>
         <source>Profile</source>
         <translation>Профиль</translation>
     </message>
@@ -7685,12 +7705,12 @@ Qt %2
     </message>
     <message>
         <location line="+2"/>
-        <location line="+1051"/>
+        <location line="+1067"/>
         <source>Compare and Export: %1</source>
         <translation>Сравнение и экспорт: %1</translation>
     </message>
     <message>
-        <location line="-1033"/>
+        <location line="-1049"/>
         <source>Assistant</source>
         <translation>Помощник</translation>
     </message>
@@ -7706,8 +7726,8 @@ Qt %2
     </message>
     <message>
         <location filename="../src/model/ProjectNode.cpp" line="+164"/>
-        <location filename="../src/ui/MainWindow.cpp" line="-719"/>
-        <location line="+1028"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-723"/>
+        <location line="+1048"/>
         <source>Map %1</source>
         <translation>Карта %1</translation>
     </message>
@@ -7934,7 +7954,7 @@ Qt %2
     <message>
         <location line="+24"/>
         <source>Compare and Export stays with its map until its recipe is fixed or reloaded: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>«Сравнение и экспорт» остаётся со своей картой, пока её рецепт не исправлен или не перезагружен: %1</translation>
     </message>
     <message>
         <location line="+26"/>
@@ -8136,17 +8156,32 @@ Discard these pending edits and close?</source>
         <translation>Не удалось восстановить входные данные расчёта: %1</translation>
     </message>
     <message>
-        <location line="+358"/>
+        <location line="+331"/>
+        <source>The map the results were meant for is closed; nothing was opened.</source>
+        <translation>Карта, для которой предназначались результаты, закрыта; ничего не открыто.</translation>
+    </message>
+    <message>
+        <location line="+31"/>
         <source>Could not restore run inputs: %1</source>
         <translation>Не удалось восстановить входные данные расчёта: %1</translation>
     </message>
     <message>
-        <location line="-274"/>
+        <location line="-278"/>
         <source>Terrain loading is unavailable while this workspace closes.</source>
         <translation>Загрузка рельефа недоступна, пока проект закрывается.</translation>
     </message>
     <message>
-        <location line="+4"/>
+        <location line="-1534"/>
+        <source>Same scale not applied: %1</source>
+        <translation>Общая шкала не применена: %1</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>One scale %1 … %2 for %3 fields in the map windows. Edit &gt; Undo reverts it.</source>
+        <translation>Одна шкала %1 … %2 для полей в окнах карт: %3. «Правка &gt; Отменить» вернёт прежнюю.</translation>
+    </message>
+    <message>
+        <location line="+1535"/>
         <source>Terrain replacement blocked: %1</source>
         <translation>Не удалось заменить рельеф: %1</translation>
     </message>
@@ -8223,19 +8258,19 @@ Discard these pending edits and close?</source>
         <translation>Батиметрия экспортирована в HDF5: %1</translation>
     </message>
     <message>
-        <location line="+16"/>
+        <location line="+20"/>
         <source>Cannot load results: %1</source>
         <translation>Не удалось загрузить результаты: %1</translation>
     </message>
     <message>
         <location line="+46"/>
         <source>Run profile not restored: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Профиль запуска не восстановлен: %1</translation>
     </message>
     <message>
         <location line="+2"/>
         <source>Gauges not restored: %1</source>
-        <translation type="unfinished"></translation>
+        <translation>Мареографы не восстановлены: %1</translation>
     </message>
     <message>
         <location line="+15"/>
@@ -10092,7 +10127,32 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Обновление рельефа прервано обработчиком несохранённых изменений.</translation>
     </message>
     <message>
-        <location line="+394"/>
+        <location line="+216"/>
+        <source>The layer or the map window does not exist.</source>
+        <translation>Слой или окно карты не существует.</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>The field is not loaded yet.</source>
+        <translation>Поле ещё не загружено.</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>The layer is not in this map window.</source>
+        <translation>Этого слоя нет в окне карты.</translation>
+    </message>
+    <message>
+        <location line="+21"/>
+        <source>No other map window shows this quantity.</source>
+        <translation>Ни в одном другом окне карты нет этой величины.</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>The fields of this quantity are not loaded yet.</source>
+        <translation>Поля этой величины ещё не загружены.</translation>
+    </message>
+    <message>
+        <location line="+203"/>
         <location line="+46"/>
         <location line="+61"/>
         <source>Workspace view does not exist.</source>
@@ -11450,7 +11510,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
     </message>
     <message>
         <location line="+22"/>
-        <location filename="../src/ui/MainWindow.cpp" line="-2651"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-2675"/>
         <source>Cancel</source>
         <translation>Отмена</translation>
     </message>
@@ -12558,7 +12618,7 @@ Data: %1 / %2 MiB</source>
         <translation>Сохранить как…</translation>
     </message>
     <message>
-        <location line="+18"/>
+        <location line="+26"/>
         <source>Canonical runner profiles use CPU devices. Coastal profiles use Cartesian float64 grids. Nested patches and porous drag require the matching backend profile. Prepared hierarchies and DG meshes are created in the domain builder. Their versioned assets remain bound to this scenario. P2 DG requires fully wet terrain; adaptive P1 DG supports wetting/drying and mesh changes during a run. GeoTIFF is interpreted by the configured backend with the declared CRS and vertical datum. Save the scenario, then use the runner&apos;s preflight validation before launch.</source>
         <translation>Канонические профили расчёта используют CPU. В прибрежных профилях применяются декартовы расчётные сетки с точностью float64. Для вложенных сеток и сопротивления пористой среды нужен соответствующий профиль решателя. Подготовленные иерархии сеток и треугольные сетки DG создаются в редакторе расчётной области. Сценарий сохраняет привязку к конкретным версиям файлов. Для P2 DG требуется полностью затопленная область. Адаптивный P1 DG поддерживает затопление, осушение и изменение сетки в ходе расчёта. Решатель читает GeoTIFF с заданными CRS и системой высот. Сохраните сценарий и выполните проверку перед запуском расчёта.</translation>
     </message>
@@ -12573,7 +12633,7 @@ Data: %1 / %2 MiB</source>
         <translation>Раздел сценария</translation>
     </message>
     <message>
-        <location line="+36"/>
+        <location line="+37"/>
         <source>Choose raster...</source>
         <translation>Выбрать растр…</translation>
     </message>
@@ -12588,7 +12648,7 @@ Data: %1 / %2 MiB</source>
         <translation>Происхождение данных (сохраняются все строки)</translation>
     </message>
     <message>
-        <location line="+3"/>
+        <location line="+5"/>
         <source>ID</source>
         <translation>Идентификатор</translation>
     </message>
@@ -12613,7 +12673,7 @@ Data: %1 / %2 MiB</source>
         <translation>URI</translation>
     </message>
     <message>
-        <location line="+8"/>
+        <location line="+9"/>
         <source>Add source</source>
         <translation>Добавить источник данных</translation>
     </message>
@@ -13162,7 +13222,7 @@ X стыка вложенной сетки: %1
     </message>
     <message>
         <location line="+2"/>
-        <location filename="../src/ui/ScenarioEditor.cpp" line="-519"/>
+        <location filename="../src/ui/ScenarioEditor.cpp" line="-520"/>
         <source>Horizontal CRS</source>
         <translation>Горизонтальная CRS</translation>
     </message>
@@ -14563,12 +14623,12 @@ Folders the user attached (use their reference):</translation>
     <message>
         <location line="+49"/>
         <source>%1 Map: %2.</source>
-        <translation type="unfinished"></translation>
+        <translation>%1 Карта: %2.</translation>
     </message>
     <message>
         <location line="+8"/>
         <source>The map this change was approved for is closed.</source>
-        <translation type="unfinished"></translation>
+        <translation>Карта, для которой было одобрено изменение, закрыта.</translation>
     </message>
     <message>
         <location line="+22"/>

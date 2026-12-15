@@ -2,6 +2,7 @@
 #include "model/ProjectStorage.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -20,25 +22,53 @@ constexpr int MaximumGridSide = 200000;
 constexpr qsizetype MaximumNodes = 20'000'000;
 constexpr qsizetype MaximumTriangles = 40'000'000;
 
-std::shared_ptr<HybridOverlay> Fail(QString* error, const QString& message)
+std::shared_ptr<const HybridOverlay> Fail(QString* error, const QString& message)
 {
     if (error) *error = message;
     return nullptr;
 }
 
-// Whitespace-separated numbers, `columns` per line; every line complete.
-bool ReadTable(const QString& path, const int columns, std::vector<double>& values, QString* error)
+struct OverlayTable
+{
+    QString path;
+    QByteArray digest;
+};
+
+struct CachedOverlay
+{
+    QByteArray descriptionDigest;
+    QList<OverlayTable> tables;
+    std::weak_ptr<const HybridOverlay> overlay;
+};
+
+bool ReadTableBytes(const QString& path, QByteArray& bytes, QString* error)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error) *error = QCoreApplication::translate("HybridOverlay", "Cannot open %1.").arg(path);
         return false;
     }
-    if (file.size() > HybridOverlayFormat::MaximumTableBytes) {
+    const bool withinBudget = file.size() <= HybridOverlayFormat::MaximumTableBytes;
+    if (withinBudget)
+        bytes = file.read(HybridOverlayFormat::MaximumTableBytes + 1);
+    if (file.error() != QFileDevice::NoError) {
+        if (error) *error = QCoreApplication::translate("HybridOverlay", "Cannot open %1.").arg(path);
+        return false;
+    }
+    if (!withinBudget || bytes.size() > HybridOverlayFormat::MaximumTableBytes) {
         if (error) *error = QCoreApplication::translate("HybridOverlay", "%1 is larger than the overlay budget.").arg(path);
         return false;
     }
-    QByteArray bytes = file.readAll();
+    return true;
+}
+
+// Whitespace-separated numbers, `columns` per line; every line complete.
+bool ReadTable(const QString& path, const int columns, std::vector<double>& values,
+               QList<OverlayTable>& tables, QString* error)
+{
+    QByteArray bytes;
+    if (!ReadTableBytes(path, bytes, error)) return false;
+    tables.append({path, QCryptographicHash::hash(bytes, QCryptographicHash::Sha256)});
     bytes.append('\0');
     const char* cursor = bytes.constData();
     const char* end = cursor + bytes.size() - 1;
@@ -79,16 +109,9 @@ bool ReadTable(const QString& path, const int columns, std::vector<double>& valu
     return true;
 }
 
-} // namespace
-
-std::shared_ptr<HybridOverlay> LoadHybridOverlay(const QString& path, QString* error)
+std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QByteArray& bytes,
+                                                  QList<OverlayTable>& tables, QString* error)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > HybridOverlayFormat::MaximumDescriptionBytes)
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the overlay description %1.").arg(path));
-    const auto bytes = file.read(HybridOverlayFormat::MaximumDescriptionBytes + 1);
-    if (file.error() != QFileDevice::NoError || bytes.size() > HybridOverlayFormat::MaximumDescriptionBytes)
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the overlay description %1.").arg(path));
     QJsonObject root;
     if (!HybridOverlayFormat::Decode(bytes, path, root, error)) return nullptr;
 
@@ -142,8 +165,8 @@ std::shared_ptr<HybridOverlay> LoadHybridOverlay(const QString& path, QString* e
 
     std::vector<double> nodes;
     std::vector<double> triangles;
-    if (!ReadTable(resolve(nodePath), 2, nodes, error) ||
-        !ReadTable(resolve(trianglePath), 3, triangles, error))
+    if (!ReadTable(resolve(nodePath), 2, nodes, tables, error) ||
+        !ReadTable(resolve(trianglePath), 3, triangles, tables, error))
         return nullptr;
     const auto nodeCount = static_cast<qsizetype>(nodes.size() / 2);
     const auto triangleCount = static_cast<qsizetype>(triangles.size() / 3);
@@ -184,7 +207,7 @@ std::shared_ptr<HybridOverlay> LoadHybridOverlay(const QString& path, QString* e
         if (columns < 1 || columns > 16 || column < 0 || column >= columns)
             return Fail(error, QCoreApplication::translate("HybridOverlay", "The element value column is invalid."));
         std::vector<double> table;
-        if (!ReadTable(resolve(valuesName), columns, table, error)) return nullptr;
+        if (!ReadTable(resolve(valuesName), columns, table, tables, error)) return nullptr;
         if (static_cast<qsizetype>(table.size() / static_cast<std::size_t>(columns)) != triangleCount)
             return Fail(error, QCoreApplication::translate("HybridOverlay", "There must be one element value row per DG triangle."));
         overlay->elementValues.resize(static_cast<std::size_t>(triangleCount));
@@ -208,5 +231,37 @@ std::shared_ptr<HybridOverlay> LoadHybridOverlay(const QString& path, QString* e
             overlay->elementValueDatasetId = id;
         }
     }
+    return overlay;
+}
+
+} // namespace
+
+std::shared_ptr<const HybridOverlay> LoadHybridOverlay(const QString& path, QString* error)
+{
+    if (error) error->clear();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > HybridOverlayFormat::MaximumDescriptionBytes)
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the overlay description %1.").arg(path));
+    const auto bytes = file.read(HybridOverlayFormat::MaximumDescriptionBytes + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() > HybridOverlayFormat::MaximumDescriptionBytes)
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the overlay description %1.").arg(path));
+    // Keep the relative table paths tied to the description's directory.
+    // Validate bytes even if a sidecar was replaced without changing its size.
+    static thread_local QHash<QString, CachedOverlay> cache;
+    const QString key = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+    const auto previous = cache.constFind(key);
+    if (previous != cache.cend() && previous->descriptionDigest == digest) {
+        if (const auto overlay = previous->overlay.lock(); overlay &&
+            std::all_of(previous->tables.cbegin(), previous->tables.cend(), [](const OverlayTable& table) {
+                QByteArray content;
+                return ReadTableBytes(table.path, content, nullptr) &&
+                    QCryptographicHash::hash(content, QCryptographicHash::Sha256) == table.digest;
+            })) return overlay;
+    }
+    cache.removeIf([](decltype(cache)::iterator it) { return it.value().overlay.expired(); });
+    QList<OverlayTable> tables;
+    auto overlay = ParseOverlay(path, bytes, tables, error);
+    if (overlay) cache.insert(key, {digest, std::move(tables), overlay});
     return overlay;
 }

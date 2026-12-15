@@ -3,6 +3,7 @@
 #include "ui/HybridOverlay.h"
 #include "ui/GridViewerWidget.h"
 #include "ui/MainWindow.h"
+#include "ui/MapLegend.h"
 #include "UiRetirementTestOwner.h"
 #include "ui/ParameterEditorWidget.h"
 #include "ui/SimulationRunnerWidget.h"
@@ -31,6 +32,7 @@
 #include <QUuid>
 #include <QCloseEvent>
 #include <QMessageBox>
+#include <QMdiArea>
 #include <QPushButton>
 #include <QTimer>
 #include <QTemporaryDir>
@@ -265,6 +267,9 @@ private slots:
     void invalidReplacementIsTransactional();
     void sharedProjectCacheAndTwoViewPersistence();
     void realWindowsShareDataButKeepIndependentRenderState();
+    void mapStylesRebuildOnlyTheChangedRaster();
+    void terrainAndPackagePublicationsPresentOnce_data();
+    void terrainAndPackagePublicationsPresentOnce();
     void parameterEditorsRejectInvalidCellsAndShareChanges();
     void cflEstimateUsesGridAndRemainsAdvisory();
     void unresolvedProjectInputsDisableEditingUntilRepaired();
@@ -591,7 +596,7 @@ void WorkspaceRendererTests::hybridDescriptionSelectsTheNativeDataset()
     const auto load = [&](const char* addition) {
         auto body = json;
         body.replace("%1", addition);
-        if (!WriteBytes(description, body)) return std::shared_ptr<HybridOverlay>{};
+        if (!WriteBytes(description, body)) return std::shared_ptr<const HybridOverlay>{};
         return LoadHybridOverlay(description);
     };
     const auto implicit = load("");
@@ -938,6 +943,156 @@ void WorkspaceRendererTests::realWindowsShareDataButKeepIndependentRenderState()
         QCOMPARE(project->cachedResultDatasetCount(), 1);
     }
     QCOMPARE(project->openViewWindowCount(), 0);
+}
+
+void WorkspaceRendererTests::mapStylesRebuildOnlyTheChangedRaster()
+{
+    QTemporaryDir root;
+    const QString package = CreateTwoFieldPackage(root);
+    auto project = QSharedPointer<Project>::create();
+    QString error;
+    auto* dataset = project->resultDatasetForPath(package, &error);
+    QVERIFY2(dataset, qPrintable(error));
+    const QString id = project->addResultLayer(dataset->runId(), package, QStringLiteral("state_eta_max"));
+    QVERIFY(!id.isEmpty());
+    const QString terrain = root.filePath(QStringLiteral("styles.asc"));
+    QVERIFY(WriteBytes(terrain, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n"
+                                "NODATA_value -9999\n-1 2\n-2 2\n"));
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.show();
+    window.loadBathymetry(terrain);
+    QTRY_COMPARE(project->bathymetryPath(), terrain);
+    auto* first = window.gridViewer_;
+    QTRY_VERIFY(first->activeFrame());
+    const QString firstId = window.viewId();
+    const QString secondId = project->addView({}, QStringLiteral("Second"));
+    window.openMapWindow(secondId);
+    window.mapArea_->setViewMode(QMdiArea::SubWindowView);
+    window.mapArea_->tileSubWindows();
+    QVERIFY(window.extraMaps_.front().viewer);
+    auto* second = window.extraMaps_.front().viewer.data();
+    QVERIFY(second->isVisible());
+    QSignalSpy firstRebuilds(first->scene(), &GridScene::rasterRebuilt);
+    QSignalSpy secondRebuilds(second->scene(), &GridScene::rasterRebuilt);
+    QSignalSpy secondPresentations(second, &GridViewerWidget::terrainContextChanged);
+    QList<int> firstCounts, secondCounts;
+    const auto apply = [&](const WorkspaceLayerState& state) {
+        firstRebuilds.clear();
+        secondRebuilds.clear();
+        QVERIFY2(project->setLayerState(firstId, state, &error), qPrintable(error));
+        firstCounts.append(firstRebuilds.size());
+        secondCounts.append(secondRebuilds.size());
+    };
+    const auto stateFor = [&](const QString& layerId) {
+        for (const auto& state : project->view(firstId)->layers)
+            if (state.layerId == layerId) return state;
+        return WorkspaceLayerState{};
+    };
+    const auto shorelineItems = [&] {
+        QList<QGraphicsPathItem*> result;
+        for (auto* item : first->scene()->items())
+            if (item->data(0).toString() == QStringLiteral("shoreline"))
+                result.append(static_cast<QGraphicsPathItem*>(item));
+        return result;
+    };
+    const auto shoreline = shorelineItems();
+    QVERIFY(!shoreline.isEmpty());
+    auto line = stateFor(WorkspaceDocument::ShorelineLayerId);
+    line.style.insert(WorkspaceLayerStyle::LineColor, QStringLiteral("#fe21a5"));
+    apply(line);
+    QCOMPARE(first->scene()->shorelineColor(), QColor("#fe21a5"));
+    const auto recolouredShoreline = shorelineItems();
+
+    auto result = stateFor(id);
+    result.style.insert(WorkspaceLayerStyle::Legend, true);
+    result.style.insert(WorkspaceLayerStyle::LegendCorner, QStringLiteral("bottom_right"));
+    apply(result);
+    QVERIFY(first->legendAt(QStringLiteral("bottom_right"))->isVisible());
+    result.style.insert(WorkspaceLayerStyle::LegendCorner, QStringLiteral("top_left"));
+    apply(result);
+    QVERIFY(first->legendAt(QStringLiteral("top_left"))->isVisible());
+    result.style.insert(WorkspaceLayerStyle::Legend, false);
+    apply(result);
+    QVERIFY(!first->legendAt(QStringLiteral("top_left"))->isVisible());
+    result.palette = QStringLiteral("hot_r");
+    apply(result);
+    result.rangeMinimum = 0.0;
+    result.rangeMaximum = 12.0;
+    apply(result);
+
+    qInfo() << "Style rebuilds (line, legend on, corner, off, palette, range):"
+            << firstCounts << secondCounts << "other-map terrain notifications:" << secondPresentations.size();
+    QCOMPARE(firstCounts, (QList<int>{0, 0, 0, 0, 1, 1}));
+    QCOMPARE(secondCounts, (QList<int>{0, 0, 0, 0, 0, 0}));
+    QCOMPARE(secondPresentations.size(), 0);
+    QCOMPARE(shoreline, recolouredShoreline);
+}
+
+void WorkspaceRendererTests::terrainAndPackagePublicationsPresentOnce_data()
+{
+    QTest::addColumn<bool>("evictFirstFrame");
+    QTest::newRow("frame-admitted-with-package") << false;
+    QTest::newRow("frame-published-separately") << true;
+}
+
+void WorkspaceRendererTests::terrainAndPackagePublicationsPresentOnce()
+{
+    QFETCH(bool, evictFirstFrame);
+    QTemporaryDir root;
+    const QString package = CreateTwoFieldPackage(root);
+    QVERIFY(!package.isEmpty());
+    const QString terrain = root.filePath(QStringLiteral("publication.asc"));
+    QVERIFY(WriteBytes(terrain, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n"
+                                "NODATA_value -9999\n-1 2\n-2 2\n"));
+    auto project = QSharedPointer<Project>::create();
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.show();
+    const QString firstId = window.viewId();
+    const QString secondId = project->addView({}, QStringLiteral("Second"));
+    window.openMapWindow(secondId);
+    window.mapArea_->setViewMode(QMdiArea::SubWindowView);
+    window.mapArea_->tileSubWindows();
+    auto* first = window.gridViewer_;
+    auto* second = window.extraMaps_.front().viewer.data();
+    QVERIFY(second && second->isVisible());
+    QHash<GridViewerWidget*, int> presentations;
+    connect(&window, &MainWindow::mapPresented, this, [&](GridViewerWidget* viewer) { ++presentations[viewer]; });
+    QSignalSpy firstRebuilds(first->scene(), &GridScene::rasterRebuilt);
+    QSignalSpy secondRebuilds(second->scene(), &GridScene::rasterRebuilt);
+
+    QSignalSpy terrainFinished(project.get(), &Project::sharedDataChanged);
+    window.loadBathymetry(terrain);
+    QTRY_COMPARE(terrainFinished.size(), 1);
+    QCOMPARE(project->bathymetryPath(), terrain);
+    QCOMPARE(first->scene()->sceneRect(), QRectF(0, 0, 2, 2));
+    QCOMPARE(second->scene()->sceneRect(), QRectF(0, 0, 2, 2));
+    const QList<qsizetype> terrainCounts{presentations.value(first), presentations.value(second),
+                                         firstRebuilds.size(), secondRebuilds.size()};
+    presentations.clear();
+    firstRebuilds.clear();
+    secondRebuilds.clear();
+
+    QList<int> admitted;
+    if (evictFirstFrame) {
+        connect(project.get(), &Project::resultPackageFinished, this, [&](const QString& path, bool success, const QString&) {
+            if (success) project->cachedResultDatasetForPath(path)->setCacheByteBudget(0);
+        });
+    }
+    connect(project.get(), &Project::resultPackagePublished, this, [&](const QString&) {
+        admitted = {presentations.value(first), presentations.value(second)};
+    });
+    window.openResultPackage(package, {}, {}, firstId);
+    QTRY_VERIFY(first->activeFrame());
+    QCOMPARE(first->scene()->workspaceRasterLayerCount(), 1);
+    QCOMPARE(second->scene()->workspaceRasterLayerCount(), 0);
+    const QList<qsizetype> packageCounts{presentations.value(first), presentations.value(second),
+                                         firstRebuilds.size(), secondRebuilds.size()};
+    qInfo() << "Terrain presentations and rebuilds:" << terrainCounts
+            << "Package through first frame:" << packageCounts
+            << "Presentations at package admission:" << admitted;
+    QCOMPARE(terrainCounts, (QList<qsizetype>{1, 1, 1, 1}));
+    QCOMPARE(admitted, (QList<int>{1, 1}));
+    QCOMPARE(packageCounts, (QList<qsizetype>{evictFirstFrame ? 2 : 1, 1, 1, 0}));
 }
 
 void WorkspaceRendererTests::parameterEditorsRejectInvalidCellsAndShareChanges()

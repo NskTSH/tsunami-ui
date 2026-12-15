@@ -17,9 +17,8 @@
         {
             "name": "windows-msvc-x64",
             "displayName": "Windows x64 UI architecture",
-            "description": "Machine-independent Visual Studio 2022 preset; set QT_ROOT_DIR or override it in CMakeUserPresets.json",
+            "description": "Machine-independent Visual Studio preset (the newest installed: 2026 or 2022); set QT_ROOT_DIR or override it in CMakeUserPresets.json",
             "inherits": "qt-base",
-            "generator": "Visual Studio 17 2022",
             "architecture": "x64",
             "binaryDir": "${sourceDir}/out/build/windows-msvc-x64"
         },

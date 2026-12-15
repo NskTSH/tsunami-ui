@@ -120,6 +120,7 @@ void Project::createNew(const QString& name)
     advanceAuthoringRevision();
     invalidateRasterSources();
     restoringHistory_ = true;
+    const auto presentation = deferLayerPresentation();
     beginSharedDataChange();
     clearResultDatasetCache();
     document_ = WorkspaceDocument();
@@ -201,6 +202,7 @@ bool Project::adoptProjectStorage(const QString& path, ProjectStorageDocument st
     // Missing external inputs remain explicit repairable dependencies, not stale data.
     invalidateRasterSources();
     restoringHistory_ = true;
+    const auto presentation = deferLayerPresentation();
     beginSharedDataChange();
     clearResultDatasetCache();
     document_ = std::move(candidate);
@@ -713,6 +715,67 @@ bool Project::showObjectsInView(const QString& viewId, const QStringList& ids, c
     changedViews.removeDuplicates();
     publishViewEdit(std::move(candidate), changedViews);
     return true;
+}
+
+int Project::applyCommonScale(const QString& viewId, const QString& layerId, QString* error,
+                              std::pair<double, double>* range)
+{
+    const auto fail = [error](const QString& message) {
+        if (error) *error = message;
+        return 0;
+    };
+    const WorkspaceViewState* sourceView = document_.view(viewId);
+    const WorkspaceLayerData* sourceLayer = document_.layer(layerId);
+    if (!sourceView || !sourceLayer) return fail(tr("The layer or the map window does not exist."));
+    // The frame a view shows of a field: its selected frame, or the field itself.
+    const auto shownId = [](const WorkspaceViewState& view, const WorkspaceLayerData& layer) {
+        return view.resultSelection.layerId == layer.id && !view.resultSelection.datasetId.isEmpty()
+            ? view.resultSelection.datasetId : layer.datasetId;
+    };
+    const auto metadataOf = [this, &shownId](const WorkspaceViewState& view, const WorkspaceLayerData& layer) {
+        ResultDataset* dataset = cachedResultDatasetForPath(layer.sourcePath);
+        return dataset ? dataset->datasetMetadata(shownId(view, layer)) : std::nullopt;
+    };
+    const auto source = metadataOf(*sourceView, *sourceLayer);
+    if (!source) return fail(tr("The field is not loaded yet."));
+    const auto sourceState = std::find_if(sourceView->layers.cbegin(), sourceView->layers.cend(),
+        [&layerId](const WorkspaceLayerState& state) { return state.layerId == layerId; });
+    if (sourceState == sourceView->layers.cend()) return fail(tr("The layer is not in this map window."));
+
+    struct Target { QString viewId; WorkspaceLayerState state; };
+    QVector<Target> targets;
+    double low = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+    for (const WorkspaceViewState& view : document_.views()) {
+        for (const WorkspaceLayerState& state : view.layers) {
+            const WorkspaceLayerData* layer = document_.layer(state.layerId);
+            const bool shownField = layer && (state.visible || (view.id == viewId && layer->id == layerId)) &&
+                (layer->kind == WorkspaceLayerKind::ResultField || layer->kind == WorkspaceLayerKind::TimeFrame);
+            if (!shownField) continue;
+            const auto metadata = metadataOf(view, *layer);
+            if (!metadata || metadata->datasetType != source->datasetType || metadata->units != source->units) continue;
+            if (const auto frame = cachedResultFrame(layer->sourcePath, shownId(view, *layer))) {
+                if (std::isfinite(frame->minVal)) low = std::min(low, frame->minVal);
+                if (std::isfinite(frame->maxVal)) high = std::max(high, frame->maxVal);
+            }
+            targets.push_back({view.id, state});
+        }
+    }
+    if (targets.size() < 2) return fail(tr("No other map window shows this quantity."));
+    if (!(low < high)) return fail(tr("The fields of this quantity are not loaded yet."));
+    WorkspaceDocument candidate = document_;
+    QStringList changedViews;
+    for (Target& target : targets) {
+        target.state.palette = sourceState->palette;
+        target.state.rangeMinimum = low;
+        target.state.rangeMaximum = high;
+        if (!candidate.setLayerState(target.viewId, target.state, error)) return 0;
+        changedViews.append(target.viewId);
+    }
+    changedViews.removeDuplicates();
+    publishViewEdit(std::move(candidate), changedViews);
+    if (range) *range = {low, high};
+    return static_cast<int>(targets.size());
 }
 
 bool Project::setLayerState(const QString& viewId,
@@ -1556,6 +1619,16 @@ void Project::cancelResultPackage(const QString& packagePath)
     }
 }
 
+void Project::finishResultPackagePublication(const QString& path, bool success, const QString& error, quint64 epoch)
+{
+    if (epoch != resultPackageEpoch_) return;
+    {
+        const auto presentation = deferLayerPresentation();
+        emit resultPackageFinished(path, success, error);
+    }
+    if (success && epoch == resultPackageEpoch_) emit resultPackagePublished(path);
+}
+
 bool Project::requestResultPackage(const QString& packagePath,
                                     const QString& expectedRunId,
                                     const bool addLayers, QString* error,
@@ -1584,11 +1657,13 @@ bool Project::requestResultPackage(const QString& packagePath,
             return reject(tr("Result package run id does not match the requested run."));
         if (!expectedManifestSha256.isEmpty() && cached->manifestSha256() != expectedManifestSha256)
             return reject(tr("Cached result package differs from the recorded solver result."));
-        if (addLayers && addResultPackageLayers(cached->runId(), key, error, targetViewId).isEmpty())
-            return false;
+        if (addLayers) {
+            const auto presentation = deferLayerPresentation();
+            if (addResultPackageLayers(cached->runId(), key, error, targetViewId).isEmpty()) return false;
+        }
         const quint64 epoch = resultPackageEpoch_;
         QTimer::singleShot(0, this, [this, key, epoch]() {
-            if (epoch == resultPackageEpoch_) emit resultPackageFinished(key, true, {});
+            finishResultPackagePublication(key, true, {}, epoch);
         });
         return true;
     }
@@ -1661,6 +1736,7 @@ bool Project::requestResultPackage(const QString& packagePath,
                     }
                 }
                 if (success && pending.addLayers) {
+                    const auto presentation = deferLayerPresentation();
                     ResultDataset* admitted = cachedResultDatasetForPath(key);
                     success = admitted && !addResultPackageLayers(
                         admitted->runId(), key, &error, pending.targetViewId).isEmpty();
@@ -1674,7 +1750,7 @@ bool Project::requestResultPackage(const QString& packagePath,
                 }
                 io->releaseAfterExit(loader);
                 startPendingResultLoads();
-                if (epoch == resultPackageEpoch_) emit resultPackageFinished(key, success, error);
+                finishResultPackagePublication(key, success, error, epoch);
             });
         });
     startPendingResultLoads();

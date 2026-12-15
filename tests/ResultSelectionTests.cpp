@@ -29,6 +29,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -230,7 +231,71 @@ private slots:
     void standalonePreviewDoesNotReplaceSharedPackage();
     void coastalDiagnosticsAreStaticWithExplicitMaskContext();
     void packageOpenedFromOneMapIsShownOnlyThere();
+    void oneScaleForAQuantityInAllMaps();
 };
+
+void ResultSelectionTests::oneScaleForAQuantityInAllMaps()
+{
+    QTemporaryDir root;
+    const QString firstPackage = CreatePackage(root.path(), QStringLiteral("first"));
+    const QString secondPackage = CreatePackage(root.path(), QStringLiteral("second"), 1000.0);
+    QVERIFY(!firstPackage.isEmpty() && !secondPackage.isEmpty());
+    auto project = QSharedPointer<Project>::create();
+    QString error;
+    QVERIFY2(!project->addResultPackageLayers({}, firstPackage, &error).isEmpty(), qPrintable(error));
+    QVERIFY2(!project->addResultPackageLayers({}, secondPackage, &error).isEmpty(), qPrintable(error));
+    const QString firstView = project->views().front().id;
+    const QString secondView = project->addView({}, QStringLiteral("Second"));
+    const QString firstLayer = LayerId(*project, firstPackage, QStringLiteral("eta_5"));
+    const QString secondLayer = LayerId(*project, secondPackage, QStringLiteral("eta_5"));
+    QVERIFY2(SetOnlyVisible(*project, firstView, firstLayer, &error), qPrintable(error));
+    QVERIFY2(SetOnlyVisible(*project, secondView, secondLayer, &error), qPrintable(error));
+    const auto stateOf = [&project](const QString& view, const QString& layer) {
+        for (const WorkspaceLayerState& state : project->view(view)->layers)
+            if (state.layerId == layer) return state;
+        return WorkspaceLayerState{};
+    };
+    for (const auto& [package, id] : {std::pair{firstPackage, QStringLiteral("eta_5")}, std::pair{secondPackage, QStringLiteral("eta_5")}}) {
+        QVERIFY(project->cachedResultFrame(package, id) || project->requestResultFrame(package, id, &error));
+        QTRY_VERIFY_WITH_TIMEOUT(project->cachedResultFrame(package, id), 15000);
+    }
+    const auto first = project->cachedResultFrame(firstPackage, QStringLiteral("eta_5"));
+    const auto second = project->cachedResultFrame(secondPackage, QStringLiteral("eta_5"));
+    const double low = std::min(first->minVal, second->minVal), high = std::max(first->maxVal, second->maxVal);
+    QVERIFY(low < high);
+    // The first map's field gets another palette; the second map keeps its own colours.
+    WorkspaceLayerState chosen = stateOf(firstView, firstLayer);
+    chosen.palette = QStringLiteral("hot_r");
+    QVERIFY2(project->setLayerState(firstView, chosen, &error), qPrintable(error));
+    const WorkspaceLayerState before = stateOf(secondView, secondLayer);
+    QVERIFY(before.palette != QStringLiteral("hot_r"));
+
+    // No other map shows this quantity: nothing changes, and the reason is given.
+    WorkspaceLayerState hidden = before;
+    hidden.visible = false;
+    QVERIFY2(project->setLayerState(secondView, hidden, &error), qPrintable(error));
+    error.clear();
+    QCOMPARE(project->applyCommonScale(firstView, firstLayer, &error), 0);
+    QVERIFY(!error.isEmpty());
+    QVERIFY(project->undo());   // shown again
+    QVERIFY(stateOf(secondView, secondLayer).visible);
+
+    std::pair<double, double> range;
+    QCOMPARE(project->applyCommonScale(firstView, firstLayer, &error, &range), 2);
+    QCOMPARE(range.first, low);
+    QCOMPARE(range.second, high);
+    for (const auto& [view, layer] : {std::pair{firstView, firstLayer}, std::pair{secondView, secondLayer}}) {
+        const WorkspaceLayerState state = stateOf(view, layer);
+        QCOMPARE(state.palette, QStringLiteral("hot_r"));
+        QCOMPARE(state.rangeMinimum, std::optional<double>(low));
+        QCOMPARE(state.rangeMaximum, std::optional<double>(high));
+    }
+    // One Undo step takes it back in both maps.
+    QVERIFY(project->undo());
+    QCOMPARE(stateOf(secondView, secondLayer).palette, before.palette);
+    QCOMPARE(stateOf(secondView, secondLayer).rangeMaximum, before.rangeMaximum);
+    QCOMPARE(stateOf(firstView, firstLayer).palette, QStringLiteral("hot_r"));
+}
 
 void ResultSelectionTests::packageOpenedFromOneMapIsShownOnlyThere()
 {

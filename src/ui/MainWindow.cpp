@@ -73,7 +73,9 @@
 #include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QLocale>
 #include <utility>
+#include "LayerPropertiesWidget.h"
 #include <QDropEvent>
 #include <QGraphicsView>
 #include <QTabBar>
@@ -256,7 +258,6 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
                     // keep what they show; the package waits in the object tree.
                     statusBar()->showMessage(tr("The map the results were opened for is closed; "
                                                 "they are in the object tree, drag them onto a map."), 15000);
-                    applyLayerPresentation();
                     return;
                 }
                 QString selected;
@@ -275,12 +276,13 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
                 }
                 if (!selected.isEmpty()) target->selectWorkspaceResult(selected);
             }
-            applyLayerPresentation();
         } else {
             packageTargetViews_.remove(QFileInfo(path).absoluteFilePath());
             statusBar()->showMessage(tr("Result loading stopped: %1").arg(error), 15000);
         }
     });
+    connect(project_.data(), &Project::resultPackagePublished, this,
+            [this](const QString& path) { applyResultPublication(path, true); });
     connect(gridViewer_, &GridViewerWidget::resultPackageOpenRequested,
             this, [this](const QString& path, const QString& id) { openResultPackage(path, id); });
     connect(project_.data(), &Project::resultFrameFinished, this,
@@ -289,7 +291,7 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
             loadingPackage_.clear(); loadingFrameId_.clear();
             loadingLabel_->hide(); loadingProgress_->hide(); cancelLoadingButton_->hide();
         }
-        applyLayerPresentation();
+        applyResultPublication(path, false);
     });
     connect(project_.data(), &Project::resultFrameProgress, this,
             [this](const QString& path, const QString& id, const QString& phase,
@@ -314,7 +316,7 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
     connect(project_.data(), &Project::layersChanged,
             this, &MainWindow::applyLayerPresentation);
     connect(gridViewer_, &GridViewerWidget::workspacePresentationRequested,
-            this, &MainWindow::applyLayerPresentation);
+            this, [this] { applyViewPresentation(viewId_); });
     connect(gridViewer_->animationPlayer(), &AnimationPlayer::playbackSettingsChanged,
             this, &MainWindow::capturePlaybackSettings);
     connect(project_.data(), &Project::viewChanged, this,
@@ -331,7 +333,7 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
                         map.viewer->restoreView({view->camera.centerX, view->camera.centerY}, view->camera.zoom);
                     map.viewer->mapTools()->setProfilePolyline(view->profilePolyline);
                     if (analysisPanel_->viewId() == changedView) analysisPanel_->setProfilePolyline(view->profilePolyline);
-                    if (PresentationKey(*view) != map.presentationKey) applyLayerPresentation();
+                    if (PresentationKey(*view) != map.presentationKey) applyViewPresentation(changedView);
                     return;
                 }
                 if (changedView != viewId_) return;
@@ -345,7 +347,7 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
                     if (analysisPanel_->viewId() == viewId_) analysisPanel_->setProfilePolyline(view->profilePolyline);
                 }
                 const auto* view = project_->view(viewId_);
-                if (view && PresentationKey(*view) != presentationKey_) applyLayerPresentation();
+                if (view && PresentationKey(*view) != presentationKey_) applyViewPresentation(changedView);
             });
     connect(project_.data(), &Project::projectChanged, this, [this]() {
         const WorkspaceViewState* view = project_->view(viewId_);
@@ -366,29 +368,11 @@ MainWindow::MainWindow(QSharedPointer<Project> project, const QString& viewId,
         updateModelPreparationState();
         paramEditor_->setGridDataset(project_->gridDataset());
         updateProjectInputState();
-        for (const MapWindow& map : extraMaps_) {
-            if (!map.viewer) continue;
-            map.viewer->setGridDataset(project_->gridDataset());
-            map.viewer->setResultDataset(project_->resultDataset());
-        }
-        gridViewer_->setGridDataset(project_->gridDataset());
-        gridViewer_->setResultDataset(project_->resultDataset());
-        if (project_->gridDataset()->isLoaded()) {
-            gridViewer_->addBathymetryLayer(
-                QFileInfo(project_->bathymetryPath()).fileName());
-        }
-        if (project_->resultDataset()->isLoaded()) {
-            gridViewer_->addResultLayer(
-                QFileInfo(project_->resultDirectory()).fileName());
-            gridViewer_->showFirstResultFrame();
-            gridViewer_->onResultSourceChanged();
-        }
-        applyLayerPresentation();
+        applyViewPresentation({}, true);
     });
 
     applyDefaultLayout();
     applyDocumentView();
-    applyLayerPresentation();
 
     statusBar()->showMessage(tr("Ready"));
     updateProjectInputState();
@@ -898,8 +882,24 @@ QMdiSubWindow* MainWindow::addMapSubWindow(GridViewerWidget* viewer, const QStri
     return window;
 }
 
+void MainWindow::applyCommonScale(const QString& layerId)
+{
+    QString error;
+    std::pair<double, double> range;
+    const int changed = project_->applyCommonScale(activeViewId(), layerId, &error, &range);
+    if (changed == 0) {
+        statusBar()->showMessage(tr("Same scale not applied: %1").arg(error), 15000);
+        return;
+    }
+    statusBar()->showMessage(tr("One scale %1 … %2 for %3 fields in the map windows. Edit > Undo reverts it.")
+                                 .arg(QLocale().toString(range.first, 'g', 6), QLocale().toString(range.second, 'g', 6))
+                                 .arg(changed), 10000);
+}
+
 void MainWindow::connectCoastAnalysis(GridViewerWidget* viewer)
 {
+    connect(viewer->layerPropertiesWidget(), &LayerPropertiesWidget::commonScaleRequested,
+            this, &MainWindow::applyCommonScale);
     // A finished polygon opens the coast chart of the map it was drawn in.
     connect(viewer, &GridViewerWidget::coastAnalysisRequested, this, [this, viewer = QPointer<GridViewerWidget>(viewer)] {
         if (!viewer || !coastDock_) return;
@@ -1094,7 +1094,7 @@ void MainWindow::openMapWindow(const QString& viewId)
         if (map.viewId != viewId || !map.window) continue;
         const bool wasHidden = !map.window->isVisible();
         map.window->show();
-        if (wasHidden) applyLayerPresentation();
+        if (wasHidden) applyViewPresentation(viewId);
         mapArea_->setActiveSubWindow(map.window);
         activateMap(map.window);
         refreshWindowMenu();
@@ -1102,18 +1102,18 @@ void MainWindow::openMapWindow(const QString& viewId)
     }
     const WorkspaceViewState* view = project_->view(viewId);
     if (!view) return;
+    const WorkspaceCameraState camera = view->camera;
     auto* viewer = new GridViewerWidget;
     viewer->setStepToolsAvailable(false);
     viewer->setParameterSet(paramEditor_->parameterSet());
-    viewer->setGridDataset(project_->gridDataset());
-    viewer->setResultDataset(project_->resultDataset());
     viewer->setTileProvider(tileProvider_);
     viewer->bindWorkspace(project_.data(), viewId);
     // Shown in the Properties panel and the bottom docks while this window is active.
     viewer->layerPropertiesWidget()->hide();
     viewer->profileTool()->hide();
     viewer->coastTool()->hide();
-    connect(viewer, &GridViewerWidget::workspacePresentationRequested, this, &MainWindow::applyLayerPresentation);
+    connect(viewer, &GridViewerWidget::workspacePresentationRequested,
+            this, [this, viewId] { applyViewPresentation(viewId); });
     connect(viewer, &GridViewerWidget::cameraChanged, this, [this, viewId](const QPointF& center, double zoom) {
         if (const auto* state = project_->view(viewId)) {
             auto camera = state->camera;
@@ -1151,8 +1151,8 @@ void MainWindow::openMapWindow(const QString& viewId)
     QMdiSubWindow* window = addMapSubWindow(viewer, viewId);
     extraMaps_.append({viewId, viewer, window, {}});
     mapViewsOfThisWindow_.insert(viewId);
-    viewer->restoreView({view->camera.centerX, view->camera.centerY}, view->camera.zoom);
-    applyLayerPresentation();
+    applyViewPresentation(viewId, true);
+    viewer->restoreView({camera.centerX, camera.centerY}, camera.zoom);
     mapArea_->setActiveSubWindow(window);
     // The area may have activated the window while it was being added, before
     // it was known as a map window: the panels follow it now.
@@ -1519,6 +1519,7 @@ void MainWindow::applyDocumentView()
     if (!view->geometry.isEmpty()) restoreGeometry(view->geometry);
     else restoreLayout();
     if (!view->windowState.isEmpty()) restoreState(view->windowState, kLayoutVersion);
+    applyViewPresentation(viewId_, true);
     if (gridViewer_) {
         restorePlaybackSettings();
         gridViewer_->restoreView(
@@ -1526,7 +1527,6 @@ void MainWindow::applyDocumentView()
         gridViewer_->mapTools()->setProfilePolyline(view->profilePolyline);
         if (analysisPanel_->viewId() == viewId_) analysisPanel_->setProfilePolyline(view->profilePolyline);
     }
-    applyLayerPresentation();
     updateScenarioEditor();
     setWindowTitle(QStringLiteral("%1 — %2%3")
         .arg(ProjectNode::DisplayProjectName(project_->name(), project_->name() == QLatin1String("Untitled")),
@@ -1577,25 +1577,65 @@ void MainWindow::updateScenarioEditor()
 
 void MainWindow::applyLayerPresentation()
 {
+    applyViewPresentation({});
+}
+
+void MainWindow::applyViewPresentation(const QString& viewId, const bool bindSharedData)
+{
     if (rebuildingPresentation_ || !project_ || !gridViewer_ || !gridViewer_->scene()) return;
+    if (!bindSharedData && project_->layerPresentationDeferred()) return;
     const QScopedValueRollback<bool> rendering(rebuildingPresentation_, true);
     // The main map window first (it drives the analysis tools), then the others.
-    if (!presentView(gridViewer_, viewId_, presentationKey_, true)) return;
+    if (viewId.isEmpty() || viewId == viewId_)
+        presentView(gridViewer_, viewId_, presentationKey_, bindSharedData);
     for (MapWindow& map : extraMaps_) {
+        if (!viewId.isEmpty() && map.viewId != viewId) continue;
         if (!map.viewer || !project_->view(map.viewId)) continue;
         // A closed map window is drawn again when it is shown (openMapWindow).
-        if (map.window && !map.window->isVisible()) {
+        if (!bindSharedData && map.window && !map.window->isVisible()) {
             map.presentationKey.clear();
             continue;
         }
-        presentView(map.viewer, map.viewId, map.presentationKey, false);
+        presentView(map.viewer, map.viewId, map.presentationKey, bindSharedData);
     }
 }
 
-bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QByteArray& key, const bool primary)
+void MainWindow::applyResultPublication(const QString& sourcePath, const bool package)
 {
+    const auto needsPresentation = [&](const QString& viewId, const QByteArray& key) {
+        const auto* view = project_->view(viewId);
+        if (!view) return false;
+        if (package && PresentationKey(*view) != key) return true;
+        return std::any_of(view->layers.cbegin(), view->layers.cend(), [&](const WorkspaceLayerState& state) {
+            if (!state.visible) return false;
+            const auto* layer = project_->document().layer(state.layerId);
+            return layer && (layer->kind == WorkspaceLayerKind::ResultField ||
+                             layer->kind == WorkspaceLayerKind::TimeFrame) &&
+                ProjectStorage::sameFilePath(layer->sourcePath, sourcePath);
+        });
+    };
+    if (needsPresentation(viewId_, presentationKey_)) applyViewPresentation(viewId_);
+    for (const MapWindow& map : std::as_const(extraMaps_))
+        if (needsPresentation(map.viewId, map.presentationKey)) applyViewPresentation(map.viewId);
+}
+
+bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QByteArray& key, const bool bindSharedData)
+{
+    if (!project_->view(viewId) || !viewer->scene()) return false;
+    GridScene::RasterUpdate rasterUpdate(*viewer->scene());
+    if (bindSharedData) {
+        // The first pass uses the document palette and range, along with the
+        // result stack and overlays selected below.
+        viewer->setGridDataset(project_->gridDataset(), {}, false);
+        viewer->setResultDataset(project_->resultDataset());
+        if (viewer == gridViewer_ && project_->resultDataset()->isLoaded()) {
+            viewer->addResultLayer(QFileInfo(project_->resultDirectory()).fileName());
+            viewer->showFirstResultFrame();
+            viewer->onResultSourceChanged();
+        }
+    }
     const WorkspaceViewState* view = project_->view(viewId);
-    if (!view || !viewer->scene()) return false;
+    if (!view) return false;
     key = PresentationKey(*view);
     QVector<WorkspaceRasterLayerPresentation> rasterLayers;
     QStringList layerErrors;
@@ -1781,7 +1821,7 @@ bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QB
     if (selectedDataset && !viewer->acceptWorkspaceResultPresentation(
             selectedLayerId, selectedDataset, selectedDatasetId, selectedGeneration)) {
         key.clear();
-        QTimer::singleShot(0, this, &MainWindow::applyLayerPresentation);
+        QTimer::singleShot(0, this, [this, viewId] { applyViewPresentation(viewId); });
         return false;
     }
     if (!viewer->scene()->setWorkspaceRasterLayers(
@@ -1793,13 +1833,14 @@ bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QB
         selectedFrame.reset();
     }
     if (selectedFrame) {
-        // Publishing the frame resets the profile's support; masks of the
-        // selected field limit the profile to observed cells.
+        // Masks of the selected field limit the profile to observed cells.
         if (viewer->presentWorkspaceResult(selectedLayerId, selectedDataset,
                 selectedDatasetId, selectedFrame, selectedState, selectedGeneration) &&
-            selectedSupportMasks.size() == 2 && selectedSupportMasks.at(0) && selectedSupportMasks.at(1)) {
+            selectedSupportMasks.size() == 2) {
             viewer->profileTool()->setInundationSupport(
-                {selectedSupportMasks.at(0), selectedSupportMasks.at(1)});
+                selectedSupportMasks.at(0) && selectedSupportMasks.at(1)
+                    ? InundationSupport{selectedSupportMasks.at(0), selectedSupportMasks.at(1)}
+                    : InundationSupport{});
         }
     } else if (selectedDataset && project_->resultFrameLoading(selectedDataset->directory(), selectedDatasetId)) {
         viewer->presentWorkspaceResultLoading(selectedLayerId, selectedDataset, selectedDatasetId, selectedGeneration);
@@ -1811,7 +1852,10 @@ bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QB
     viewer->presentLegends(legends);
     if (!viewer->presentMapOverlays(overlays, &overlayError))
         layerErrors.push_back(tr("MC/DG overlay: %1").arg(overlayError));
-    viewer->scene()->rebuildRaster();
+    if (bindSharedData && viewer == gridViewer_ && project_->gridDataset()->isLoaded())
+        viewer->addBathymetryLayer(QFileInfo(project_->bathymetryPath()).fileName());
+    rasterUpdate.finish();
+    if (bindSharedData) viewer->fitTerrainInView();
     viewer->setTerrainEditingPresentation(bathymetryLayers == 1 && terrainVisibleForEditing && !visibleResult);
     viewer->mapTools()->refreshOverlay();
     if (!layerErrors.isEmpty()) {
@@ -1822,13 +1866,13 @@ bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QB
     }
     // The analysis tools and gauge series follow the active map window; what
     // each window shows is kept so that switching windows does not redraw them.
-    Q_UNUSED(primary);
     // A field whose support masks are still loading is not drawn yet: not ready for analysis either.
     const bool supportReady = std::all_of(selectedSupportMasks.cbegin(), selectedSupportMasks.cend(),
         [](const std::shared_ptr<const FrameData>& mask) { return bool(mask); });
     analysisFeeds_.insert(viewId, {selectedDataset, selectedDatasetId, supportReady ? selectedFrame : nullptr, viewer});
     if (viewId == analysisPanel_->viewId()) feedAnalysis(viewId);
     if (viewId == activeViewId()) feedGauges(viewId);
+    emit mapPresented(viewer);
     return true;
 }
 
@@ -2316,8 +2360,6 @@ void MainWindow::connectModules()
     simRunner_->setParameterSet(params);
     simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
 
-    gridViewer_->setGridDataset(project_->gridDataset()); // no filename = no tree item yet
-    gridViewer_->setResultDataset(project_->resultDataset());
     gridViewer_->setTileProvider(tileProvider_);
     gridViewer_->bindWorkspace(project_.data(), viewId_);
     objectTree_->bind(project_.data(), viewId_);
@@ -2411,7 +2453,7 @@ void MainWindow::connectModules()
     });
 
     connect(params, &ParameterSet::parameterChanged, this, [this]() {
-        if (!project_->gridDataset()->isLoaded()) return;
+        if (!project_->gridDataset()->isLoaded() || project_->layerPresentationDeferred()) return;
         gridViewer_->scene()->rebuildRaster();
         for (const MapWindow& map : extraMaps_) if (map.viewer) map.viewer->scene()->rebuildRaster();
     });
@@ -2523,6 +2565,7 @@ void MainWindow::loadBathymetry(const QString& path, bool restoreParameters,
             }
 
             if (ok) {
+                const auto presentation = currentProject->deferLayerPresentation();
                 if (stagedGrid) {
                     if (project_->modelDraft().domainPreparation != repairBaseline || project_->bathymetryPath() != previousPath) {
                         project_->finishSharedDataChange();

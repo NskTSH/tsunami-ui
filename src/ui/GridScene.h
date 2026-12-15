@@ -6,6 +6,7 @@
 #include <QPixmap>
 #include <QHash>
 #include <QMap>
+#include <QPainterPath>
 #include <QPen>
 #include <QPointer>
 #include <QString>
@@ -45,6 +46,8 @@ struct WorkspaceRasterLayerPresentation
     double zValue = 5.0;
     // The exact result dataset ID, including the individual frame in a series.
     QString datasetId;
+
+    bool operator==(const WorkspaceRasterLayerPresentation&) const = default;
 };
 
 // A combined (hybrid) computation drawn over the map: the decomposition of the
@@ -109,13 +112,31 @@ public:
 
     // Rebuild the raster image from grid data + gradient
     void rebuildRaster();
+    quint64 rasterRebuilds() const { return rasterRebuilds_; }
+
+    // Apply related layer changes before placing the scene items once.
+    class RasterUpdate final
+    {
+    public:
+        explicit RasterUpdate(GridScene& scene);
+        ~RasterUpdate();
+        RasterUpdate(const RasterUpdate&) = delete;
+        RasterUpdate& operator=(const RasterUpdate&) = delete;
+        void finish();
+
+    private:
+        GridScene* scene_;
+    };
 
     // Overlay toggles
     void setShowBathymetry(bool show);
+    bool showBathymetry() const { return showBathymetry_; }
+    quint64 bathymetryColourPasses() const { return bathymetryColourPasses_; }
     void setShowComputationMask(bool show);
     void setShowSubgridLines(bool show);
     void setShowSources(bool show);
     void setShowBathIsolines(bool show);
+    bool showBathIsolines() const { return showBathIso_; }
     void setShowOverlayIsolines(bool show);
     void setBathymetryPresentation(bool visible, double opacity, double zValue);
     // The palette (PaletteReference) and scale of the document bathymetry
@@ -141,6 +162,7 @@ public:
     void setDgFieldPalette(const QString& palette, double low, double high);
     bool showStrips() const { return showStrips_; }
     bool showDgMesh() const { return showDgMesh_; }
+    quint64 dgMeshEdgeBuilds() const { return dgMeshEdgeBuilds_; }
     bool showCellGrid() const { return showCellGrid_; }
     bool showDgField() const { return showDgField_; }
 
@@ -198,7 +220,16 @@ public:
 public slots:
     void onTileReady(int zoom, int tx, int ty, const QPixmap& pixmap);
 
+signals:
+    void rasterRebuilt();
+    void shorelineGeometryBuilt();
+
 private:
+    int rasterUpdateDepth_ = 0;
+    bool rasterUpdatePending_ = false;
+    bool hybridRefreshPending_ = false;
+    quint64 rasterRebuilds_ = 0;
+
     using TileKey = TileProvider::TileKey;
     struct TileRange {
         int zoom = 0, left = 0, top = 0, right = -1, bottom = -1;
@@ -225,6 +256,7 @@ private:
     void renderWorkspaceRasterLayers();
     void renderHybridOverlay();
     void renderShoreline();
+    QVector<QPainterPath> buildShorelinePaths() const;
     // Tags an overlay part with its role and places it in the drawing order.
     void stackOverlay(QGraphicsItem* item, const QString& role, double fallback, double offset = 0.0);
     static constexpr int OverlayRoleKey = 11;
@@ -266,9 +298,9 @@ private:
         double maximum = 0.0;
         bool zeroIsTransparent = false;
         QVector<std::weak_ptr<const FrameData>> supportMasks;
-        // The terrain the dry-land mask was taken from (shape and value range).
-        QString landKey;
-        QImage image;
+        std::weak_ptr<const std::vector<std::vector<double>>> terrain;
+        QString nativeStrips;
+        QPixmap pixmap;
     };
     bool workspaceRasterMode_ = false;
     QVector<WorkspaceRasterLayerPresentation> workspaceRasterLayers_;
@@ -289,23 +321,27 @@ private:
     QString bathymetryPalette_;
     std::optional<double> bathymetryRangeMinimum_;
     std::optional<double> bathymetryRangeMaximum_;
-    // Coloured terrain tiles of the last rebuild: a rebuild for anything else
-    // (line colours, legends, overlays, order) reuses them instead of colouring
-    // every cell again. Valid for the same terrain data, palette and scale.
-    struct BathymetryTileCache
+    // Each map keeps its current tiles alive. Other maps with the same terrain,
+    // palette and scale can attach the same pixmaps to their own scene items.
+    struct BathymetryTiles
     {
-        std::weak_ptr<const std::vector<std::vector<double>>> data;
-        int rows = 0;
-        int cols = 0;
-        bool hasNoData = false;
-        double nodata = 0.0;
         QString palette;
         double minimum = 0.0;
         double maximum = 0.0;
         struct Tile { QPoint at; QPixmap water; QPixmap land; };
         QVector<Tile> tiles;
     };
-    BathymetryTileCache bathymetryTileCache_;
+    using TerrainRows = std::vector<std::vector<double>>;
+    struct TerrainRenderCache
+    {
+        std::weak_ptr<const TerrainRows> data;
+        QList<std::weak_ptr<const BathymetryTiles>> tileSets;
+        std::optional<QVector<QPainterPath>> shoreline;
+    };
+    void useTerrainCache(const std::shared_ptr<const TerrainRows>& data);
+    std::shared_ptr<TerrainRenderCache> terrainCache_;
+    std::shared_ptr<const BathymetryTiles> bathymetryTileCache_;
+    quint64 bathymetryColourPasses_ = 0;
 
     std::shared_ptr<const HybridOverlay> hybridOverlay_;
     bool showStrips_ = true;
@@ -319,6 +355,8 @@ private:
     QImage dgFieldImage_;
     QString dgFieldImageKey_;
     QVector<QLineF> hybridMeshEdges_;
+    void buildHybridMeshEdges();
+    quint64 dgMeshEdgeBuilds_ = 0;
     QList<QGraphicsItem*> hybridItems_;
     void refreshHybridOverlay();
     std::vector<double> bathIsoLevels_;

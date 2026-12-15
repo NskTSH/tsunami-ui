@@ -3,6 +3,7 @@
 #include "model/ParameterSet.h"
 #include "ui/GradientEditor.h"
 #include "ui/GridScene.h"
+#include "ui/GridViewerWidget.h"
 
 #include <QBuffer>
 #include <QDir>
@@ -13,6 +14,7 @@
 #include <QNetworkReply>
 #include <QPainter>
 #include <QTemporaryDir>
+#include <QTreeWidget>
 #include <QtTest>
 
 #include <algorithm>
@@ -201,6 +203,7 @@ private slots:
     void projectsTileRowsToMercatorLatitudes();
     void shorelineSurvivesHiddenBathymetry();
     void reusesColouredTerrainForOtherChanges();
+    void terrainTreeAndUnchangedVisibilityDoNotRebuild();
 };
 
 void MapTileLevelTests::choosesZoomFromDeviceScale_data()
@@ -616,6 +619,7 @@ void MapTileLevelTests::shorelineSurvivesHiddenBathymetry()
     GradientEditor gradient;
     GridScene scene;
     scene.setGradient(&gradient);
+    QSignalSpy coastBuilds(&scene, &GridScene::shorelineGeometryBuilt);
     scene.setGridDataset(&grid);
     scene.setShorelineColor(Qt::magenta);
     const QRectF area(0, 0, 4, 4);
@@ -627,6 +631,15 @@ void MapTileLevelTests::shorelineSurvivesHiddenBathymetry()
     scene.setShowShoreline(false);
     QVERIFY(coastPixel() != QColor(Qt::magenta));
     scene.setShowShoreline(true);
+    QCOMPARE(coastBuilds.size(), 1);
+    GridDataset::ParsedGrid replacement;
+    replacement.rows = replacement.cols = 4;
+    replacement.data.assign(4, {-1, 1, 1, 1});
+    grid.applyParsedData(std::move(replacement));
+    scene.rebuildRaster();
+    QCOMPARE(coastBuilds.size(), 2);
+    QVERIFY(coastPixel() != QColor(Qt::magenta));
+    QCOMPARE(Render(scene, area, QSize(80, 80)).pixelColor(20, 40), QColor(Qt::magenta));
     scene.setGridDataset(nullptr);
     QVERIFY(coastPixel() != QColor(Qt::magenta));
 
@@ -634,7 +647,7 @@ void MapTileLevelTests::shorelineSurvivesHiddenBathymetry()
     shorelineOnly.setShowBathymetry(false);
     shorelineOnly.setShorelineColor(Qt::magenta);
     shorelineOnly.setGridDataset(&grid);
-    QCOMPARE(Render(shorelineOnly, area, QSize(80, 80)).pixelColor(40, 40), QColor(Qt::magenta));
+    QCOMPARE(Render(shorelineOnly, area, QSize(80, 80)).pixelColor(20, 40), QColor(Qt::magenta));
 }
 
 void MapTileLevelTests::reusesColouredTerrainForOtherChanges()
@@ -683,6 +696,36 @@ void MapTileLevelTests::reusesColouredTerrainForOtherChanges()
     scene.setBathymetryPresentation(false, 1.0, 3.0);
     scene.rebuildRaster();
     QVERIFY(terrain().isEmpty());
+}
+
+void MapTileLevelTests::terrainTreeAndUnchangedVisibilityDoNotRebuild()
+{
+    MapFixture fixture;
+    GridViewerWidget viewer;
+    viewer.setGridDataset(&fixture.grid);
+    auto* scene = viewer.scene();
+    auto* tree = viewer.findChild<QTreeWidget*>(QStringLiteral("legacyLayerTree"));
+    QVERIFY(tree);
+    QSignalSpy rebuilds(scene, &GridScene::rasterRebuilt);
+    QSignalSpy treeChanges(tree, &QTreeWidget::itemChanged);
+
+    viewer.addBathymetryLayer(QStringLiteral("terrain.asc"));
+    qInfo() << "Terrain tree changes and rebuilds:" << treeChanges.count() << rebuilds.count();
+    QCOMPARE(rebuilds.count(), 0);
+    QCOMPARE(treeChanges.count(), 0);
+    scene->setShowBathymetry(true);
+    scene->setShowBathIsolines(false);
+    QCOMPARE(rebuilds.count(), 0);
+
+    scene->setShowBathymetry(false);
+    scene->setShowBathIsolines(true);
+    QCOMPARE(rebuilds.count(), 2);
+    viewer.addBathymetryLayer(QStringLiteral("terrain.asc"));
+    QCOMPARE(rebuilds.count(), 2);
+    const auto terrain = tree->findItems(QStringLiteral("terrain.asc"), Qt::MatchExactly | Qt::MatchRecursive);
+    QCOMPARE(terrain.size(), 1);
+    QCOMPARE(terrain.front()->checkState(0), Qt::Unchecked);
+    QCOMPARE(terrain.front()->child(0)->checkState(0), Qt::Checked);
 }
 
 QTEST_MAIN(MapTileLevelTests)

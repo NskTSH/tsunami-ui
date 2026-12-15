@@ -9,7 +9,8 @@
 # (QT_ROOT_DIR for a configure, QT_QPA_PLATFORM/QT_QPA_FONTDIR for widget tests).
 cmake_minimum_required(VERSION 3.21)
 get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-set(_preset windows-msvc-x64-release)
+set(_preset windows-msvc-x64-release)  # build and test preset
+set(_configure_preset windows-msvc-x64)
 set(_folder "${_root}/out/build/windows-msvc-x64")
 file(MAKE_DIRECTORY "${_folder}")
 
@@ -22,7 +23,7 @@ string(TIMESTAMP _now "%H:%M:%S")
 message("${_now} shared build folder taken")
 
 if(NOT EXISTS "${_folder}/CMakeCache.txt")
-    execute_process(COMMAND "${CMAKE_COMMAND}" --preset ${_preset}
+    execute_process(COMMAND "${CMAKE_COMMAND}" --preset ${_configure_preset}
         WORKING_DIRECTORY "${_root}" RESULT_VARIABLE _configured)
     if(NOT _configured EQUAL 0)
         message(FATAL_ERROR "Configure failed (${_configured})")

@@ -65,6 +65,7 @@ public:
 
 signals:
     void canonicalExportRequested(const std::shared_ptr<const ProjectAuthoringCapture>& capture);
+    void mapPresented(GridViewerWidget* viewer);
 
 
 protected:
@@ -110,8 +111,10 @@ private:
     void capturePlaybackSettings();
     void restorePlaybackSettings();
     void applyLayerPresentation();
+    void applyViewPresentation(const QString& viewId, bool bindSharedData = false);
+    void applyResultPublication(const QString& sourcePath, bool package);
     // Draws one view in one map window; the active one also feeds the analysis tools.
-    bool presentView(GridViewerWidget* viewer, const QString& viewId, QByteArray& key, bool primary);
+    bool presentView(GridViewerWidget* viewer, const QString& viewId, QByteArray& key, bool bindSharedData);
     // What each map window shows, for the comparison panel and the gauge series.
     struct AnalysisFeed
     {
@@ -157,7 +160,9 @@ private:
     // Objects dragged from the object tree: onto a map window (or its tab) they
     // are shown there; onto the empty map area they open in a new map window.
     void installMapDropTargets();
+    // Per map window: its coast chart and its "same scale in all maps" command.
     void connectCoastAnalysis(GridViewerWidget* viewer);
+    void applyCommonScale(const QString& layerId);
     bool dropObjectsOnMap(const QString& viewId, const QStringList& ids);
     bool dropObjectsOnNewMap(const QStringList& ids);
     QMdiSubWindow* mapTabAt(const QPoint& tabBarPosition) const;

@@ -49,6 +49,8 @@ public:
 
 signals:
     void paletteWindowRequested(const QString& layerId);
+    // One palette and range for this quantity in every map window.
+    void commonScaleRequested(const QString& layerId);
 
 private:
     QTreeWidgetItem* addCategory(const QString& title);
@@ -83,6 +85,8 @@ private:
     QLabel* dataRangeLabel_ = nullptr;
     QCheckBox* legend_ = nullptr;
     QComboBox* legendCorner_ = nullptr;
+    QToolButton* commonScale_ = nullptr;
+    QTreeWidgetItem* commonScaleRow_ = nullptr;
     QTreeWidgetItem* opacityRow_ = nullptr;
     QTreeWidgetItem* blendRow_ = nullptr;
     QTreeWidgetItem* linesCategory_ = nullptr;

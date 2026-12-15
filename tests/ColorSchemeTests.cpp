@@ -460,6 +460,7 @@ void ColorSchemeTests::hybridOverlayLoadsAndToggles()
     QString error;
     const auto overlay = LoadHybridOverlay(dir.filePath("overlay.json"), &error);
     QVERIFY2(overlay, qPrintable(error));
+    const auto sameOverlay = LoadHybridOverlay(dir.filePath("overlay.json"), &error);
     QCOMPARE(overlay->strips.size(), 3);
     QCOMPARE(overlay->triangles.size(), 2);
     QCOMPARE(overlay->nodes.at(0), QPointF(2.5, 3.5));   // column 2 centre, southern row
@@ -479,9 +480,11 @@ void ColorSchemeTests::hybridOverlayLoadsAndToggles()
     QVERIFY(scene.setWorkspaceRasterLayers({layer}));
     const qsizetype base = scene.items().size();
     scene.setHybridOverlay(overlay);
+    const quint64 edgesWhenHidden = scene.dgMeshEdgeBuilds();
     const qsizetype withStrips = scene.items().size();
     QVERIFY(withStrips > base);
     scene.setShowDgMesh(true);
+    const quint64 edgesWhenShown = scene.dgMeshEdgeBuilds();
     scene.setShowCellGrid(true);
     scene.setShowDgField(true);
     QVERIFY(scene.items().size() > withStrips);
@@ -490,6 +493,14 @@ void ColorSchemeTests::hybridOverlayLoadsAndToggles()
     scene.setShowCellGrid(false);
     scene.setShowDgField(false);
     QCOMPARE(scene.items().size(), base);
+    scene.setShowDgMesh(true);
+    const quint64 edgesWhenShownAgain = scene.dgMeshEdgeBuilds();
+    qInfo() << "Shared parsed overlay:" << (sameOverlay == overlay)
+            << "DG edge builds, hidden/shown/shown again:" << edgesWhenHidden << edgesWhenShown << edgesWhenShownAgain;
+    QCOMPARE(edgesWhenHidden, 0ULL);
+    QCOMPARE(edgesWhenShown, 1ULL);
+    QCOMPARE(edgesWhenShownAgain, 1ULL);
+    QCOMPARE(sameOverlay.get(), overlay.get());
 
     // Broken descriptions are rejected with a reason.
     QJsonObject gap = description;
@@ -498,7 +509,7 @@ void ColorSchemeTests::hybridOverlayLoadsAndToggles()
     QVERIFY(Write(dir.filePath("gap.json"), QJsonDocument(gap).toJson()));
     QVERIFY(!LoadHybridOverlay(dir.filePath("gap.json"), &error));
     QVERIFY(!error.isEmpty());
-    QVERIFY(Write(dir.filePath("tris.txt"), "0 1 7\n"));
+    QVERIFY(Write(dir.filePath("tris.txt"), "0 1 7\n0 2 3\n"));
     QVERIFY(!LoadHybridOverlay(dir.filePath("overlay.json"), &error));
 }
 

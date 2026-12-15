@@ -68,7 +68,8 @@ public:
     // one. Returns false when nothing is indexed.
     bool showFirstResultFrame();
 
-    void setGridDataset(GridDataset* grid, const QString& filename = {});
+    void setGridDataset(GridDataset* grid, const QString& filename = {}, bool fitCamera = true);
+    void fitTerrainInView();
     void setResultDataset(ResultDataset* results);
     void setParameterSet(ParameterSet* params, const QString& filename = {});
     void setTileProvider(TileProvider* provider);
@@ -368,6 +369,5 @@ private:
     QHash<QString, QString> legendLayers_;   // corner -> layer id
     QColor appliedIsolineColour_{40, 40, 40};
     int isolineCount_ = 0;
-    bool isolinesShown_ = false;
     bool maskShown_ = false;
 };

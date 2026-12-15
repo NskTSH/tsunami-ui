@@ -9,8 +9,15 @@
 //   NSKTSH_VIEW_SHOTS       optional folder for the captures
 //   NSKTSH_VIEW_OFFLINE     disable OSM downloads during the automated view
 //   NSKTSH_VIEW_RELOCATE    save embedded data and reopen the relocated project
+//   NSKTSH_VIEW_MEASURE     1 runs the latency benchmark instead of the capture flow
+//   NSKTSH_VIEW_MEASURE_MAPS     1 or 2 starting maps (default 1)
+//   NSKTSH_VIEW_MEASURE_REPEATS  warm samples per direction (default 2)
+//   NSKTSH_VIEW_MEASURE_LOG      optional CSV output (one file per run)
+//   NSKTSH_VIEW_MEASURE_CATALOG  optional application .qm catalog to install
+//   NSKTSH_VIEW_MEASURE_TERRAIN_TRACE  1 isolates terrain publication costs
 #include "UiRetirementTestOwner.h"
 #include "geo/TileProvider.h"
+#include "io/AsyncGridLoader.h"
 #include "model/ApplicationRetirementCoordinator.h"
 #include "model/GridDataset.h"
 #include "model/Project.h"
@@ -22,27 +29,43 @@
 #include "ui/HybridOverlay.h"
 #include "ui/LayerPropertiesWidget.h"
 #include "ui/MainWindow.h"
+#include "ui/MapLegend.h"
 #include "ui/MapToolBox.h"
 #include "ui/ParameterEditorWidget.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFrame>
 #include <QGraphicsPixmapItem>
 #include <QToolBar>
 #include <QGraphicsView>
+#include <QMap>
+#include <QMdiArea>
+#include <QMdiSubWindow>
+#include <QMouseEvent>
+#include <QPixmap>
+#include <QPointer>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTextStream>
+#include <QTimer>
+#include <QTranslator>
+#include <QTreeWidget>
 #include <QUuid>
 #include <QtTest>
 
+#include <algorithm>
+#include <functional>
 #include <memory>
 
 class RealDataViewTests final : public QObject
@@ -53,6 +76,7 @@ private slots:
     void initTestCase();
     void embeddedOverlaySurvivesRelocation();
     void realDataOpensThroughTheMenuEntryPoints();
+    void measureRealDataResponsiveness();
 
 private:
     QTemporaryDir settings_;
@@ -158,6 +182,7 @@ void RealDataViewTests::embeddedOverlaySurvivesRelocation()
 
 void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
 {
+    if (qEnvironmentVariableIntValue("NSKTSH_VIEW_MEASURE") == 1) return;
     const QString bathymetry = qEnvironmentVariable("NSKTSH_VIEW_BATHYMETRY");
     if (bathymetry.isEmpty()) QSKIP("NSKTSH_VIEW_BATHYMETRY is not set: real data are not part of the repository.");
     const QStringList packages = qEnvironmentVariable("NSKTSH_VIEW_PACKAGES").split(';', Qt::SkipEmptyParts);
@@ -429,6 +454,537 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
     deadline.start();
     while (!owner.isStopped() && deadline.elapsed() < 10000) QTest::qWait(5);
     QVERIFY(owner.isStopped());
+}
+
+namespace {
+
+class ViewLatencyProbe final : public QObject
+{
+public:
+    using Check = std::function<bool()>;
+    using Viewers = std::function<QList<GridViewerWidget*>()>;
+
+    ViewLatencyProbe(MainWindow& window, const Viewers& viewers, QFile* log)
+        : window_(window), viewers_(viewers), log_(log)
+    {
+        connect(&window, &MainWindow::mapPresented, this, [this](const GridViewerWidget* viewer) {
+            if (clock_.isValid()) ++presentations_[viewer];
+        });
+        if (log_) {
+            log_->write("step,maps,phase,sample,utc,frame_ms,worst_gap_ms,gap_start_ms,"
+                        "dispatch_ms,grab_ms,items_a,items_b,result_layers_a,result_layers_b,"
+                        "shoreline_items_a,shoreline_items_b,markers,"
+                        "rebuilds_a,rebuilds_b,presentations_a,presentations_b,"
+                        "terrain_colour_passes_a,terrain_colour_passes_b,dg_edge_builds_a,dg_edge_builds_b\n");
+        }
+    }
+
+    void mark(const QString& name)
+    {
+        if (clock_.isValid() && !markers_.contains(name))
+            markers_.insert(name, milliseconds(clock_.nsecsElapsed()));
+    }
+
+    bool run(const QString& step, int maps, const char* phase, int sample,
+             const Check& action, const Check& ready = {})
+    {
+        // Let previous updates and deferred deletes leave the queue before arming.
+        QTest::qWait(50);
+        const QString utc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        qInfo().noquote() << "MEASURE start" << step << maps << phase << sample << utc;
+        markers_.clear();
+        presentations_.clear();
+        QHash<const GridScene*, ScenePasses> before;
+        for (const auto* viewer : viewers_()) before.insert(viewer->scene(), passes(*viewer->scene()));
+        frame_ = {};
+        QEventLoop loop;
+        QTimer probe;
+        QTimer deadline;
+        probe.setTimerType(Qt::PreciseTimer);
+        probe.setInterval(16);
+        deadline.setSingleShot(true);
+        qint64 last = 0, longest = 0, gapStart = 0, dispatched = 0, grab = 0, end = 0;
+        bool actionReturned = false;
+        const auto observe = [&](qint64 now) {
+            if (now - last > longest) {
+                longest = now - last;
+                gapStart = last;
+            }
+            last = now;
+        };
+        const auto complete = [&] {
+            if (!actionReturned || (ready && !ready())) return;
+            const qint64 before = clock_.nsecsElapsed();
+            frame_ = window_.grab();
+            end = clock_.nsecsElapsed();
+            grab = end - before;
+            observe(end);
+            loop.quit();
+        };
+        connect(&probe, &QTimer::timeout, &loop, [&] {
+            observe(clock_.nsecsElapsed());
+            complete();
+        });
+        connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&] {
+            clock_.start();
+            probe.start();
+            const bool accepted = action();
+            dispatched = clock_.nsecsElapsed();
+            if (!accepted) {
+                loop.quit();
+                return;
+            }
+            actionReturned = true;
+            QTimer::singleShot(0, &loop, complete);
+        });
+        deadline.start(240000);
+        loop.exec();
+        clock_.invalidate();
+        if (frame_.isNull()) {
+            qWarning().noquote() << "MEASURE no complete frame:" << step << maps << phase << sample;
+            return false;
+        }
+        QString row;
+        QTextStream stream(&row);
+        stream << step << ',' << maps << ',' << phase << ',' << sample << ',' << utc
+               << ',' << milliseconds(end) << ',' << milliseconds(longest) << ',' << milliseconds(gapStart)
+               << ',' << milliseconds(dispatched) << ',' << milliseconds(grab);
+        const auto viewers = viewers_();
+        QList<qsizetype> shorelineItems;
+        for (auto* viewer : viewers) {
+            const auto items = viewer->scene()->items();
+            stream << ',' << items.size();
+            shorelineItems.append(std::count_if(items.cbegin(), items.cend(), [](const QGraphicsItem* item) {
+                return item->data(0).toString() == QStringLiteral("shoreline");
+            }));
+        }
+        if (viewers.size() == 1) stream << ",0";
+        for (auto* viewer : viewers) stream << ',' << viewer->scene()->workspaceRasterLayerCount();
+        if (viewers.size() == 1) stream << ",0";
+        for (const qsizetype count : shorelineItems) stream << ',' << count;
+        if (viewers.size() == 1) stream << ",0";
+        stream << ',';
+        for (auto it = markers_.cbegin(); it != markers_.cend(); ++it) stream << it.key() << '=' << it.value() << '|';
+        const auto appendMetric = [&](auto value) {
+            for (const auto* viewer : viewers) stream << ',' << value(viewer);
+            if (viewers.size() == 1) stream << ",0";
+        };
+        appendMetric([&](const GridViewerWidget* viewer) {
+            return viewer->scene()->rasterRebuilds() - before.value(viewer->scene()).rebuilds;
+        });
+        appendMetric([&](const GridViewerWidget* viewer) { return presentations_.value(viewer); });
+        appendMetric([&](const GridViewerWidget* viewer) {
+            return viewer->scene()->bathymetryColourPasses() - before.value(viewer->scene()).terrainColour;
+        });
+        appendMetric([&](const GridViewerWidget* viewer) {
+            return viewer->scene()->dgMeshEdgeBuilds() - before.value(viewer->scene()).dgEdges;
+        });
+        stream.flush();
+        qInfo().noquote() << "MEASURE" << row;
+        if (log_) {
+            const QByteArray bytes = (row + QLatin1Char('\n')).toUtf8();
+            return log_->write(bytes) == bytes.size() && log_->flush();
+        }
+        return true;
+    }
+
+    bool saveFrame(const QString& directory, const QString& name) const
+    {
+        return directory.isEmpty() || frame_.save(QDir(directory).filePath(name));
+    }
+
+private:
+    struct ScenePasses {
+        quint64 rebuilds = 0;
+        quint64 terrainColour = 0;
+        quint64 dgEdges = 0;
+    };
+    static ScenePasses passes(const GridScene& scene)
+    { return {scene.rasterRebuilds(), scene.bathymetryColourPasses(), scene.dgMeshEdgeBuilds()}; }
+    static double milliseconds(qint64 ns) { return static_cast<double>(ns) / 1e6; }
+
+    QWidget& window_;
+    Viewers viewers_;
+    QFile* log_;
+    QElapsedTimer clock_;
+    QMap<QString, double> markers_;
+    QHash<const GridViewerWidget*, int> presentations_;
+    QPixmap frame_;
+};
+
+WorkspaceLayerState MeasureLayerState(const Project& project, const QString& viewId, const QString& layerId)
+{
+    for (const auto& state : project.view(viewId)->layers)
+        if (state.layerId == layerId) return state;
+    return {};
+}
+
+bool DragMap(GridViewerWidget& viewer, bool right)
+{
+    auto* viewport = viewer.findChild<QGraphicsView*>()->viewport();
+    const QPoint start = viewport->rect().center();
+    const QPoint end = start + QPoint(right ? 60 : -60, 0);
+    const QPointF before = viewer.viewCenter();
+    const auto mouse = [viewport](QEvent::Type type, QPoint at, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(at), QPointF(viewport->mapToGlobal(at)), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &event);
+    };
+    mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+    return viewer.viewCenter() != before;
+}
+
+} // namespace
+
+void RealDataViewTests::measureRealDataResponsiveness()
+{
+    if (qEnvironmentVariableIntValue("NSKTSH_VIEW_MEASURE") != 1) return;
+    const int maps = qEnvironmentVariableIntValue("NSKTSH_VIEW_MEASURE_MAPS") == 2 ? 2 : 1;
+    bool repeatsSet = false;
+    const int repetitions = qEnvironmentVariableIntValue("NSKTSH_VIEW_MEASURE_REPEATS", &repeatsSet);
+    const int warm = repeatsSet ? std::max(1, repetitions) : 2;
+    const QString bathymetry = qEnvironmentVariable("NSKTSH_VIEW_BATHYMETRY");
+    const QString overlay = qEnvironmentVariable("NSKTSH_VIEW_OVERLAY");
+    const auto packages = qEnvironmentVariable("NSKTSH_VIEW_PACKAGES").split(';', Qt::SkipEmptyParts);
+    const QString shots = qEnvironmentVariable("NSKTSH_VIEW_SHOTS");
+    QVERIFY(QFileInfo(bathymetry).isFile());
+    QVERIFY(QFileInfo(overlay).isFile());
+    QVERIFY(packages.size() >= 2 && QFileInfo(packages.first()).isDir() && QFileInfo(packages.last()).isDir());
+    QVERIFY(qEnvironmentVariableIsSet("NSKTSH_VIEW_OFFLINE"));
+    QVERIFY(shots.isEmpty() || QDir().mkpath(shots));
+    QFile log(qEnvironmentVariable("NSKTSH_VIEW_MEASURE_LOG"));
+    QVERIFY2(log.fileName().isEmpty() || log.open(QIODevice::WriteOnly | QIODevice::Truncate), qPrintable(log.errorString()));
+    QTranslator translator;
+    if (const QString catalog = qEnvironmentVariable("NSKTSH_VIEW_MEASURE_CATALOG"); !catalog.isEmpty()) {
+        QVERIFY2(translator.load(catalog) && qApp->installTranslator(&translator), qPrintable(catalog));
+    }
+
+    UiRetirementTestOwner retirement;
+    auto project = QSharedPointer<Project>::create();
+    const QString firstId = project->views().front().id;
+    QPointer<ViewLatencyProbe> activeProbe;
+    QObject observer;
+    // Connect before MainWindow so async publication markers precede its slots.
+    connect(project->gridDataset(), &GridDataset::dataLoaded, &observer, [&] {
+        if (activeProbe) activeProbe->mark(QStringLiteral("grid_data_loaded"));
+    });
+    connect(project.get(), &Project::resultPackageFinished, &observer, [&](const QString&, bool success, const QString&) {
+        if (success && activeProbe) activeProbe->mark(QStringLiteral("package_finished"));
+    });
+    connect(project.get(), &Project::resultFrameFinished, &observer,
+            [&](const QString&, const QString&, bool success, const QString&) {
+        if (success && activeProbe) activeProbe->mark(QStringLiteral("frame_finished"));
+    });
+    connect(project.get(), &Project::layersChanged, &observer, [&] {
+        if (activeProbe) activeProbe->mark(QStringLiteral("layers_published"));
+    });
+    auto window = std::make_unique<MainWindow>(project, firstId, nullptr, retirement.coordinator());
+    auto* first = window->gridViewer_;
+    auto* area = window->mapArea_;
+    auto* provider = window->findChild<TileProvider*>();
+    QVERIFY(first && area && provider);
+    provider->setDownloadsEnabled(false);
+    provider->setCacheDir(settings_.filePath(QStringLiteral("measure-tiles")));
+    QSize size(1280, 690);
+    if (const auto dimensions = qEnvironmentVariable("NSKTSH_VIEW_SIZE").split('x'); dimensions.size() == 2)
+        size = QSize(dimensions[0].toInt(), dimensions[1].toInt()).expandedTo(QSize(800, 600));
+    window->resize(size);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window.get()));
+
+    const auto windowAction = [&](const char* name) {
+        window->refreshWindowMenu();
+        auto* action = window->findChild<QAction*>(QString::fromLatin1(name));
+        if (!action) return false;
+        action->trigger();
+        return true;
+    };
+    const auto activateFirst = [&] { area->setActiveSubWindow(window->mainMapWindow_); };
+    const auto secondViewer = [&]() -> GridViewerWidget* {
+        return window->extraMaps_.isEmpty() ? nullptr : window->extraMaps_.front().viewer.data();
+    };
+    ViewLatencyProbe probe(*window, [&] {
+        QList<GridViewerWidget*> viewers{first};
+        if (auto* second = secondViewer()) viewers.append(second);
+        return viewers;
+    }, log.isOpen() ? &log : nullptr);
+    activeProbe = &probe;
+    const auto retireWorkspace = [&] {
+        activeProbe = nullptr;
+        window.reset();
+        QString error;
+        if (retirement.finish(&error)) return true;
+        qWarning().noquote() << error;
+        return false;
+    };
+    const auto onPresentation = [&probe](const QString& name) {
+        return [&probe, name] { probe.mark(name); };
+    };
+    connect(project.get(), &Project::sharedDataChanged, &probe, onPresentation(QStringLiteral("shared_data_presented")));
+    connect(project.get(), &Project::layersChanged, &probe, onPresentation(QStringLiteral("layers_presented")));
+    connect(project.get(), &Project::resultPackagePublished, &probe, onPresentation(QStringLiteral("package_presented")));
+    connect(project.get(), &Project::resultFrameFinished, &probe, onPresentation(QStringLiteral("frame_presented")));
+
+    if (maps == 2) {
+        QVERIFY(windowAction("newMapWindowAction"));
+        QVERIFY(secondViewer());
+        QVERIFY(windowAction("mapWindowsSideBySide"));
+        activateFirst();
+    }
+    qInfo() << "MEASURE context" << size << "DPR" << window->devicePixelRatioF()
+            << "platform" << QGuiApplication::platformName() << "translated" << !translator.isEmpty()
+            << "maps" << maps << "warm" << warm;
+
+    for (int i = 0; i <= warm; ++i) {
+        const auto previous = project->gridDataset()->sharedData();
+        QVERIFY(probe.run(QStringLiteral("open_terrain"), maps, i == 0 ? "cold" : "warm", i, [&] {
+            window->loadBathymetry(bathymetry);
+            return bool(window->gridLoader_);
+        }, [&] {
+            return !window->gridLoader_ && project->gridDataset()->isLoaded() &&
+                   project->gridDataset()->sharedData() != previous &&
+                   ProjectStorage::sameFilePath(project->bathymetryPath(), bathymetry);
+        }));
+    }
+    qInfo() << "MEASURE terrain" << project->gridDataset()->rows() << project->gridDataset()->cols();
+    if (qEnvironmentVariableIntValue("NSKTSH_VIEW_MEASURE_TERRAIN_TRACE") == 1) {
+        const auto terrainName = QFileInfo(bathymetry).fileName();
+        const auto isolinesName = GridViewerWidget::tr("Isolines");
+        auto* tree = first->layerTreeWidget();
+        int terrainEvents = 0, isolineEvents = 0;
+        QObject trace;
+        connect(tree, &QTreeWidget::itemChanged, &trace, [&](const QTreeWidgetItem* item, int column) {
+            if (column != 0) return;
+            if (item->text(0) == terrainName) ++terrainEvents;
+            if (item->text(0) == isolinesName) ++isolineEvents;
+        });
+        for (int i = 0; i < warm; ++i) {
+            terrainEvents = isolineEvents = 0;
+            QVERIFY(probe.run(QStringLiteral("diagnostic_terrain_tree"), maps, "warm", i, [&] {
+                first->addBathymetryLayer(terrainName);
+                return true;
+            }));
+            qInfo() << "MEASURE terrain tree itemChanged" << terrainEvents << "terrain" << isolineEvents << "isolines";
+            QVERIFY(probe.run(QStringLiteral("diagnostic_terrain_tree_blocked"), maps, "warm", i, [&] {
+                const QSignalBlocker blocked(tree);
+                first->addBathymetryLayer(terrainName);
+                return true;
+            }));
+            QVERIFY(probe.run(QStringLiteral("diagnostic_rebind_terrain"), maps, "warm", i, [&] {
+                first->setGridDataset(project->gridDataset());
+                return true;
+            }));
+            GridViewerWidget unusedViewer;
+            QVERIFY(probe.run(QStringLiteral("diagnostic_bind_new_viewer_terrain"), maps, "warm", i, [&] {
+                unusedViewer.setGridDataset(project->gridDataset());
+                return true;
+            }));
+        }
+        QVERIFY(retireWorkspace());
+        return;
+    }
+    if (const QString parameters = qEnvironmentVariable("NSKTSH_VIEW_PARAMETERS"); !parameters.isEmpty()) {
+        auto* editor = window->findChild<ParameterEditorWidget*>();
+        QString error;
+        QVERIFY(editor);
+        QVERIFY2(editor->loadFromFile(parameters, &error), qPrintable(error));
+        project->setParFilePath(parameters);
+        first->setParameterSet(editor->parameterSet(), QFileInfo(parameters).fileName());
+        if (auto* second = secondViewer()) second->setParameterSet(editor->parameterSet());
+    }
+
+    const auto openPackage = [&](GridViewerWidget& viewer, const QString& viewId, const QString& package,
+                                 const QString& step) {
+        for (int i = 0; i <= warm; ++i) {
+            if (i > 0) {
+                auto state = MeasureLayerState(*project, viewId, viewer.activeResultLayerId());
+                if (state.layerId.isEmpty()) return false;
+                state.visible = false;
+                if (!project->setLayerState(viewId, state) || viewer.activeFrame()) return false;
+            }
+            if (!probe.run(step, maps, i == 0 ? "cold" : "warm", i, [&] {
+                window->openResultPackage(package, {}, {}, viewId);
+                return true;
+            }, [&] {
+                const auto* dataset = viewer.activeResultDataset();
+                return dataset && viewer.activeFrame() && viewer.scene()->workspaceRasterLayerCount() > 0 &&
+                       ProjectStorage::sameFilePath(dataset->directory(), package) &&
+                       !window->packageTargetViews_.contains(QFileInfo(package).absoluteFilePath());
+            })) return false;
+        }
+        const auto* dataset = viewer.activeResultDataset();
+        for (const auto& id : dataset->datasetIds()) {
+            const auto meta = dataset->datasetMetadata(id);
+            if (meta)
+                qInfo() << "MEASURE dataset" << QFileInfo(package).fileName() << id << meta->datasetType
+                        << meta->timestep << meta->timeSeconds << dataset->seriesDatasetIds(id).size();
+        }
+        return true;
+    };
+    QVERIFY(openPackage(*first, firstId, packages.first(), QStringLiteral("open_result")));
+    if (maps == 2) {
+        auto* second = secondViewer();
+        const QString secondId = window->extraMaps_.front().viewId;
+        area->setActiveSubWindow(window->extraMaps_.front().window);
+        QVERIFY(openPackage(*second, secondId, packages.last(), QStringLiteral("open_package_in_second")));
+        QVERIFY(ProjectStorage::sameFilePath(first->activeResultDataset()->directory(), packages.first()));
+        activateFirst();
+    }
+
+    QString overlayGroup;
+    QString error;
+    for (int i = 0; i <= warm; ++i) {
+        if (i > 0) {
+            QVERIFY2(project->removeLayer(overlayGroup, &error), qPrintable(error));
+            QVERIFY(!first->scene()->hybridOverlay());
+        }
+        QVERIFY2(probe.run(QStringLiteral("open_mcdg"), maps, i == 0 ? "cold" : "warm", i, [&] {
+            // Same post-dialog path as Open MC/DG Overlay, including its initial validation.
+            const auto data = LoadHybridOverlay(overlay, &error);
+            probe.mark(QStringLiteral("overlay_preflight"));
+            if (!data) return false;
+            overlayGroup = project->addMapOverlayLayers(overlay, QStringLiteral("MC/DG: %1").arg(data->title), &error);
+            return !overlayGroup.isEmpty();
+        }, [&] {
+            return first->scene()->hybridOverlay() &&
+                   (!secondViewer() || secondViewer()->scene()->hybridOverlay());
+        }), qPrintable(error));
+    }
+    const auto overlayData = first->scene()->hybridOverlay();
+    qInfo() << "MEASURE MC/DG" << overlayData->nodes.size() << "nodes" << overlayData->triangles.size() << "triangles";
+    QVERIFY(probe.saveFrame(shots, QStringLiteral("loaded.png")));
+
+    const QString resultId = first->activeResultLayerId();
+    QString lineId;
+    for (const auto& layer : project->layers())
+        if (layer.kind == WorkspaceLayerKind::MapOverlay && layer.datasetId == MapOverlayRole::HybridLines)
+            lineId = layer.id;
+    QVERIFY(!resultId.isEmpty() && !lineId.isEmpty());
+    for (int i = 0; i <= warm; ++i) {
+        const char* phase = i == 0 ? "cold" : "warm";
+        const QString colour = i % 2 == 0 ? QStringLiteral("#7b1fa2") : QStringLiteral("#008577");
+        QVERIFY(probe.run(QStringLiteral("line_colour"), maps, phase, i, [&] {
+            auto state = MeasureLayerState(*project, firstId, lineId);
+            state.style.insert(WorkspaceLayerStyle::LineColor, colour);
+            return project->setLayerState(firstId, state) && first->scene()->stripSeamColor() == QColor(colour);
+        }));
+    }
+    first->inspectLayer(resultId);
+    const auto legend = [&](bool visible) {
+        auto state = MeasureLayerState(*project, firstId, resultId);
+        if (visible) state.style.insert(WorkspaceLayerStyle::Legend, true);
+        else state.style.remove(WorkspaceLayerStyle::Legend);
+        const auto* item = first->legendAt(QStringLiteral("bottom_right"));
+        return project->setLayerState(firstId, state) && item && item->isVisible() == visible;
+    };
+    for (int i = 0; i <= warm; ++i) {
+        const char* phase = i == 0 ? "cold" : "warm";
+        QVERIFY(probe.run(QStringLiteral("legend_off"), maps, phase, i, [&] { return legend(false); }));
+        QVERIFY(probe.run(QStringLiteral("legend_on"), maps, phase, i, [&] { return legend(true); }));
+    }
+    for (int i = 0; i <= warm; ++i) {
+        const char* phase = i == 0 ? "cold" : "warm";
+        QVERIFY(probe.run(QStringLiteral("palette"), maps, phase, i, [&] {
+            auto state = MeasureLayerState(*project, firstId, resultId);
+            state.palette = i % 2 == 0 ? QStringLiteral("hot_r") : QStringLiteral("water_cmap");
+            return project->setLayerState(firstId, state)
+                && MeasureLayerState(*project, firstId, resultId).palette == state.palette;
+        }));
+    }
+    for (int i = 0; i <= warm; ++i) {
+        const char* phase = i == 0 ? "cold" : "warm";
+        QVERIFY(probe.run(QStringLiteral("range"), maps, phase, i, [&] {
+            auto state = MeasureLayerState(*project, firstId, resultId);
+            state.rangeMinimum = 0.0;
+            state.rangeMaximum = i % 2 == 0 ? 3.0 : 6.0;
+            return project->setLayerState(firstId, state)
+                && first->gradientEditor()->rangeMax() == *state.rangeMaximum;
+        }));
+    }
+    for (int i = 0; i < warm; ++i) {
+        QVERIFY(probe.run(QStringLiteral("diagnostic_rebuild_a"), maps, "warm", i, [&] {
+            first->scene()->rebuildRaster();
+            return true;
+        }));
+        if (auto* second = secondViewer()) {
+            QVERIFY(probe.run(QStringLiteral("diagnostic_rebuild_b"), maps, "warm", i, [second] {
+                second->scene()->rebuildRaster();
+                return true;
+            }));
+        }
+    }
+    // Controlled comparison of the cost of one full rebuild of the same view.
+    // Only the diagnostic samples use this temporary scene-local setting.
+    QVERIFY(first->scene()->showShoreline());
+    first->scene()->setShowShoreline(false);
+    for (int i = 0; i < warm; ++i) {
+        QVERIFY(probe.run(QStringLiteral("diagnostic_rebuild_a_without_shoreline"), maps, "warm", i, [&] {
+            first->scene()->rebuildRaster();
+            return true;
+        }));
+    }
+    first->scene()->setShowShoreline(true);
+
+    const auto mapAction = [first](const char* name) {
+        auto* action = first->findChild<QAction*>(QString::fromLatin1(name));
+        if (!action) return false;
+        action->trigger();
+        return true;
+    };
+    const auto zoomAction = [&](const char* name) {
+        const double before = first->viewZoom();
+        return mapAction(name) && std::abs(first->viewZoom() - before) > 1e-9;
+    };
+    QVERIFY(mapAction("mapFitAction"));
+    for (int i = 0; i <= warm; ++i) {
+        const char* phase = i == 0 ? "cold" : "warm";
+        QVERIFY(probe.run(QStringLiteral("zoom_in"), maps, phase, i, [&] { return zoomAction("mapZoomInAction"); }));
+        QVERIFY(probe.run(QStringLiteral("zoom_out"), maps, phase, i, [&] { return zoomAction("mapZoomOutAction"); }));
+        for (int zoom = 0; zoom < 4; ++zoom) QVERIFY(mapAction("mapZoomInAction"));
+        QVERIFY(probe.run(QStringLiteral("pan"), maps, phase, i, [&] { return DragMap(*first, i % 2 == 0); }));
+        QVERIFY(probe.run(QStringLiteral("fit"), maps, phase, i, [&] { return zoomAction("mapFitAction"); }));
+    }
+
+    if (maps == 1) {
+        for (int i = 0; i <= warm; ++i) {
+            if (i > 0) {
+                const QString previousId = window->extraMaps_.front().viewId;
+                window->deleteMapWindow(previousId);
+            }
+            QVERIFY(!secondViewer());
+            QVERIFY(probe.run(QStringLiteral("new_second_map"), maps, i == 0 ? "cold" : "warm", i, [&] {
+                return windowAction("newMapWindowAction") && secondViewer() && project->views().size() == 2 &&
+                       window->activeViewId() == window->extraMaps_.front().viewId;
+            }, [&] {
+                const auto* second = secondViewer();
+                return second->activeFrame() && second->scene()->workspaceRasterLayerCount() > 0 &&
+                       second->scene()->hybridOverlay() &&
+                       second->scene()->sceneRect().width() == project->gridDataset()->cols();
+            }));
+        }
+    } else {
+        const auto secondWindow = window->extraMaps_.front().window;
+        const QString secondId = window->extraMaps_.front().viewId;
+        const auto switchTo = [&](QMdiSubWindow* next, const QString& id) {
+            area->setActiveSubWindow(next);
+            return area->activeSubWindow() == next && window->activeViewId() == id && next->isVisible();
+        };
+        for (int i = 0; i <= warm; ++i) {
+            const char* phase = i == 0 ? "cold" : "warm";
+            QVERIFY(probe.run(QStringLiteral("switch_side"), maps, phase, 2 * i, [&] { return switchTo(secondWindow, secondId); }));
+            QVERIFY(probe.run(QStringLiteral("switch_side"), maps, phase, 2 * i + 1, [&] { return switchTo(window->mainMapWindow_, firstId); }));
+            QVERIFY(windowAction("mapWindowsAsTabs"));
+            activateFirst();
+            QVERIFY(probe.run(QStringLiteral("switch_tabs"), maps, phase, 2 * i, [&] { return switchTo(secondWindow, secondId); }));
+            QVERIFY(probe.run(QStringLiteral("switch_tabs"), maps, phase, 2 * i + 1, [&] { return switchTo(window->mainMapWindow_, firstId); }));
+            QVERIFY(windowAction("mapWindowsSideBySide"));
+            activateFirst();
+        }
+        QVERIFY(probe.saveFrame(shots, QStringLiteral("tabs.png")));
+    }
+    QVERIFY(retireWorkspace());
 }
 
 QTEST_MAIN(RealDataViewTests)
