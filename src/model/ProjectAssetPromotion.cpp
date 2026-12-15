@@ -525,58 +525,61 @@ try {
     if (!path(source.execution().parameterFile, true, candidate.execution().parameterFile) ||
         !path(source.execution().bathymetryFile, external, candidate.execution().bathymetryFile) ||
         !path(source.execution().resultDirectory, !all, candidate.execution().resultDirectory)) return false;
-    auto profile = candidate.runProfile();
-    if (!source.scenarioDraft() && !profile.canonicalConfigPath.isEmpty() && !context.config(Absolute(profile.canonicalConfigPath, base), external,
-            external ? &profile.canonicalConfigPath : nullptr)) return false;
-    if (!candidate.setRunProfile(profile, error)) return false;
     struct EngineeringReference { QString path, hash; quint64 bytes; EngineeringAssetRole role; };
     QVector<EngineeringReference> engineeringFiles;
-    auto draft = candidate.modelDraft();
-    if (draft.engineering && !draft.engineering->visitAssetReferences(
-            [&](QString& value, EngineeringAssetRole role, const QString& hash, quint64 bytes) {
-                const QString original = Absolute(value, base);
-                QString managed;
-                if (!context.note(original, external, &managed)) return false;
-                if (!managed.isEmpty()) {
-                    if (engineeringFiles.size() >= ProjectArchive::MaximumFiles || !Safe(original, false, error) ||
-                        !WorkspaceScenarioStorage::VerifyEngineeringBytes(original, role, hash, bytes,
-                            ProjectAssetPromotion::MaximumBytes, control, error,
-                            [&] { return Safe(original, false, error); })) return false;
-                }
-                if (external) value = context.map(original);
-                if (!managed.isEmpty()) engineeringFiles.append({external ? value : original, hash, bytes, role});
-                return true;
-            }, error)) return false;
-    for (const auto& key : {QStringLiteral("source_path"), QStringLiteral("prepared_manifest_path")}) {
-        if (!draft.domainPreparation.contains(key)) continue;
-        QString rewrittenPath;
-        if (!path(draft.domainPreparation.value(key).toString(), external, rewrittenPath)) return false;
-        draft.domainPreparation.insert(key, rewrittenPath);
-    }
-    if (!candidate.setModelDraft(draft, error)) return false;
     QVector<std::pair<QString, WorkspaceScenarioStorage::RegisteredFileIdentity>> registeredFiles;
     const quint64 registeredMaximum = external ? ProjectAssetPromotion::MaximumBytes : ProjectArchive::MaximumFileBytes;
-    if (candidate.scenarioDraft()) {
-        auto scenario = *candidate.scenarioDraft();
-        if (!WorkspaceScenarioStorage::VisitNonRaster(scenario,
-                [&](const QString&, QString& value, const QString& declaredSha) {
+    auto models = candidate.models();
+    for (auto& model : models) {
+        if (model.id == candidate.currentModelId()) model.bathymetryPath = candidate.execution().bathymetryFile;
+        else if (!path(model.bathymetryPath, external, model.bathymetryPath)) return false;
+        auto& profile = model.runProfile;
+        if (!model.scenario && !profile.canonicalConfigPath.isEmpty() && !context.config(Absolute(profile.canonicalConfigPath, base), external,
+                external ? &profile.canonicalConfigPath : nullptr)) return false;
+        auto& draft = model.draft;
+        if (draft.engineering && !draft.engineering->visitAssetReferences(
+                [&](QString& value, EngineeringAssetRole role, const QString& hash, quint64 bytes) {
                     const QString original = Absolute(value, base);
                     QString managed;
                     if (!context.note(original, external, &managed)) return false;
-                    WorkspaceScenarioStorage::RegisteredFileIdentity captured;
                     if (!managed.isEmpty()) {
-                        if (registeredFiles.size() >= ProjectArchive::MaximumFiles)
-                            return Fail(error, ProjectAssetPromotion::tr("Registered managed references exceed the existing 20000-entry bound."));
-                        if (!WorkspaceScenarioStorage::CaptureRegisteredBytes(original, declaredSha,
-                                registeredMaximum, captured, control, error,
+                        if (engineeringFiles.size() >= ProjectArchive::MaximumFiles || !Safe(original, false, error) ||
+                            !WorkspaceScenarioStorage::VerifyEngineeringBytes(original, role, hash, bytes,
+                                ProjectAssetPromotion::MaximumBytes, control, error,
                                 [&] { return Safe(original, false, error); })) return false;
                     }
-                    // Retention of a live root is not proof that its referenced
-                    // child exists. Only ordinary unmanaged links may be offline.
-                    value = external ? context.map(original) : value;
-                    if (!managed.isEmpty()) registeredFiles.append({external ? value : original, captured});
+                    if (external) value = context.map(original);
+                    if (!managed.isEmpty()) engineeringFiles.append({external ? value : original, hash, bytes, role});
                     return true;
-                }, error) || !candidate.setScenarioDraft(scenario, error)) return false;
+                }, error)) return false;
+        for (const auto& key : {QStringLiteral("source_path"), QStringLiteral("prepared_manifest_path")}) {
+            if (!draft.domainPreparation.contains(key)) continue;
+            QString rewrittenPath;
+            if (!path(draft.domainPreparation.value(key).toString(), external, rewrittenPath)) return false;
+            draft.domainPreparation.insert(key, rewrittenPath);
+        }
+        if (model.scenario) {
+            auto& scenario = *model.scenario;
+            if (!WorkspaceScenarioStorage::VisitNonRaster(scenario,
+                    [&](const QString&, QString& value, const QString& declaredSha) {
+                        const QString original = Absolute(value, base);
+                        QString managed;
+                        if (!context.note(original, external, &managed)) return false;
+                        WorkspaceScenarioStorage::RegisteredFileIdentity captured;
+                        if (!managed.isEmpty()) {
+                            if (registeredFiles.size() >= ProjectArchive::MaximumFiles)
+                                return Fail(error, ProjectAssetPromotion::tr("Registered managed references exceed the existing 20000-entry bound."));
+                            if (!WorkspaceScenarioStorage::CaptureRegisteredBytes(original, declaredSha,
+                                    registeredMaximum, captured, control, error,
+                                    [&] { return Safe(original, false, error); })) return false;
+                        }
+                        // Retention of a live root is not proof that its referenced
+                        // child exists. Only ordinary unmanaged links may be offline.
+                        value = external ? context.map(original) : value;
+                        if (!managed.isEmpty()) registeredFiles.append({external ? value : original, captured});
+                        return true;
+                    }, error)) return false;
+        }
     }
     QVector<std::pair<QString, WorkspaceSourceBinding>> promotedTyped;
     for (auto layer : source.layers()) {
@@ -600,6 +603,7 @@ try {
         if (layer.rasterSource && remainsExternal && !managed.isEmpty())
             promotedTyped.append({layer.sourcePath, *layer.rasterSource});
     }
+    if (!candidate.replaceModels(std::move(models), error)) return false;
     if (!context.publish()) return false;
     for (const auto& reference : engineeringFiles)
         if (!Safe(reference.path, false, error) ||

@@ -41,6 +41,8 @@ private slots:
     void legacyMigrationDoesNotInventOrLoadScenario_data();
     void legacyMigrationDoesNotInventOrLoadScenario();
     void legacySchemaCannotSmuggleNewFields();
+    void legacySingleModelKeepsBothFingerprints();
+    void scenariosStayWithTheirModel();
     void sourceAndScenarioUpdateIsOnePureValueTransaction();
     void aggregateWorkspaceLimitIsNotAPerFieldAllowance();
     void unrelatedRegisteredPortsRemainLosslessAndUninterpreted();
@@ -170,7 +172,7 @@ void WorkspaceScenarioDraftTests::legacyMigrationDoesNotInventOrLoadScenario()
 {
     QFETCH(int, version); WorkspaceDocument original; auto profile = original.runProfile();
     profile.canonicalConfigPath = "/does-not-exist/no-GUI-file-read.json"; QVERIFY(original.setRunProfile(profile));
-    auto json = WorkspaceJson(original); json.insert("schema_version", version); json.remove("scenario_draft");
+    auto json = WorkspaceJson(original); DropSchemaEightFields(json); json.insert("schema_version", version); json.remove("scenario_draft");
     if (version < 5) json.remove("model_draft");
     if (version < 4) { json.remove("run_profile"); json.remove("gauges"); json.remove("annotations_grid"); }
     if (version < 2) json.remove("parameter_snapshot");
@@ -186,7 +188,7 @@ void WorkspaceScenarioDraftTests::legacyMigrationDoesNotInventOrLoadScenario()
 
 void WorkspaceScenarioDraftTests::legacySchemaCannotSmuggleNewFields()
 {
-    WorkspaceDocument base; auto old = WorkspaceJson(base); old.insert("schema_version", 5); old.remove("scenario_draft");
+    WorkspaceDocument base; auto old = WorkspaceJson(base); DropSchemaEightFields(old); old.insert("schema_version", 5); old.remove("scenario_draft");
     WorkspaceDocument sentinel; sentinel.setName("Keep this document"); const auto before = sentinel.encode(); QString error;
     auto injected = old; injected.insert("scenario_draft", QJsonValue(QJsonValue::Null));
     QVERIFY(!WorkspaceDocument::decode(QJsonDocument(injected).toJson(), &sentinel, nullptr, &error)); QCOMPARE(sentinel.encode(), before);
@@ -202,6 +204,58 @@ void WorkspaceScenarioDraftTests::legacySchemaCannotSmuggleNewFields()
     layer.insert("raster_source", Terrain().toJson()); layers[0] = layer; injected.insert("layers", layers);
     QVERIFY(!WorkspaceDocument::decode(QJsonDocument(injected).toJson(), &sentinel, nullptr, &error));
     QVERIFY(error.contains("raster_source")); QCOMPARE(sentinel.encode(), before);
+}
+
+void WorkspaceScenarioDraftTests::legacySingleModelKeepsBothFingerprints()
+{
+    WorkspaceScenarioDraft scenario;
+    QVERIFY(Draft(scenario));
+    WorkspaceDocument original;
+    QVERIFY(original.applyScenarioInputs(scenario, Layers()));
+    auto model = original.modelDraft();
+    model.rfProfile.applicationBasis = QStringLiteral("Legacy RF profile");
+    QVERIFY(original.setModelDraft(model));
+    QVERIFY(original.setGauges({{QStringLiteral("harbor"), 10, 20}}));
+    auto fixture = WorkspaceJson(original);
+    DropSchemaEightFields(fixture);
+    fixture.insert(QStringLiteral("schema_version"), 7);
+    WorkspaceDocument opened;
+    bool migrated = false;
+    QString error;
+    QVERIFY2(WorkspaceDocument::decode(QJsonDocument(fixture).toJson(), &opened, &migrated, &error), qPrintable(error));
+    QVERIFY(migrated);
+    QCOMPARE(opened.models().size(), 1);
+    QCOMPARE(opened.currentModel().name, QStringLiteral("Model 1"));
+    QCOMPARE(opened.modelDraft().fingerprint(), model.fingerprint());
+    QVERIFY(opened.scenarioDraft());
+    QCOMPARE(opened.scenarioDraft()->fingerprint(), scenario.fingerprint());
+    QCOMPARE(opened.gauges(), original.gauges());
+    QCOMPARE(opened.encode(), original.encode());
+}
+
+void WorkspaceScenarioDraftTests::scenariosStayWithTheirModel()
+{
+    WorkspaceScenarioDraft scenario;
+    QVERIFY(Draft(scenario));
+    WorkspaceDocument document;
+    QVERIFY(document.applyScenarioInputs(scenario, Layers()));
+    const auto first = document.currentModelId();
+    auto second = document.currentModel();
+    second.id = QStringLiteral("workspace-model-second");
+    second.name = QStringLiteral("Second");
+    second.defaultNumber = 0;
+    QVERIFY(document.replaceModels({document.currentModel(), second}));
+    QVERIFY(document.setCurrentModel(second.id));
+    auto changed = *document.scenarioDraft();
+    changed.scenarioId = QStringLiteral("alternate");
+    QVERIFY(document.setScenarioDraft(changed));
+    WorkspaceDocument reopened;
+    QVERIFY(WorkspaceDocument::decode(document.encode(), &reopened));
+    QCOMPARE(reopened.currentModelId(), second.id);
+    QCOMPARE(reopened.scenarioDraft()->fingerprint(), changed.fingerprint());
+    QVERIFY(reopened.setCurrentModel(first));
+    QCOMPARE(reopened.scenarioDraft()->fingerprint(), scenario.fingerprint());
+    QCOMPARE(reopened.scenarioAssets().size(), 3);
 }
 
 void WorkspaceScenarioDraftTests::sourceAndScenarioUpdateIsOnePureValueTransaction()
@@ -284,7 +338,7 @@ void WorkspaceScenarioDraftTests::excessiveTypedAndRawNestingIsRejectedBeforeSer
     QVERIFY(!workspace.setModelDraft(badModel, &error)); QVERIFY(error.contains("depth")); QCOMPARE(workspace.encode(), saved);
 
     // A standalone document just below Qt's container nesting limit can be
-    // parsed, but wrapping it under workspace.scenario_draft.configuration
+    // parsed, but wrapping it into a workspace scenario configuration
     // exceeds that parser limit. Admission must reject it BEFORE our writer.
     auto canonical = Canonical(); canonical.insert("provider_unknown", "NESTING_MARKER_7B38");
     QByteArray raw = QJsonDocument(canonical).toJson(QJsonDocument::Compact);
@@ -296,7 +350,7 @@ void WorkspaceScenarioDraftTests::excessiveTypedAndRawNestingIsRejectedBeforeSer
     QCOMPARE(parse.error, QJsonParseError::NoError); QVERIFY(standalone.isObject());
     QVERIFY(!WorkspaceScenarioDraft::adoptCanonical("raw", standalone.object(), References(), Assets(), sentinel, &error));
     QCOMPARE(sentinel.toJson(), before);
-    const QByteArray wrapped = "{\"scenario_draft\":{\"configuration\":" + raw + "}}";
+    const QByteArray wrapped = "{\"models\":[{\"scenario_draft\":{\"configuration\":" + raw + "}}]}";
     QVERIFY(QJsonDocument::fromJson(wrapped, &parse).isNull()); QCOMPARE(parse.error, QJsonParseError::DeepNesting);
     QVERIFY(!WorkspaceDocument::decode(wrapped, &workspace, nullptr, &error)); QCOMPARE(workspace.encode(), saved);
 }

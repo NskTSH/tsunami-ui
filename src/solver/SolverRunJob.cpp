@@ -343,6 +343,14 @@ WorkspaceDocument Intent(const SolverRunOptions& options, QString& admissionErro
         ((matchingDraftSource && !(storedImport == options.rasterImport)) ||
             (!(options.rasterImport == RasterImportOptions{}) && !matchingDraftSource)))
         admissionError = QStringLiteral("Raster import options require the matching complete model draft so owned input history can restore their interpretation.");
+    if (!options.modelId.isEmpty() || !options.modelName.isEmpty()) {
+        auto model = workspace.currentModel();
+        model.id = options.modelId;
+        model.name = options.modelName;
+        model.defaultNumber = 0;
+        model.bathymetryPath = workspace.execution().bathymetryFile;
+        if (!workspace.replaceModels({model}, &validation) && admissionError.isEmpty()) admissionError = validation;
+    }
     return workspace;
 }
 QStringList RawSourceLocators(const SolverRunOptions& options)

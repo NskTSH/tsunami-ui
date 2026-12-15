@@ -21,6 +21,7 @@ struct RunRequest
     static constexpr int OldestSupportedSchemaVersion = 6;
 
     QString runId;
+    QString modelId, modelName;
     QString requestDirectory;
     QString packageDirectory;
     QString legacyParametersPath;

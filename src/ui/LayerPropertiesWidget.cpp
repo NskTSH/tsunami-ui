@@ -270,7 +270,7 @@ LayerPropertiesWidget::LayerPropertiesWidget(QWidget* parent)
     });
     commonScaleRow_ = addRow(scaleCategory_, tr("Compare"), commonScale_);
 
-    // Line overlays: shoreline, calculation grid, MC/DG lines and meshes.
+    // Line overlays: shoreline, calculation grid, mesh boundaries and edges.
     linesCategory_ = addCategory(tr("Lines"));
     lineColour_ = new QToolButton(this);
     lineColour_->setObjectName(QStringLiteral("layerLineColour"));

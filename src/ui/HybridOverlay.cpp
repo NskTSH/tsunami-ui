@@ -56,7 +56,7 @@ bool ReadTableBytes(const QString& path, QByteArray& bytes, QString* error)
         return false;
     }
     if (!withinBudget || bytes.size() > HybridOverlayFormat::MaximumTableBytes) {
-        if (error) *error = QCoreApplication::translate("HybridOverlay", "%1 is larger than the overlay budget.").arg(path);
+        if (error) *error = QCoreApplication::translate("HybridOverlay", "%1 exceeds the computational mesh size limit.").arg(path);
         return false;
     }
     return true;
@@ -125,14 +125,14 @@ std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QBy
     const double dy = grid.value(QStringLiteral("dy_m")).toDouble(0.0);
     if (overlay->rows <= 0 || overlay->columns <= 0 || overlay->rows > MaximumGridSide ||
         overlay->columns > MaximumGridSide || !(dx > 0) || !(dy > 0) || !std::isfinite(dx) || !std::isfinite(dy))
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "The overlay grid (rows, columns, dx_m, dy_m) is invalid."));
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "The structured grid has invalid dimensions or spacing (rows, columns, dx_m, dy_m)."));
     if (grid.contains(QStringLiteral("xllcorner")) || grid.contains(QStringLiteral("yllcorner")) ||
         grid.contains(QStringLiteral("cellsize"))) {
         const double xll = grid.value(QStringLiteral("xllcorner")).toDouble(std::nan(""));
         const double yll = grid.value(QStringLiteral("yllcorner")).toDouble(std::nan(""));
         const double cell = grid.value(QStringLiteral("cellsize")).toDouble(std::nan(""));
         if (!std::isfinite(xll) || !std::isfinite(yll) || !(cell > 0) || !std::isfinite(cell))
-            return Fail(error, QCoreApplication::translate("HybridOverlay", "The overlay grid georeference (xllcorner, yllcorner, cellsize) is invalid."));
+            return Fail(error, QCoreApplication::translate("HybridOverlay", "The structured grid has an invalid georeference (xllcorner, yllcorner, cellsize)."));
         overlay->georeference = std::array<double, 3>{xll, yll, cell};
     }
 
@@ -147,13 +147,13 @@ std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QBy
         if (strip.beginColumn != expectedBegin || strip.endColumn <= strip.beginColumn ||
             strip.endColumn > overlay->columns ||
             (strip.method != QStringLiteral("MC") && strip.method != QStringLiteral("DG")))
-            return Fail(error, QCoreApplication::translate("HybridOverlay", "Line %1 of the overlay is not a contiguous MC or DG strip of columns.")
+            return Fail(error, QCoreApplication::translate("HybridOverlay", "Subdomain %1 must have a supported method and start at the end of the preceding subdomain.")
                                 .arg(overlay->strips.size() + 1));
         expectedBegin = strip.endColumn;
         overlay->strips.push_back(strip);
     }
     if (overlay->strips.isEmpty() || expectedBegin != overlay->columns)
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "The lines of the overlay must cover all %1 columns.").arg(overlay->columns));
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "The subdomains must cover all %1 columns.").arg(overlay->columns));
 
     const QJsonObject mesh = root.value(QStringLiteral("mesh")).toObject();
     if (mesh.isEmpty()) return overlay;
@@ -171,7 +171,7 @@ std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QBy
     const auto nodeCount = static_cast<qsizetype>(nodes.size() / 2);
     const auto triangleCount = static_cast<qsizetype>(triangles.size() / 3);
     if (nodeCount < 3 || triangleCount < 1 || nodeCount > MaximumNodes || triangleCount > MaximumTriangles)
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "The DG mesh is empty or larger than the overlay budget."));
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "The unstructured mesh is empty or exceeds the size limit."));
 
     overlay->nodes.reserve(nodeCount);
     double left = std::numeric_limits<double>::max(), right = std::numeric_limits<double>::lowest();
@@ -181,7 +181,7 @@ std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QBy
         const double x = nodes[static_cast<std::size_t>(2 * i)] / dx + 0.5;
         const double y = overlay->rows - 0.5 - nodes[static_cast<std::size_t>(2 * i + 1)] / dy;
         if (x < -1 || x > overlay->columns + 1 || y < -1 || y > overlay->rows + 1)
-            return Fail(error, QCoreApplication::translate("HybridOverlay", "DG mesh node %1 lies outside the grid.").arg(i));
+            return Fail(error, QCoreApplication::translate("HybridOverlay", "Unstructured mesh node %1 lies outside the grid.").arg(i));
         overlay->nodes.append(QPointF(x, y));
         left = std::min(left, x);
         right = std::max(right, x);
@@ -195,7 +195,7 @@ std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QBy
         for (int k = 0; k < 3; ++k) {
             const double index = triangles[static_cast<std::size_t>(3 * i + k)];
             if (index < 0 || index >= static_cast<double>(nodeCount) || index != std::floor(index))
-                return Fail(error, QCoreApplication::translate("HybridOverlay", "DG triangle %1 refers to a missing node.").arg(i));
+                return Fail(error, QCoreApplication::translate("HybridOverlay", "Triangle %1 refers to a missing node.").arg(i));
             triangle[static_cast<std::size_t>(k)] = static_cast<int>(index);
         }
         overlay->triangles.append(triangle);
@@ -209,7 +209,7 @@ std::shared_ptr<const HybridOverlay> ParseOverlay(const QString& path, const QBy
         std::vector<double> table;
         if (!ReadTable(resolve(valuesName), columns, table, tables, error)) return nullptr;
         if (static_cast<qsizetype>(table.size() / static_cast<std::size_t>(columns)) != triangleCount)
-            return Fail(error, QCoreApplication::translate("HybridOverlay", "There must be one element value row per DG triangle."));
+            return Fail(error, QCoreApplication::translate("HybridOverlay", "There must be one row of field values per triangle."));
         overlay->elementValues.resize(static_cast<std::size_t>(triangleCount));
         overlay->elementValueMinimum = std::numeric_limits<double>::max();
         overlay->elementValueMaximum = std::numeric_limits<double>::lowest();
@@ -241,10 +241,10 @@ std::shared_ptr<const HybridOverlay> LoadHybridOverlay(const QString& path, QStr
     if (error) error->clear();
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > HybridOverlayFormat::MaximumDescriptionBytes)
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the overlay description %1.").arg(path));
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the computational mesh description %1.").arg(path));
     const auto bytes = file.read(HybridOverlayFormat::MaximumDescriptionBytes + 1);
     if (file.error() != QFileDevice::NoError || bytes.size() > HybridOverlayFormat::MaximumDescriptionBytes)
-        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the overlay description %1.").arg(path));
+        return Fail(error, QCoreApplication::translate("HybridOverlay", "Cannot read the computational mesh description %1.").arg(path));
     // Keep the relative table paths tied to the description's directory.
     // Validate bytes even if a sidecar was replaced without changing its size.
     static thread_local QHash<QString, CachedOverlay> cache;

@@ -3,6 +3,7 @@
 #include "ParameterSnapshot.h"
 #include "WorkspaceScenarioJson_p.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -433,6 +434,11 @@ bool WorkspaceNativeAnalysisRecipe::fromJson(const QJsonObject& json, WorkspaceN
 WorkspaceDocument::WorkspaceDocument()
     : parameterSnapshot_(DefaultParameterSnapshot())
 {
+    WorkspaceModel first;
+    first.id = QStringLiteral("workspace-model-1");
+    first.name = QStringLiteral("Model 1");
+    first.defaultNumber = 1;
+    models_.append(std::move(first));
     WorkspaceViewState view;
     view.id = QStringLiteral("view-1");
     view.name = QStringLiteral("View 1");
@@ -446,11 +452,50 @@ bool WorkspaceDocument::setParameterSnapshot(const QJsonObject& snapshot, QStrin
     return true;
 }
 
+const WorkspaceModel* WorkspaceDocument::model(const QString& id) const
+{
+    const auto found = std::find_if(models_.cbegin(), models_.cend(), [&](const WorkspaceModel& value) {
+        return value.id == id;
+    });
+    return found == models_.cend() ? nullptr : &*found;
+}
+
+bool WorkspaceDocument::setCurrentModel(const QString& id)
+{
+    if (id == currentModelId()) return true;
+    const auto* target = model(id);
+    if (!target) return false;
+    const auto index = target - models_.constData();
+    editCurrentModel().bathymetryPath = execution_.bathymetryFile;
+    currentModelIndex_ = index;
+    execution_.bathymetryFile = currentModel().bathymetryPath;
+    return true;
+}
+
+bool WorkspaceDocument::replaceModels(QVector<WorkspaceModel> models, QString* error)
+{
+    if (models.isEmpty() || models.size() > MaximumModels)
+        return Fail(error, QCoreApplication::translate("WorkspaceDocument", "A project must contain 1 to %1 models.").arg(MaximumModels));
+    const auto found = std::find_if(models.cbegin(), models.cend(), [&](const WorkspaceModel& value) {
+        return value.id == currentModelId();
+    });
+    auto candidate = *this;
+    candidate.currentModelIndex_ = found == models.cend() ? 0 : found - models.cbegin();
+    if (found == models.cend())
+        candidate.execution_.bathymetryFile = models.front().bathymetryPath;
+    candidate.models_ = std::move(models);
+    if (!candidate.syncGaugeLayer(error)) return false;
+    // The total JSON budget also applies to an in-memory collection edit.
+    if (candidate.hasParameterSnapshot() ? candidate.encode(error).isEmpty() : !candidate.validate(error)) return false;
+    *this = std::move(candidate);
+    return true;
+}
+
 bool WorkspaceDocument::setRunProfile(const RunProfile& profile, QString* error)
 {
     const auto validation = profile.validate();
     if (!validation.isEmpty()) return Fail(error, validation);
-    runProfile_ = profile;
+    editCurrentModel().runProfile = profile;
     return true;
 }
 
@@ -458,7 +503,7 @@ bool WorkspaceDocument::setModelDraft(const ModelDraft& draft, QString* error)
 {
     if (!WorkspaceScenarioJson::Shape(draft.domainPreparation, WorkspaceScenarioJson::MaximumConfigurationDepth,
             error, ModelDraft::MaximumDocumentBytes) || !draft.validate(error)) return false;
-    modelDraft_ = draft;
+    editCurrentModel().draft = draft;
     return true;
 }
 
@@ -486,6 +531,14 @@ bool WorkspaceDocument::applyScenarioInputs(const std::optional<WorkspaceScenari
         if (updated.contains(input.id) || !input.rasterSource ||
             (input.kind != WorkspaceLayerKind::Bathymetry && input.kind != WorkspaceLayerKind::InputRaster))
             return Fail(error, QStringLiteral("Scenario source updates require unique typed input layers."));
+        const auto* previous = layer(input.id);
+        if (previous && previous->sourcePath != input.sourcePath &&
+            std::any_of(models_.cbegin(), models_.cend(), [&](const WorkspaceModel& model) {
+                return model.id != currentModelId() && model.scenario &&
+                    std::any_of(model.scenario->rasterInputs.cbegin(), model.scenario->rasterInputs.cend(),
+                        [&](const WorkspaceScenarioRasterInput& reference) { return reference.layerId == input.id; });
+            })) return Fail(error, QCoreApplication::translate("WorkspaceDocument",
+                "Register a separate source for this model. Another model uses the existing source."));
         updated.insert(input.id);
         const auto found = std::find_if(candidate.layers_.begin(), candidate.layers_.end(),
             [&](const auto& value) { return value.id == input.id; });
@@ -498,7 +551,7 @@ bool WorkspaceDocument::applyScenarioInputs(const std::optional<WorkspaceScenari
         candidate.ensureLayerStates(input);
     }
     candidate.syncDerivedOverlays();
-    candidate.scenarioDraft_ = draft;
+    candidate.editCurrentModel().scenario = draft;
     // encode also enforces the AGGREGATE16MiB cap; legacy unresolved parameter
     // snapshots must be resolved before adopting a new scenario transaction.
     if (candidate.encode(error).isEmpty()) return false;
@@ -508,22 +561,23 @@ bool WorkspaceDocument::applyScenarioInputs(const std::optional<WorkspaceScenari
 
 bool WorkspaceDocument::setGauges(const QList<GaugeDefinition>& gauges, QString* error)
 {
-    const auto validation = GaugeDefinitions::validate(gauges);
-    if (!validation.isEmpty()) return Fail(error, validation);
-    auto candidate = *this;
+    auto models = models_;
+    models[currentModelIndex_].gauges = gauges;
+    return replaceModels(std::move(models), error);
+}
+
+bool WorkspaceDocument::syncGaugeLayer(QString* error)
+{
     const QString id = QStringLiteral("gauges");
-    const auto* existing = candidate.layer(id);
+    const auto* existing = layer(id);
     if (existing && existing->kind != WorkspaceLayerKind::VectorGauges)
         return Fail(error, QStringLiteral("reserved gauges layer id is already in use"));
-    candidate.gauges_ = gauges;
-    if (gauges.isEmpty()) {
-        if (existing && !candidate.removeLayer(id, error)) return false;
-    } else if (!existing && !candidate.upsertLayer(
-                   {id, {}, WorkspaceLayerKind::VectorGauges, QStringLiteral("Gauges"), {}, {}}, error)) {
-        return false;
-    }
-    if (!candidate.validate(error)) return false;
-    *this = std::move(candidate);
+    const bool present = std::any_of(models_.cbegin(), models_.cend(), [](const WorkspaceModel& model) {
+        return !model.gauges.isEmpty();
+    });
+    if (existing && !present) return removeLayer(id, error);
+    if (!existing && present)
+        return upsertLayer({id, {}, WorkspaceLayerKind::VectorGauges, QStringLiteral("Gauges"), {}, {}}, error);
     return true;
 }
 
@@ -577,7 +631,7 @@ void WorkspaceDocument::ensureLayerStates(const WorkspaceLayerData& layerValue)
             // Bathymetry layers show water depth (positive down): blues.
             state.palette = layerValue.kind == WorkspaceLayerKind::Bathymetry
                 ? QStringLiteral("ocean_blue") : QStringLiteral("ocean");
-            // Overlays shown at first: shoreline, sources, MC/DG lines and the DG field.
+            // Overlays shown at first: shoreline, sources, subdomain boundaries and the element field.
             if (layerValue.kind == WorkspaceLayerKind::MapOverlay) {
                 const QString& role = layerValue.datasetId;
                 state.visible = role == MapOverlayRole::Shoreline || role == MapOverlayRole::Sources ||
@@ -665,7 +719,7 @@ bool WorkspaceDocument::removeLayer(const QString& id, QString* error)
             return removed.contains(value.id);
         });
     candidate.layers_.erase(first, candidate.layers_.end());
-    if (removed.contains(QStringLiteral("gauges"))) candidate.gauges_.clear();
+    if (removed.contains(QStringLiteral("gauges"))) candidate.editCurrentModel().gauges.clear();
     if (removed.contains(QStringLiteral("annotations"))) candidate.annotations_.clear();
     for (WorkspaceViewState& viewValue : candidate.views_) {
         viewValue.layers.erase(
@@ -916,28 +970,44 @@ bool WorkspaceDocument::setViewLayout(const QString& id, const QByteArray& geome
 
 bool WorkspaceDocument::validate(QString* error) const
 {
-    // Raw typed JSON may be deeper than anything Qt's parser admits. Guard it
-    // before ModelDraft validation invokes a writer and before any scenario
-    // serialization. Full enclosing root is checked again before encode.
-    if (!WorkspaceScenarioJson::Shape(modelDraft_.domainPreparation,
-            WorkspaceScenarioJson::MaximumConfigurationDepth, error, ModelDraft::MaximumDocumentBytes) ||
-        !WorkspaceScenarioJson::Shape(parameterSnapshot_, WorkspaceScenarioJson::MaximumConfigurationDepth, error) ||
-        (scenarioDraft_ && !scenarioDraft_->validate(error))) return false;
+    if (!WorkspaceScenarioJson::Shape(parameterSnapshot_, WorkspaceScenarioJson::MaximumConfigurationDepth, error))
+        return false;
+    if (models_.isEmpty() || models_.size() > MaximumModels ||
+        currentModelIndex_ < 0 || currentModelIndex_ >= models_.size())
+        return Fail(error, QCoreApplication::translate("WorkspaceDocument", "Workspace model count or current model is invalid."));
+    QSet<QString> modelIds, modelNames;
+    const auto assets = scenarioAssets();
+    for (const WorkspaceModel& model : models_) {
+        const auto* parent = layer(model.parentId);
+        if (!IsIdentifier(model.id) || model.id == QLatin1String("model") || layer(model.id) || modelIds.contains(model.id) ||
+            !WorkspaceScenarioJson::Text(model.name, 256, false) || model.name.trimmed().isEmpty() ||
+            modelNames.contains(model.name.toCaseFolded()) || model.defaultNumber < 0 ||
+            (model.defaultNumber && model.name != QStringLiteral("Model %1").arg(model.defaultNumber)) ||
+            (!model.parentId.isEmpty() && (!parent ||
+                parent->datasetId != QString(WorkspaceLayerData::ObjectFolderMarker) + QStringLiteral("model") || !parent->isObjectFolder())) ||
+            !WorkspaceScenarioJson::Text(model.bathymetryPath, 4096))
+            return Fail(error, QCoreApplication::translate("WorkspaceDocument", "Workspace model name, identity, terrain or folder is invalid."));
+        modelIds.insert(model.id);
+        modelNames.insert(model.name.toCaseFolded());
+        if (!WorkspaceScenarioJson::Shape(model.draft.domainPreparation,
+                WorkspaceScenarioJson::MaximumConfigurationDepth, error, ModelDraft::MaximumDocumentBytes) ||
+            !model.draft.validate(error) ||
+            (model.scenario && (!model.scenario->validate(error) || !model.scenario->validateBindings(assets, error)))) return false;
+        const auto profileError = model.runProfile.validate();
+        if (!profileError.isEmpty()) return Fail(error, profileError);
+        const auto gaugeError = GaugeDefinitions::validate(model.gauges);
+        if (!gaugeError.isEmpty()) return Fail(error, gaugeError);
+        if (!model.gauges.isEmpty() && (!layer(QStringLiteral("gauges")) ||
+            layer(QStringLiteral("gauges"))->kind != WorkspaceLayerKind::VectorGauges))
+            return Fail(error, QStringLiteral("gauge definitions require their vector layer"));
+    }
     if (views_.size() > MaximumViews || layers_.size() > MaximumLayers)
         return Fail(error, QStringLiteral("Workspace view/layer count exceeds its bound."));
     for (const auto& viewValue : views_)
         if (viewValue.nativeAnalysisRecipe && !WorkspaceScenarioJson::Shape(viewValue.nativeAnalysisRecipe->query,
                 WorkspaceScenarioJson::MaximumConfigurationDepth, error)) return false;
-    if (!modelDraft_.validate(error)) return false;
     // A missing snapshot exists only while migrating a legacy document.
     if (hasParameterSnapshot() && !ValidateParameterSnapshot(parameterSnapshot_, error)) return false;
-    const auto profileError = runProfile_.validate();
-    if (!profileError.isEmpty()) return Fail(error, profileError);
-    const auto gaugeError = GaugeDefinitions::validate(gauges_);
-    if (!gaugeError.isEmpty()) return Fail(error, gaugeError);
-    if (!gauges_.isEmpty() && (!layer(QStringLiteral("gauges")) ||
-        layer(QStringLiteral("gauges"))->kind != WorkspaceLayerKind::VectorGauges))
-        return Fail(error, QStringLiteral("gauge definitions require their vector layer"));
     if (annotations_.size() > MaximumAnnotations)
         return Fail(error, QStringLiteral("too many annotations"));
     QSet<QString> annotationIds;
@@ -1004,8 +1074,6 @@ bool WorkspaceDocument::validate(QString* error) const
             parent = parentLayer->parentId;
         }
     }
-
-    if (scenarioDraft_ && !scenarioDraft_->validateBindings(scenarioAssets(), error)) return false;
 
     QSet<QString> viewIds;
     for (const WorkspaceViewState& viewValue : views_) {
@@ -1103,11 +1171,17 @@ QByteArray WorkspaceDocument::encode(QString* error) const
     execution.insert(QStringLiteral("simulator_executable"), execution_.simulatorExecutable);
     root.insert(QStringLiteral("execution"), execution);
     root.insert(QStringLiteral("parameter_snapshot"), parameterSnapshot_);
-    root.insert(QStringLiteral("run_profile"), runProfile_.toJson());
-    root.insert(QStringLiteral("model_draft"), modelDraft_.toJson());
-    root.insert(QStringLiteral("scenario_draft"), scenarioDraft_
-        ? QJsonValue(scenarioDraft_->toJson()) : QJsonValue(QJsonValue::Null));
-    root.insert(QStringLiteral("gauges"), GaugeDefinitions::toJson(gauges_));
+    QJsonArray models;
+    for (const auto& model : models_) {
+        models.append(QJsonObject{
+            {"id", model.id}, {"name", model.name}, {"parent_id", model.parentId}, {"default_number", model.defaultNumber},
+            {"bathymetry_path", model.id == currentModelId() ? execution_.bathymetryFile : model.bathymetryPath},
+            {"run_profile", model.runProfile.toJson()}, {"model_draft", model.draft.toJson()},
+            {"scenario_draft", model.scenario ? QJsonValue(model.scenario->toJson()) : QJsonValue(QJsonValue::Null)},
+            {"gauges", GaugeDefinitions::toJson(model.gauges)}});
+    }
+    root.insert(QStringLiteral("models"), models);
+    root.insert(QStringLiteral("current_model_id"), currentModelId());
     QJsonArray annotations;
     for (const auto& annotation : annotations_) {
         annotations.append(QJsonObject{{QStringLiteral("id"), annotation.id},
@@ -1149,7 +1223,7 @@ QByteArray WorkspaceDocument::encode(QString* error) const
         views.append(view);
     }
     root.insert(QStringLiteral("views"), views);
-    if (!WorkspaceScenarioJson::Shape(root, WorkspaceScenarioJson::MaximumDepth, error)) return {};
+    if (!WorkspaceScenarioJson::Shape(root, WorkspaceScenarioJson::MaximumDepth + 2, error)) return {};
     const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
     if (bytes.size() > MaximumDocumentBytes) {
         Fail(error, QStringLiteral("workspace document exceeds the supported size"));
@@ -1173,7 +1247,7 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
             .arg(parseError.errorString()));
     }
     const QJsonObject root = json.object();
-    if (!WorkspaceScenarioJson::Shape(root, WorkspaceScenarioJson::MaximumDepth, error)) return false;
+    if (!WorkspaceScenarioJson::Shape(root, WorkspaceScenarioJson::MaximumDepth + 2, error)) return false;
 
     if (!root.contains(QStringLiteral("schema_version"))) {
         const QSet<QString> allowed = {
@@ -1188,7 +1262,7 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
             }
         }
         WorkspaceDocument migrated;
-        migrated.runProfile_.engine = RunEngine::CommandLine;
+        migrated.editCurrentModel().runProfile.engine = RunEngine::CommandLine;
         migrated.parameterSnapshot_ = {};
         migrated.execution_.parameterFile = root.value(QStringLiteral("parFile")).toString();
         migrated.execution_.bathymetryFile = root.value(QStringLiteral("bathymetry")).toString();
@@ -1220,7 +1294,7 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
     if (!version.isDouble() ||
         (version.toDouble() != 1.0 && version.toDouble() != 2.0 &&
          version.toDouble() != 3.0 && version.toDouble() != 4.0 &&
-         version.toDouble() != 5.0 && version.toDouble() != 6.0 &&
+         version.toDouble() != 5.0 && version.toDouble() != 6.0 && version.toDouble() != 7.0 &&
          version.toDouble() != CurrentSchemaVersion)) {
         return Fail(error, QStringLiteral("workspace schema_version is unsupported"));
     }
@@ -1228,6 +1302,7 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
     const bool legacyOverlays = version.toInt() < 7;
     const bool legacySelection = version.toInt() < 3;
     const bool legacyTools = version.toInt() < 4;
+    const bool legacyModels = version.toInt() < 8;
     const bool legacyModelDraft = version.toInt() < 5;
     const bool legacyScenario = version.toInt() < 6;
     const bool legacyRunProfile = !legacyTools && root.value(QStringLiteral("run_profile")).toObject()
@@ -1236,24 +1311,65 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
         QStringLiteral("schema_version"), QStringLiteral("name"),
         QStringLiteral("execution"), QStringLiteral("layers"), QStringLiteral("views")};
     if (!legacyV1) rootKeys.insert(QStringLiteral("parameter_snapshot"));
-    if (!legacyModelDraft) rootKeys.insert(QStringLiteral("model_draft"));
-    if (!legacyScenario) rootKeys.insert(QStringLiteral("scenario_draft"));
-    if (!legacyTools) {
-        rootKeys.insert(QStringLiteral("run_profile"));
-        rootKeys.insert(QStringLiteral("gauges"));
-        rootKeys.insert(QStringLiteral("annotations_grid"));
+    if (legacyModels) {
+        if (!legacyModelDraft) rootKeys.insert(QStringLiteral("model_draft"));
+        if (!legacyScenario) rootKeys.insert(QStringLiteral("scenario_draft"));
+        if (!legacyTools) {
+            rootKeys.insert(QStringLiteral("run_profile"));
+            rootKeys.insert(QStringLiteral("gauges"));
+        }
+    } else {
+        rootKeys.insert(QStringLiteral("models"));
+        rootKeys.insert(QStringLiteral("current_model_id"));
     }
+    if (!legacyTools) rootKeys.insert(QStringLiteral("annotations_grid"));
     if (!ExactKeys(root, rootKeys, QStringLiteral("workspace"), error)) return false;
 
+    const auto decodeValues = [error](const QJsonObject& value, WorkspaceModel& model, bool draft, bool scenario, bool tools) {
+        if (draft && !ModelDraft::fromJson(value.value(QStringLiteral("model_draft")), model.draft, error)) return false;
+        if (scenario && !value.value(QStringLiteral("scenario_draft")).isNull()) {
+            WorkspaceScenarioDraft decodedScenario;
+            if (!WorkspaceScenarioDraft::fromJson(value.value(QStringLiteral("scenario_draft")), decodedScenario, error)) return false;
+            model.scenario = std::move(decodedScenario);
+        }
+        if (!tools) {
+            model.runProfile.engine = RunEngine::CommandLine;
+            return true;
+        }
+        return value.value(QStringLiteral("run_profile")).isObject() &&
+            RunProfile::fromJson(value.value(QStringLiteral("run_profile")).toObject(), &model.runProfile, error) &&
+            GaugeDefinitions::fromJson(value.value(QStringLiteral("gauges")), model.gauges, error);
+    };
     WorkspaceDocument decoded;
-    if (!legacyModelDraft && !ModelDraft::fromJson(root.value(QStringLiteral("model_draft")), decoded.modelDraft_, error))
-        return false;
-    if (!legacyScenario && !root.value(QStringLiteral("scenario_draft")).isNull()) {
-        WorkspaceScenarioDraft draft;
-        if (!WorkspaceScenarioDraft::fromJson(root.value(QStringLiteral("scenario_draft")), draft, error)) return false;
-        decoded.scenarioDraft_ = std::move(draft);
+    if (legacyModels) {
+        if (!decodeValues(root, decoded.editCurrentModel(), !legacyModelDraft, !legacyScenario, !legacyTools))
+            return false;
+    } else {
+        const auto entries = root.value(QStringLiteral("models"));
+        const auto array = entries.toArray();
+        const auto current = root.value(QStringLiteral("current_model_id")).toString();
+        if (!entries.isArray() || array.isEmpty() || array.size() > MaximumModels || current.isEmpty())
+            return Fail(error, QCoreApplication::translate("WorkspaceDocument", "workspace.models or current_model_id is invalid"));
+        decoded.models_.clear();
+        decoded.currentModelIndex_ = -1;
+        for (const auto& entry : array) {
+            const auto value = entry.toObject();
+            const auto context = QStringLiteral("workspace.models");
+            WorkspaceModel model;
+            model.defaultNumber = value.value(QStringLiteral("default_number")).toInt(-1);
+            if (!ExactKeys(value, {"id", "name", "parent_id", "default_number", "bathymetry_path",
+                           "run_profile", "model_draft", "scenario_draft", "gauges"}, context, error) ||
+                !ReadString(value, QStringLiteral("id"), &model.id, context, error, false) ||
+                !ReadString(value, QStringLiteral("name"), &model.name, context, error, false) ||
+                !ReadString(value, QStringLiteral("parent_id"), &model.parentId, context, error) ||
+                !ReadString(value, QStringLiteral("bathymetry_path"), &model.bathymetryPath, context, error) ||
+                !decodeValues(value, model, true, true, true)) return false;
+            if (model.id == current) decoded.currentModelIndex_ = decoded.models_.size();
+            decoded.models_.append(std::move(model));
+        }
+        if (decoded.currentModelIndex_ < 0)
+            return Fail(error, QCoreApplication::translate("WorkspaceDocument", "workspace.current_model_id does not identify a model"));
     }
-    if (legacyTools) decoded.runProfile_.engine = RunEngine::CommandLine;
     decoded.parameterSnapshot_ = {};
     if (!legacyV1) {
         if (!root.value(QStringLiteral("parameter_snapshot")).isObject() ||
@@ -1266,12 +1382,6 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
     decoded.layers_.clear();
     decoded.views_.clear();
     if (!legacyTools) {
-        if (!root.value(QStringLiteral("run_profile")).isObject() ||
-            !RunProfile::fromJson(root.value(QStringLiteral("run_profile")).toObject(),
-                                 &decoded.runProfile_, error) ||
-            !GaugeDefinitions::fromJson(root.value(QStringLiteral("gauges")), decoded.gauges_, error))
-            return Fail(error, QStringLiteral("workspace run profile or gauges are invalid: %1")
-                .arg(error ? *error : QString()));
         const auto annotations = root.value(QStringLiteral("annotations_grid"));
         if (!annotations.isArray() || annotations.toArray().size() > MaximumAnnotations)
             return Fail(error, QStringLiteral("annotations_grid must be a bounded array"));
@@ -1311,6 +1421,10 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
         return false;
     }
 
+    if (!legacyModels && decoded.currentModel().bathymetryPath != decoded.execution_.bathymetryFile)
+        return Fail(error, QCoreApplication::translate("WorkspaceDocument", "workspace current model and execution terrain locators disagree"));
+    decoded.editCurrentModel().bathymetryPath = decoded.execution_.bathymetryFile;
+
     const QJsonValue layersValue = root.value(QStringLiteral("layers"));
     if (!layersValue.isArray() || layersValue.toArray().size() > MaximumLayers) {
         return Fail(error, QStringLiteral("workspace.layers must be a bounded array"));
@@ -1323,6 +1437,17 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
                 layers.at(index).toObject(),
                 QStringLiteral("workspace.layers[%1]").arg(index),
                 &layerValue, legacyScenario, legacyOverlays, error)) return false;
+        if (legacyModels && layerValue.kind == WorkspaceLayerKind::Group &&
+            layerValue.id.startsWith(QLatin1String("mcdg-group-")) &&
+            layerValue.name.startsWith(QLatin1String("MC/DG: ")) && layerValue.name.size() > 7)
+            layerValue.name.remove(0, 7);
+        if (layerValue.kind == WorkspaceLayerKind::MapOverlay &&
+            layerValue.parentId.startsWith(QLatin1String("mcdg-group-"))) {
+            if (layerValue.datasetId == MapOverlayRole::HybridLines) layerValue.name = QStringLiteral("Subdomain boundaries");
+            if (layerValue.datasetId == MapOverlayRole::HybridField) layerValue.name = QStringLiteral("Field on the unstructured mesh");
+            if (layerValue.datasetId == MapOverlayRole::HybridMesh) layerValue.name = QStringLiteral("Unstructured mesh");
+            if (layerValue.datasetId == MapOverlayRole::HybridGrid) layerValue.name = QStringLiteral("Structured grid");
+        }
         decoded.layers_.push_back(layerValue);
     }
 
@@ -1441,6 +1566,6 @@ bool WorkspaceDocument::decode(const QByteArray& bytes, WorkspaceDocument* outpu
     decoded.syncDerivedOverlays();
     if (!decoded.validate(error)) return false;
     *output = std::move(decoded);
-    if (migratedLegacy) *migratedLegacy = legacyTools || legacyRunProfile || legacyModelDraft || legacyScenario;
+    if (migratedLegacy) *migratedLegacy = legacyModels || legacyRunProfile;
     return true;
 }

@@ -92,10 +92,11 @@ constexpr struct { ProjectObjectType type; const char* key; const char* name; } 
     {ProjectObjectType::Terrain, "terrain", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Terrain (bathymetry)")},
     {ProjectObjectType::Parameters, "parameters", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Calculation parameters")},
     {ProjectObjectType::Results, "results", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Calculation results")},
-    {ProjectObjectType::Hybrid, "hybrid", QT_TRANSLATE_NOOP("ObjectTreeWidget", "MC/DG layers")},
+    {ProjectObjectType::Hybrid, "hybrid", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Computational meshes")},
     {ProjectObjectType::Gauges, "gauges", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Gauges")},
     {ProjectObjectType::Labels, "labels", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Labels")},
     {ProjectObjectType::Buildings, "buildings", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Buildings")},
+    {ProjectObjectType::Model, "model", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Models")},
 };
 
 ProjectObjectType TypeForKey(const QStringView key)
@@ -116,6 +117,7 @@ QString ProjectKey(const Project& project)
 
 QString ProjectNode::TypeRootId(const ProjectObjectType type)
 {
+    if (type == ProjectObjectType::Model) return ModelFolderId;
     for (const auto& entry : Types)
         if (entry.type == type) return QString(TypeRootPrefix).append(QLatin1String(entry.key));
     return {};
@@ -139,6 +141,7 @@ ProjectObjectType ProjectNode::FolderType(const WorkspaceLayerData& layer)
 
 ProjectObjectType ProjectNode::ContainerType(const WorkspaceDocument& document, const QString& id)
 {
+    if (id == ModelFolderId) return ProjectObjectType::Model;
     if (id.startsWith(TypeRootPrefix)) return TypeForKey(QStringView(id).sliced(TypeRootPrefix.size()));
     const auto* layer = document.layer(id);
     return layer ? FolderType(*layer) : ProjectObjectType::None;
@@ -193,10 +196,10 @@ QString ProjectNode::DisplayName(const WorkspaceLayerData& layer)
                 return Tr(overlay.name);
         // The import generates these read-only children. The parent holds the user's title.
         if (layer.parentId.startsWith(QLatin1String("mcdg-group-")) && layer.id.startsWith(QLatin1String("mcdg-"))) {
-            if (layer.datasetId == MapOverlayRole::HybridLines) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Lines (MC / DG)"));
-            if (layer.datasetId == MapOverlayRole::HybridField) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "DG field on its triangles"));
-            if (layer.datasetId == MapOverlayRole::HybridMesh) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "DG mesh"));
-            if (layer.datasetId == MapOverlayRole::HybridGrid) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "MC grid"));
+            if (layer.datasetId == MapOverlayRole::HybridLines) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Subdomain boundaries"));
+            if (layer.datasetId == MapOverlayRole::HybridField) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Field on the unstructured mesh"));
+            if (layer.datasetId == MapOverlayRole::HybridMesh) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Unstructured mesh"));
+            if (layer.datasetId == MapOverlayRole::HybridGrid) return Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Structured grid"));
         }
     }
     if (layer.kind == WorkspaceLayerKind::VectorGauges && layer.id == QLatin1String("gauges") && layer.name == QLatin1String("Gauges"))
@@ -227,6 +230,18 @@ QString ProjectNode::DisplayProjectName(const QString& name, bool generated)
     return name;
 }
 
+QString ProjectNode::DisplayModelName(const WorkspaceModel& model)
+{
+    return model.defaultNumber > 0
+        ? Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Model %1")).arg(model.defaultNumber)
+        : model.name;
+}
+
+QString ProjectNode::ModelObjectId(const QString& modelId, const QString& page)
+{
+    return modelId + QLatin1Char(':') + page;
+}
+
 QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString& viewId)
 {
     const WorkspaceDocument& document = project.document();
@@ -241,7 +256,7 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         ProjectNode root;
         root.id = TypeRootId(entry.type);
         root.name = Tr(entry.name);
-        root.kind = ProjectNodeKind::TypeRoot;
+        root.kind = entry.type == ProjectObjectType::Model ? ProjectNodeKind::ModelFolder : ProjectNodeKind::TypeRoot;
         root.type = entry.type;
         nodes.push_back(root);
     }
@@ -259,7 +274,7 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         node.readOnly = node.isResult() || node.kind == ProjectNodeKind::DerivedOverlay ||
             node.kind == ProjectNodeKind::HybridPart || node.kind == ProjectNodeKind::HybridOverlay ||
             node.kind == ProjectNodeKind::ResultPackage;
-        // Result packages, MC/DG overlays and fields outside a package can be removed;
+        // Result packages, computational meshes and fields outside a package can be removed;
         // terrain, parameters and their overlays are replaced through the File menu.
         node.removable = CanMove(layer, document) &&
             (layer.kind == WorkspaceLayerKind::Group || node.isResult());
@@ -277,17 +292,12 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         node.parentId = layer && layer->datasetId == MapOverlayRole::Shoreline ? terrain : parameters;
     }
     for (ProjectNode& node : nodes) {
-        if (node.kind == ProjectNodeKind::TypeRoot) continue;
+        if (!node.isLayer()) continue;
         if (node.parentId.isEmpty() || types.value(node.parentId) != node.type)
             node.parentId = TypeRootId(node.type);
     }
 
-    // The model: edited in the Properties panel, drawn by its own tools.
-    ProjectNode model;
-    model.id = ModelFolderId;
-    model.name = Tr(QT_TRANSLATE_NOOP("ObjectTreeWidget", "Model"));
-    model.kind = ProjectNodeKind::ModelFolder;
-    nodes.push_back(model);
+    // The property pages are bound to the current model, with shared source shortcuts.
     const struct { const QString* id; const char* name; } objects[] = {
         {&DataSourcesId, QT_TRANSLATE_NOOP("ObjectTreeWidget", "Data sources")},
         {&DomainId, QT_TRANSLATE_NOOP("ObjectTreeWidget", "Domain and runup")},
@@ -295,13 +305,26 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         {&GaugesId, QT_TRANSLATE_NOOP("ObjectTreeWidget", "Gauges")},
         {&ScenarioId, QT_TRANSLATE_NOOP("ObjectTreeWidget", "Scenario")},
     };
-    for (const auto& object : objects) {
+    for (const auto& model : document.models()) {
         ProjectNode node;
-        node.id = *object.id;
-        node.parentId = ModelFolderId;
-        node.name = Tr(object.name);
-        node.kind = ProjectNodeKind::ModelObject;
+        node.id = node.modelId = model.id;
+        node.parentId = model.parentId.isEmpty() ? ModelFolderId : model.parentId;
+        node.name = DisplayModelName(model);
+        node.kind = ProjectNodeKind::Model;
+        node.type = ProjectObjectType::Model;
+        node.active = model.id == document.currentModelId();
+        node.removable = document.models().size() > 1;
         nodes.push_back(node);
+        for (const auto& object : objects) {
+            ProjectNode child;
+            child.id = ModelObjectId(model.id, *object.id);
+            child.parentId = child.modelId = model.id;
+            child.modelPage = *object.id;
+            child.name = Tr(object.name);
+            child.kind = ProjectNodeKind::ModelObject;
+            child.type = ProjectObjectType::Model;
+            nodes.push_back(child);
+        }
     }
 
     // The fixed roots are already in order. Within each root retain document order.

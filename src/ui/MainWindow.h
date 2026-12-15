@@ -197,7 +197,7 @@ private:
 
     void loadBathymetry(const QString& path, bool restoreParameters = false,
                         const std::optional<RasterImportOptions>& options = {},
-                        bool repairSourceBinding = false);
+                        bool repairSourceBinding = false, bool modelTerrain = false);
     bool exportBathymetryHdf5(const QString& path, QString* error = nullptr,
                               bool* cancelled = nullptr);
     void onSimulationFinished(bool success, const QString& outputDir,

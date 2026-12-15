@@ -96,7 +96,7 @@ public:
     // Shows or hides objects in a map window as one undoable change, by the
     // rules of the object tree: a group stands for its parts (a result package
     // switched on shows only its first field when none is shown yet); a map
-    // shows one MC/DG overlay, so showing a part of one hides the others.
+    // shows one computational mesh, so showing a part of one hides the others.
     // With an anchor, the shown layers are drawn right above (or below) it;
     // with selectResult, the first shown result field becomes the selected one.
     struct ShowObjects {
@@ -124,6 +124,15 @@ public:
     const RunProfile& runProfile() const { return document_.runProfile(); }
     bool setRunProfile(const RunProfile& profile, QString* error = nullptr);
     const ModelDraft& modelDraft() const { return document_.modelDraft(); }
+    const std::optional<WorkspaceScenarioDraft>& scenarioDraft() const { return document_.scenarioDraft(); }
+    const QVector<WorkspaceModel>& models() const { return document_.models(); }
+    const QString& currentModelId() const { return document_.currentModelId(); }
+    bool setCurrentModel(const QString& id, QString* error = nullptr);
+    bool takeModelTerrainLoadRequest();
+    QString addModel(const QString& parentId = {}, QString* error = nullptr);
+    QString copyModel(const QString& id, QString* error = nullptr);
+    bool renameModel(const QString& id, const QString& name, QString* error = nullptr);
+    bool removeModel(const QString& id, QString* error = nullptr);
     RasterImportOptions rasterImportOptionsForPath(const QString& path) const;
     RasterImportOptions rasterImportOptionsForCapturedPath(const QString& path) const;
     bool setModelDraft(const ModelDraft& draft, QString* error = nullptr);
@@ -166,8 +175,8 @@ public:
                                        QString* error = nullptr,
                                        const QString& targetViewId = {},
                                        const QString& objectTarget = {});
-    // An MC/DG overlay description (.json): a group with its lines, DG field,
-    // DG mesh and MC grid layers, as one undoable change. Returns the group id.
+    // An computational mesh description (.json): a group with its boundaries, element field,
+    // unstructured and structured meshes, as one undoable change. Returns the group id.
     QString addMapOverlayLayers(const QString& overlayPath, const QString& name,
                                 QString* error = nullptr);
 
@@ -266,6 +275,8 @@ signals:
     void aboutToSave();
     void projectChanged();
     void modelDraftChanged();
+    void prepareModelSwitch(bool* allowed, QString* error);
+    void currentModelChanged(const QString& id, bool terrainChanged);
     void scenarioAuthoringCommitted(bool terrainChanged, bool preparationInvalidated);
     void layersChanged();
     void viewChanged(const QString& viewId);
@@ -295,6 +306,9 @@ private:
                                 const QString& name, const QString& path,
                                 const QString& datasetId = {}, const QString& objectTarget = {});
     void publishObjectTreeEdit(WorkspaceDocument candidate);
+    void publishCurrentModelChange(bool terrainChanged);
+    bool modelTerrainLoadPending_ = false;
+    bool switchingModel_ = false;
     void invalidateRasterSources();
     void clearResultDatasetCache();
     void registerCurrentResultDataset(const QString& packagePath);

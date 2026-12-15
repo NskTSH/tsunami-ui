@@ -1,56 +1,16 @@
 #include "MapToolBox.h"
+#include "SvgIcon.h"
 
 #include <QAction>
 #include <QEvent>
 #include <QFrame>
-#include <QIcon>
-#include <QIconEngine>
 #include <QKeySequence>
-#include <QPainter>
 #include <QScrollBar>
-#include <QSvgRenderer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 namespace {
-class SvgMapIcon final : public QIconEngine
-{
-public:
-    explicit SvgMapIcon(const QString& path) : path_(path), renderer_(path) {}
-    SvgMapIcon* clone() const override { return new SvgMapIcon(path_); }
-    bool isNull() override { return !renderer_.isValid(); }
-
-    void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State) override
-    {
-        painter->save();
-        if (mode == QIcon::Disabled) painter->setOpacity(0.42 * painter->opacity());
-        renderer_.render(painter, rect);
-        painter->restore();
-    }
-
-    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
-    {
-        return scaledPixmap(size, mode, state, 1.0);
-    }
-
-    QPixmap scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State state, qreal scale) override
-    {
-        QPixmap pixels(size * scale);
-        if (pixels.isNull() || isNull()) return {};
-        pixels.setDevicePixelRatio(scale);
-        pixels.fill(Qt::transparent);
-        QPainter painter(&pixels);
-        paint(&painter, QRect(QPoint(), size), mode, state);
-        painter.end();
-        return pixels;
-    }
-
-private:
-    QString path_;
-    QSvgRenderer renderer_;
-};
-
 QFrame* AddSeparator(QVBoxLayout* sections)
 {
     auto* line = new QFrame;
@@ -157,7 +117,5 @@ void MapToolBox::setActionHint(QAction* action, const QString& detail)
 
 QIcon MapToolBox::icon(const QString& name)
 {
-    // The toolbox also runs with the headless Qt platform's minimal plugin set.
-    // Render the compiled SVG at the size and device pixel ratio Qt requests.
-    return QIcon(new SvgMapIcon(QStringLiteral(":/map-tools/") + name + QStringLiteral(".svg")));
+    return QIcon(new SvgIconEngine(QStringLiteral(":/map-tools/") + name + QStringLiteral(".svg")));
 }

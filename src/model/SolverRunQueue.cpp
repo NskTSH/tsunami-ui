@@ -130,6 +130,8 @@ bool CountPayload(const nsktsh_solver_input_v1& input,quint64 maximum,quint64& b
 SolverRunOptions FromDocument(const SolverRunOptions& original,const ProjectStorageDocument& inputs) {
     SolverRunOptions result=original;const auto& doc=inputs.document;const auto& profile=doc.runProfile();
     result.parameterSnapshot=doc.parameterSnapshot();result.bathymetryPath=doc.execution().bathymetryFile;result.canonicalConfigPath=profile.canonicalConfigPath;result.modelDraft=doc.modelDraft();result.gauges=doc.gauges();result.requestedProfileJson=profile.toJson();result.sourceLifetime=inputs.sourceLifetime;
+    result.modelId = doc.currentModelId();
+    result.modelName = doc.currentModel().name;
     if(result.canonicalConfigPath.isEmpty()&&!doc.modelDraft().domainPreparation.isEmpty()) {const auto j=doc.modelDraft().domainPreparation.value("raster_import");if(j.isObject()){RasterImportOptions options;if(RasterImportOptions::fromJson(j.toObject(),options))result.rasterImport=options;}}
     return result;
 }

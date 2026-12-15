@@ -7,6 +7,7 @@
 #include "ui/MainWindow.h"
 #include "ui/ObjectTreeWidget.h"
 #include "UiRetirementTestOwner.h"
+#include "LegacyWorkspaceJson.h"
 #include "ui/RunProfileEditor.h"
 #include "ui/SimulationRunnerWidget.h"
 #include "ui/WorkspaceMapTools.h"
@@ -347,6 +348,7 @@ void WorkspaceWorkflowTests::failedHistoryRestorePreservesInputAvailability()
         legacy.execution().parameterFile = root.filePath("missing-original.par");
         legacy.execution().bathymetryFile = oldBath;
         auto object = QJsonDocument::fromJson(legacy.encode()).object();
+        DropSchemaEightFields(object);
         object.insert("schema_version", 1);
         for (const auto* key : {"parameter_snapshot", "run_profile", "gauges", "annotations_grid", "model_draft", "scenario_draft"})
             object.remove(QLatin1String(key));

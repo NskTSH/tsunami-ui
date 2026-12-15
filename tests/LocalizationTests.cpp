@@ -321,8 +321,8 @@ void LocalizationTests::showsGeneratedNames()
     for (const ProjectNode& node : ProjectNode::Collect(project, project.views().front().id))
         if (node.parentId.isEmpty()) roots.append(node.name);
     QCOMPARE(roots, (QStringList{QStringLiteral("Рельеф (батиметрия)"), QStringLiteral("Параметры расчёта"),
-        QStringLiteral("Результаты расчётов"), QStringLiteral("Слои MC/DG"), QStringLiteral("Мареографы"),
-        QStringLiteral("Метки"), QStringLiteral("Здания"), QStringLiteral("Модель")}));
+        QStringLiteral("Результаты расчётов"), QStringLiteral("Расчётные сетки"), QStringLiteral("Мареографы"),
+        QStringLiteral("Метки"), QStringLiteral("Здания"), QStringLiteral("Модели")}));
 
     WorkspaceDocument document;
     const QString generatedId = document.addView({});

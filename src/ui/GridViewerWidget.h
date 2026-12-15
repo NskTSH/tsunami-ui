@@ -107,8 +107,10 @@ public:
         QJsonObject shorelineStyle;
         QJsonObject gridStyle;
         QJsonObject bathymetryStyle;
-        // The MC/DG overlay description shown (empty - none) and its parts.
+        // The computational mesh description shown (empty - none) and its parts.
         QString hybridPath;
+        QString hybridTitle;
+        QString hybridGroupId;
         bool lines = false;
         bool field = false;
         bool mesh = false;
@@ -119,7 +121,7 @@ public:
         // The drawing order (z) of each overlay among the layers of the view.
         QHash<QString, double> order;
     };
-    // False with the reason when the MC/DG description cannot be shown.
+    // False with the reason when the computational mesh cannot be shown.
     bool presentMapOverlays(const MapOverlayPresentation& overlays, QString* error = nullptr);
     QString hybridOverlayPath() const { return hybridOverlayPath_; }
     // The colour and width a line overlay (MapOverlayRole) has by default.
@@ -185,8 +187,8 @@ public:
     // Without a selected result the legend shows the bathymetry layer's palette.
     void showBathymetryLegend(const QString& palette, std::optional<double> minimum,
                               std::optional<double> maximum);
-    // Combined MC/DG computation overlay (lines, DG mesh, MC grid, native field),
-    // shown as layers of the "Map overlays" group; File > Open MC/DG Overlay...
+    // Computational mesh (lines, unstructured mesh, structured grid, field),
+    // shown as layers of the "Map overlays" group; File > Open Computational Mesh...
     bool loadHybridOverlay(const QString& path, QString* error = nullptr);
     void openHybridOverlayDialog();
     void removeHybridOverlay();
@@ -392,6 +394,7 @@ private:
     bool regionScanPending_ = false;
     // Map overlays as last applied (presentMapOverlays).
     QString hybridOverlayPath_;
+    QString hybridGroupId_;
     QString failedHybridPath_, failedHybridReason_;
     QHash<QString, std::pair<QColor, double>> lineDefaults_;
     QHash<QString, MapLegend*> legends_;

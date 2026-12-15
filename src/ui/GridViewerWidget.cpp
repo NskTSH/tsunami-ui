@@ -1084,7 +1084,7 @@ void GridViewerWidget::setupLayerTree()
     catBathymetry_  = makeCategory(tr("Bathymetry Controls"));
     catResults_     = makeCategory(tr("Results"));
     catParameters_  = makeCategory(tr("Parameters"));
-    // Drawn over every field: computational mesh, shoreline, an opened MC/DG overlay.
+    // Drawn over every field: computational mesh, shoreline, an opened computational mesh.
     catOverlays_    = makeCategory(tr("Map overlays"));
     const auto overlay = [this](const QString& text, bool checked, const QString& tip) {
         auto* item = new QTreeWidgetItem(catOverlays_);
@@ -1757,6 +1757,8 @@ bool GridViewerWidget::presentMapOverlays(const MapOverlayPresentation& overlays
         }
     }
     if (loaded && !hybridOverlayPath_.isEmpty()) {
+        hybridGroupId_ = overlays.hybridGroupId;
+        if (hybridItem_ && !overlays.hybridTitle.isEmpty()) hybridItem_->setText(0, overlays.hybridTitle);
         hybridStripsAction_->setChecked(overlays.lines);
         hybridFieldAction_->setChecked(overlays.field);
         hybridMeshAction_->setChecked(overlays.mesh);
@@ -2079,7 +2081,12 @@ void GridViewerWidget::onLayerTreeContextMenu(QPoint pos)
     }
 
     if (hybridItem_ && (item == hybridItem_ || item->parent() == hybridItem_)) {
-        menu.addAction(tr("Remove MC/DG overlay"), this, [this] { removeHybridOverlay(); });
+        menu.addAction(tr("Remove Computational Mesh"), this, [this, groupId = hybridGroupId_] {
+            if (workspaceProject_ && !groupId.isEmpty()) {
+                QString error;
+                if (!workspaceProject_->removeLayer(groupId, &error)) QMessageBox::warning(this, tr("Computational mesh"), error);
+            } else removeHybridOverlay();
+        });
         menu.exec(layerTree_->viewport()->mapToGlobal(pos));
         return;
     }
@@ -2679,7 +2686,7 @@ void GridViewerWidget::openPaletteWindow(const QString& requestedLayerId)
 
 void GridViewerWidget::setupHybridActions()
 {
-    // The layer tree shows these as the layers of an opened MC/DG overlay.
+    // The layer tree shows these as the layers of an opened computational mesh.
     const auto toggle = [this](const QString& text, const QString& name, bool checked,
                                void (GridScene::*setter)(bool)) {
         auto* action = new QAction(text, this);
@@ -2696,38 +2703,39 @@ void GridViewerWidget::setupHybridActions()
         });
         return action;
     };
-    hybridStripsAction_ = toggle(tr("Lines (MC / DG)"), QStringLiteral("hybridStrips"), true, &GridScene::setShowStrips);
-    hybridMeshAction_ = toggle(tr("DG mesh"), QStringLiteral("hybridMesh"), false, &GridScene::setShowDgMesh);
-    hybridGridAction_ = toggle(tr("MC grid (zoom in)"), QStringLiteral("hybridGrid"), false, &GridScene::setShowCellGrid);
-    hybridFieldAction_ = toggle(tr("DG field on its triangles"), QStringLiteral("hybridField"), true, &GridScene::setShowDgField);
+    hybridStripsAction_ = toggle(tr("Subdomain boundaries"), QStringLiteral("hybridStrips"), true, &GridScene::setShowStrips);
+    hybridMeshAction_ = toggle(tr("Unstructured mesh"), QStringLiteral("hybridMesh"), false, &GridScene::setShowDgMesh);
+    hybridGridAction_ = toggle(tr("Structured grid (zoom in)"), QStringLiteral("hybridGrid"), false, &GridScene::setShowCellGrid);
+    hybridFieldAction_ = toggle(tr("Field on the unstructured mesh"), QStringLiteral("hybridField"), true, &GridScene::setShowDgField);
 }
 
 void GridViewerWidget::openHybridOverlayDialog()
 {
     ApplicationStateRepository state;
-    const QString path = WithoutUserLinks(QFileDialog::getOpenFileName(this, tr("Open MC/DG Overlay"),
+    const QString path = WithoutUserLinks(QFileDialog::getOpenFileName(this, tr("Open Computational Mesh"),
         state.lastDirectory(PersistentDialogDirectory::ResultDirectory),
-        tr("MC/DG overlay (*.json);;All Files (*)")));
+        tr("Computational mesh (*.json);;All Files (*)")));
     if (path.isEmpty()) return;
     QString error;
     // In a project the overlay becomes its layers (kept with the project).
     if (workspaceProject_) {
         auto overlay = LoadHybridOverlay(path, &error);
         if (!overlay) {
-            QMessageBox::warning(this, tr("MC/DG overlay"), error);
+            QMessageBox::warning(this, tr("Computational mesh"), error);
             return;
         }
         const QString title = overlay->title.isEmpty() ? QFileInfo(path).completeBaseName() : overlay->title;
-        if (workspaceProject_->addMapOverlayLayers(path, tr("MC/DG: %1").arg(title), &error).isEmpty())
-            QMessageBox::warning(this, tr("MC/DG overlay"), error);
+        if (workspaceProject_->addMapOverlayLayers(path, title, &error).isEmpty())
+            QMessageBox::warning(this, tr("Computational mesh"), error);
         return;
     }
     if (!loadHybridOverlay(path, &error))
-        QMessageBox::warning(this, tr("MC/DG overlay"), error);
+        QMessageBox::warning(this, tr("Computational mesh"), error);
 }
 
 void GridViewerWidget::removeHybridOverlay()
 {
+    hybridGroupId_.clear();
     scene_->setHybridOverlay(nullptr);
     for (QAction* action : {hybridStripsAction_, hybridMeshAction_, hybridGridAction_, hybridFieldAction_})
         action->setEnabled(false);
@@ -2745,7 +2753,7 @@ bool GridViewerWidget::loadHybridOverlay(const QString& path, QString* error)
     QApplication::restoreOverrideCursor();
     if (!overlay) return false;
     if (grid_ && grid_->isLoaded() && (grid_->rows() != overlay->rows || grid_->cols() != overlay->columns)) {
-        if (error) *error = tr("The overlay is for a %1 x %2 grid, the open bathymetry is %3 x %4.")
+        if (error) *error = tr("The computational mesh uses a %1 x %2 grid. The open bathymetry uses a %3 x %4 grid.")
             .arg(overlay->rows).arg(overlay->columns).arg(grid_->rows()).arg(grid_->cols());
         return false;
     }
@@ -2754,7 +2762,7 @@ bool GridViewerWidget::loadHybridOverlay(const QString& path, QString* error)
         const double tolerance = std::max(1e-9, cell * 1e-6);
         if (std::abs(grid_->xllCorner() - xll) > tolerance || std::abs(grid_->yllCorner() - yll) > tolerance ||
             std::abs(grid_->cellSize() - cell) > tolerance) {
-            if (error) *error = tr("The overlay belongs to another georeference (xllcorner %1, yllcorner %2, cellsize %3) "
+            if (error) *error = tr("The computational mesh uses a different georeference (xllcorner %1, yllcorner %2, cellsize %3) "
                                    "than the open bathymetry.").arg(xll, 0, 'g', 12).arg(yll, 0, 'g', 12).arg(cell, 0, 'g', 12);
             return false;
         }
@@ -2780,8 +2788,8 @@ bool GridViewerWidget::loadHybridOverlay(const QString& path, QString* error)
         }
     }
     const QString title = scene_->hybridOverlay()->title;
-    hybridItem_->setText(0, tr("MC/DG: %1").arg(title.isEmpty() ? QFileInfo(path).completeBaseName() : title));
-    hybridItem_->setToolTip(0, tr("%1\nRight-click to remove the overlay.").arg(QDir::toNativeSeparators(path)));
+    hybridItem_->setText(0, title.isEmpty() ? QFileInfo(path).completeBaseName() : title);
+    hybridItem_->setToolTip(0, tr("%1\nRight-click to remove the computational mesh.").arg(QDir::toNativeSeparators(path)));
     for (int index = 0; index < hybridItem_->childCount(); ++index) {
         QTreeWidgetItem* item = hybridItem_->child(index);
         item->setCheckState(0, overlayItems_.value(item)->isChecked() ? Qt::Checked : Qt::Unchecked);

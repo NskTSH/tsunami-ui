@@ -52,17 +52,17 @@ void ProjectStorageDialog::updateDescription()
     switch (selectedMode()) {
     case ProjectStorageMode::ExternalLinks:
         description_->setText(tr("Store workspace settings and relative links to data files. "
-            "Move linked data, including MC/DG descriptions and tables, together with the project."));
+            "Move linked data, including computational mesh descriptions and tables, together with the project."));
         break;
     case ProjectStorageMode::EmbeddedInputs:
     case ProjectStorageMode::Hdf5EmbeddedInputs:
-        description_->setText(tr("Store bathymetry, the saved scenario, MC/DG overlays and other input files "
+        description_->setText(tr("Store bathymetry, saved scenarios, computational meshes and other input files "
             "inside the project. Result packages remain external links. "
             "Use this to transfer the calculation setup without large result archives."));
         break;
     case ProjectStorageMode::EmbeddedAll:
     case ProjectStorageMode::Hdf5EmbeddedAll:
-        description_->setText(tr("Store input data, MC/DG overlays and all connected result packages inside one project file. "
+        description_->setText(tr("Store input data, computational meshes and all connected result packages inside one project file. "
             "These datasets can be opened after their original files are removed. "
             "Saving and opening large projects may take time; both operations can be cancelled."));
         break;

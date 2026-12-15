@@ -6,6 +6,7 @@
 #include "ui/DomainBuilderWidget.h"
 #include "ui/MainWindow.h"
 #include "UiRetirementTestOwner.h"
+#include "LegacyWorkspaceJson.h"
 #include "ui/SimulationRunnerWidget.h"
 
 #include <QAction>
@@ -136,7 +137,9 @@ void ModelDraftProjectWorkflowTests::saveOpenAndRelocate()
     QVERIFY(!project.isDirty());
     if (storage == ProjectStorageMode::ExternalLinks) {
         const auto json = QJsonDocument::fromJson(Read(path)).object();
-        QCOMPARE(json.value("model_draft").toObject().value("domain_preparation").toObject().value("source_path").toString(),
+        const auto model = json.value("models").toArray().at(0).toObject();
+        QCOMPARE(model.value("id"), json.value("current_model_id"));
+        QCOMPARE(model.value("model_draft").toObject().value("domain_preparation").toObject().value("source_path").toString(),
                  QStringLiteral("source.asc"));
     } else QVERIFY(QFile::remove(source));
     QVERIFY(QDir().rename(directory, moved));
@@ -258,6 +261,7 @@ void ModelDraftProjectWorkflowTests::legacyFourMigratesAndMalformedFiveIsTransac
 {
     WorkspaceDocument current;
     auto json = QJsonDocument::fromJson(current.encode()).object();
+    DropSchemaSevenFields(json);
     json.insert("schema_version", 4); json.remove("model_draft"); json.remove("scenario_draft");
     WorkspaceDocument decoded;
     bool migrated = false;
@@ -266,11 +270,11 @@ void ModelDraftProjectWorkflowTests::legacyFourMigratesAndMalformedFiveIsTransac
     QVERIFY(migrated);
     QVERIFY(decoded.modelDraft() == ModelDraft());
     const auto original = decoded.encode();
-    json = QJsonDocument::fromJson(current.encode()).object();
+    json.insert("schema_version", 5);
     json.insert("model_draft", QJsonObject{{"schema_version", 99}});
     QVERIFY(!WorkspaceDocument::decode(QJsonDocument(json).toJson(), &decoded, &migrated, &error));
     QCOMPARE(decoded.encode(), original);
-    json.insert("model_draft", current.modelDraft().toJson());
+    json = QJsonDocument::fromJson(current.encode()).object();
     json.insert("schema_version", WorkspaceDocument::CurrentSchemaVersion + 1);
     QVERIFY(!WorkspaceDocument::decode(QJsonDocument(json).toJson(), &decoded, &migrated, &error));
     QCOMPARE(decoded.encode(), original);

@@ -3014,7 +3014,7 @@
         <translation>Изменено здесь: введите %1, чтобы вернуться к значению по умолчанию.</translation>
     </message>
     <message>
-        <location line="+724"/>
+        <location line="+727"/>
         <source>Distance along the coast from the start of each stretch, km</source>
         <translation>Расстояние вдоль берега от начала участка, км</translation>
     </message>
@@ -3029,7 +3029,7 @@
         <translation>Участок %1: %2 от начала, %3 %4</translation>
     </message>
     <message>
-        <location line="-861"/>
+        <location line="-864"/>
         <source>Coastal polygon (%1 nodes, %2)</source>
         <translation>Полигон (узлов — %1, %2)</translation>
     </message>
@@ -3044,7 +3044,7 @@
         <translation>%L1 шага сетки вдоль берега</translation>
     </message>
     <message>
-        <location line="+678"/>
+        <location line="+682"/>
         <source>No coast data</source>
         <translation>Нет данных о береговой линии</translation>
     </message>
@@ -3054,7 +3054,7 @@
         <translation>Выберите уровень воды или максимальный уровень воды</translation>
     </message>
     <message>
-        <location line="+39"/>
+        <location line="+38"/>
         <source>Absolute elevation (%1)</source>
         <translation>Абсолютная отметка (%1)</translation>
     </message>
@@ -6237,24 +6237,24 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>© OpenStreetMap contributors</translation>
     </message>
     <message>
-        <location line="+121"/>
-        <source>Computed DG mesh: %1 triangles. Field shown as %2.</source>
-        <translation>Расчётная сетка DG: треугольников — %1. Отображение поля: %2.</translation>
-    </message>
-    <message>
-        <location line="+2"/>
+        <location line="+123"/>
         <source>Computed hierarchy: %1 level outlines. Field shown as %2.</source>
         <translation>Иерархия расчётных сеток: контуров уровней — %1. Отображение поля: %2.</translation>
     </message>
     <message>
-        <location line="+733"/>
-        <source>%1 on the native DG triangles</source>
-        <translation>%1 на исходных треугольниках DG</translation>
+        <location line="-2"/>
+        <source>Unstructured mesh: %1 triangles. Field shown as %2.</source>
+        <translation>Неструктурированная сетка: %1 треугольников. Отображаемое поле: %2.</translation>
+    </message>
+    <message>
+        <location line="+735"/>
+        <source>%1 on the unstructured mesh</source>
+        <translation>%1 на неструктурированной сетке</translation>
     </message>
     <message>
         <location line="+22"/>
-        <source>DG mesh: %1 triangles</source>
-        <translation>Сетка DG: треугольников — %1</translation>
+        <source>Unstructured mesh: %1 triangles</source>
+        <translation>Неструктурированная сетка: %1 треугольников</translation>
     </message>
     <message>
         <location line="+37"/>
@@ -6383,14 +6383,14 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1536"/>
+        <location line="+1543"/>
         <location line="+6"/>
         <location line="+6"/>
         <source>Remove</source>
         <translation>Удалить</translation>
     </message>
     <message>
-        <location line="-1548"/>
+        <location line="-1555"/>
         <source>Delete</source>
         <translation>Delete</translation>
     </message>
@@ -6671,7 +6671,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
 %4</translation>
     </message>
     <message>
-        <location line="+308"/>
+        <location line="+310"/>
         <source>Sources</source>
         <translation>Очаги</translation>
     </message>
@@ -6712,12 +6712,12 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+6"/>
-        <location line="+636"/>
+        <location line="+641"/>
         <source>Palette</source>
         <translation>Палитра</translation>
     </message>
     <message>
-        <location line="-635"/>
+        <location line="-640"/>
         <source>Palette window...</source>
         <translation>Окно палитры...</translation>
     </message>
@@ -6764,11 +6764,66 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+15"/>
-        <source>Remove MC/DG overlay</source>
-        <translation>Убрать слой MC/DG</translation>
+        <source>Remove Computational Mesh</source>
+        <translation>Удалить расчётную сетку</translation>
     </message>
     <message>
-        <location line="+181"/>
+        <location line="+622"/>
+        <source>Subdomain boundaries</source>
+        <translation>Границы подобластей</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Unstructured mesh</source>
+        <translation>Неструктурированная сетка</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Structured grid (zoom in)</source>
+        <translation>Структурированная сетка (при увеличении)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Field on the unstructured mesh</source>
+        <translation>Поле на неструктурированной сетке</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Open Computational Mesh</source>
+        <translation>Открыть расчётную сетку</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Computational mesh (*.json);;All Files (*)</source>
+        <translation>Расчётная сетка (*.json);;Все файлы (*)</translation>
+    </message>
+    <message>
+        <location line="-630"/>
+        <location line="+637"/>
+        <location line="+5"/>
+        <location line="+4"/>
+        <source>Computational mesh</source>
+        <translation>Расчётная сетка</translation>
+    </message>
+    <message>
+        <location line="+23"/>
+        <source>The computational mesh uses a %1 x %2 grid. The open bathymetry uses a %3 x %4 grid.</source>
+        <translation>Размер расчётной сетки %1 × %2, размер открытой батиметрии %3 × %4.</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>The computational mesh uses a different georeference (xllcorner %1, yllcorner %2, cellsize %3) than the open bathymetry.</source>
+        <translation>Геопривязка расчётной сетки (xllcorner %1, yllcorner %2, cellsize %3) отличается от геопривязки открытой батиметрии.</translation>
+    </message>
+    <message>
+        <location line="+27"/>
+        <source>%1
+Right-click to remove the computational mesh.</source>
+        <translation>%1
+Чтобы удалить расчётную сетку, откройте контекстное меню.</translation>
+    </message>
+    <message>
+        <location line="-522"/>
         <source>Results cleared</source>
         <translation>Результаты удалены с карты</translation>
     </message>
@@ -6894,66 +6949,6 @@ Choose the calculation folder that contains run_manifest.json, or the folder abo
         <location line="+6"/>
         <source>Map</source>
         <translation>Карта</translation>
-    </message>
-    <message>
-        <location line="+43"/>
-        <source>Lines (MC / DG)</source>
-        <translation>Линии (MC / DG)</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>DG mesh</source>
-        <translation>Сетка DG</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>MC grid (zoom in)</source>
-        <translation>Сетка MC (увеличьте масштаб)</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>DG field on its triangles</source>
-        <translation>Поле DG на треугольной сетке</translation>
-    </message>
-    <message>
-        <location line="+6"/>
-        <source>Open MC/DG Overlay</source>
-        <translation>Открыть слой MC/DG</translation>
-    </message>
-    <message>
-        <location line="+2"/>
-        <source>MC/DG overlay (*.json);;All Files (*)</source>
-        <translation>Слой MC/DG (*.json);;Все файлы (*)</translation>
-    </message>
-    <message>
-        <location line="+7"/>
-        <location line="+5"/>
-        <location line="+4"/>
-        <source>MC/DG overlay</source>
-        <translation>Слой MC/DG</translation>
-    </message>
-    <message>
-        <location line="-5"/>
-        <location line="+62"/>
-        <source>MC/DG: %1</source>
-        <translation>MC/DG: %1</translation>
-    </message>
-    <message>
-        <location line="-35"/>
-        <source>The overlay is for a %1 x %2 grid, the open bathymetry is %3 x %4.</source>
-        <translation>Слой рассчитан для сетки %1 x %2, размер загруженной батиметрии — %3 x %4.</translation>
-    </message>
-    <message>
-        <location line="+9"/>
-        <source>The overlay belongs to another georeference (xllcorner %1, yllcorner %2, cellsize %3) than the open bathymetry.</source>
-        <translation>Привязка слоя (xllcorner %1, yllcorner %2, cellsize %3) отличается от привязки загруженной батиметрии.</translation>
-    </message>
-    <message>
-        <location line="+27"/>
-        <source>%1
-Right-click to remove the overlay.</source>
-        <translation>%1
-Щёлкните правой кнопкой мыши, чтобы убрать слой.</translation>
     </message>
 </context>
 <context>
@@ -7101,8 +7096,8 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+4"/>
-        <source>%1 is larger than the overlay budget.</source>
-        <translation>Размер %1 превышает лимит для наложения.</translation>
+        <source>%1 exceeds the computational mesh size limit.</source>
+        <translation>Файл %1 превышает ограничение размера расчётной сетки.</translation>
     </message>
     <message>
         <location line="+24"/>
@@ -7125,10 +7120,50 @@ Right-click to remove the overlay.</source>
         <translation>В %1 неполные строки.</translation>
     </message>
     <message>
-        <location line="+138"/>
+        <location line="+22"/>
+        <source>The structured grid has invalid dimensions or spacing (rows, columns, dx_m, dy_m).</source>
+        <translation>Недопустимый размер или шаг структурированной сетки (rows, columns, dx_m, dy_m).</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>The structured grid has an invalid georeference (xllcorner, yllcorner, cellsize).</source>
+        <translation>Недопустимая геопривязка структурированной сетки (xllcorner, yllcorner, cellsize).</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <source>Subdomain %1 must have a supported method and start at the end of the preceding subdomain.</source>
+        <translation>Для подобласти %1 нужно указать поддерживаемый метод и начать её на границе предыдущей подобласти.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>The subdomains must cover all %1 columns.</source>
+        <translation>Подобласти должны покрывать все %1 столбцов.</translation>
+    </message>
+    <message>
+        <location line="+18"/>
+        <source>The unstructured mesh is empty or exceeds the size limit.</source>
+        <translation>Неструктурированная сетка пуста или превышает допустимый размер.</translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>Unstructured mesh node %1 lies outside the grid.</source>
+        <translation>Узел %1 неструктурированной сетки лежит за пределами сетки.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Triangle %1 refers to a missing node.</source>
+        <translation>Треугольник %1 ссылается на отсутствующий узел.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>There must be one row of field values per triangle.</source>
+        <translation>Для каждого треугольника нужна одна строка значений поля.</translation>
+    </message>
+    <message>
+        <location line="+32"/>
         <location line="+3"/>
-        <source>Cannot read the overlay description %1.</source>
-        <translation>Не удалось прочитать описание наложения %1.</translation>
+        <source>Cannot read the computational mesh description %1.</source>
+        <translation>Не удалось прочитать описание расчётной сетки %1.</translation>
     </message>
     <message>
         <location filename="../src/model/ProjectStorage.cpp" line="+32"/>
@@ -7137,61 +7172,21 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+6"/>
-        <source>%1 is not an nsktsh-hybrid-overlay version 1.</source>
-        <translation>%1 не соответствует формату nsktsh-hybrid-overlay версии 1.</translation>
+        <source>%1 is not a version 1 computational mesh description.</source>
+        <translation>Файл %1 не является описанием расчётной сетки версии 1.</translation>
     </message>
     <message>
-        <location filename="../src/ui/HybridOverlay.cpp" line="-119"/>
-        <source>The overlay grid (rows, columns, dx_m, dy_m) is invalid.</source>
-        <translation>Недопустимые параметры сетки наложения (rows, columns, dx_m, dy_m).</translation>
-    </message>
-    <message>
-        <location line="+7"/>
-        <source>The overlay grid georeference (xllcorner, yllcorner, cellsize) is invalid.</source>
-        <translation>Недопустимая геопривязка сетки наложения (xllcorner, yllcorner, cellsize).</translation>
-    </message>
-    <message>
-        <location line="+15"/>
-        <source>Line %1 of the overlay is not a contiguous MC or DG strip of columns.</source>
-        <translation>Строка %1 описания наложения не задаёт непрерывную полосу столбцов MC или DG.</translation>
-    </message>
-    <message>
-        <location line="+6"/>
-        <source>The lines of the overlay must cover all %1 columns.</source>
-        <translation>Полосы наложения должны покрывать все %1 столбцов.</translation>
-    </message>
-    <message>
-        <location line="+5"/>
+        <location filename="../src/ui/HybridOverlay.cpp" line="-86"/>
         <source>The mesh node registration is not supported.</source>
         <translation>Эта привязка узлов сетки не поддерживается.</translation>
     </message>
     <message>
-        <location line="+13"/>
-        <source>The DG mesh is empty or larger than the overlay budget.</source>
-        <translation>Треугольная сетка DG пуста или превышает лимит для наложения.</translation>
-    </message>
-    <message>
-        <location line="+10"/>
-        <source>DG mesh node %1 lies outside the grid.</source>
-        <translation>Узел %1 треугольной сетки DG лежит за пределами расчётной сетки.</translation>
-    </message>
-    <message>
-        <location line="+14"/>
-        <source>DG triangle %1 refers to a missing node.</source>
-        <translation>Треугольник DG %1 ссылается на отсутствующий узел.</translation>
-    </message>
-    <message>
-        <location line="+10"/>
+        <location line="+47"/>
         <source>The element value column is invalid.</source>
         <translation>Недопустимый столбец значений по элементам.</translation>
     </message>
     <message>
-        <location line="+4"/>
-        <source>There must be one element value row per DG triangle.</source>
-        <translation>Каждому треугольнику DG должна соответствовать одна строка значений.</translation>
-    </message>
-    <message>
-        <location line="+18"/>
+        <location line="+22"/>
         <source>The element value dataset ID is invalid.</source>
         <translation>Недопустимый идентификатор набора значений по элементам.</translation>
     </message>
@@ -7573,12 +7568,12 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1527"/>
+        <location line="+1536"/>
         <source>Tsunami Project (*.tsunamiproj);;All Files (*)</source>
         <translation>Проект Tsunami (*.tsunamiproj);;Все файлы (*)</translation>
     </message>
     <message>
-        <location line="-1521"/>
+        <location line="-1530"/>
         <source>Open &amp;Recent</source>
         <translation>Н&amp;едавние проекты</translation>
     </message>
@@ -7619,32 +7614,32 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+5"/>
-        <location line="+2310"/>
+        <location line="+2327"/>
         <source>Open Parameter File</source>
         <translation>Открыть файл параметров</translation>
     </message>
     <message>
-        <location line="-2308"/>
+        <location line="-2325"/>
         <location line="+28"/>
-        <location line="+2281"/>
+        <location line="+2298"/>
         <source>Parameter Files (*.par);;All Files (*)</source>
         <translation>Файлы параметров (*.par);;Все файлы (*)</translation>
     </message>
     <message>
-        <location line="-2304"/>
+        <location line="-2321"/>
         <source>Open Parameter File Failed</source>
         <translation>Ошибка открытия файла параметров</translation>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+2388"/>
+        <location line="+2405"/>
         <source>Could not load %1:
 %2</source>
         <translation>Не удалось загрузить %1:
 %2</translation>
     </message>
     <message>
-        <location line="-2371"/>
+        <location line="-2388"/>
         <source>Sa&amp;ve .par file...</source>
         <translation>Со&amp;хранить файл .par...</translation>
     </message>
@@ -7660,25 +7655,25 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1459"/>
+        <location line="+1468"/>
         <source>Could not save %1:
 %2</source>
         <translation>Не удалось сохранить %1:
 %2</translation>
     </message>
     <message>
-        <location line="-1449"/>
+        <location line="-1458"/>
         <source>Open &amp;Bathymetry...</source>
         <translation>Открыть &amp;батиметрию...</translation>
     </message>
     <message>
         <location line="+5"/>
-        <location line="+2253"/>
+        <location line="+2270"/>
         <source>Open Bathymetry</source>
         <translation>Открыть батиметрию</translation>
     </message>
     <message>
-        <location line="-2251"/>
+        <location line="-2268"/>
         <source>Grid Files (*.asc *.z *.h5 *.hdf5);;HDF5 Raster (*.h5 *.hdf5);;ASC Files (*.asc);;Z Files (*.z);;All Files (*)</source>
         <translation>Файлы сеток (*.asc *.z *.h5 *.hdf5);;Растр HDF5 (*.h5 *.hdf5);;Файлы ASC (*.asc);;Файлы Z (*.z);;Все файлы (*)</translation>
     </message>
@@ -7703,23 +7698,18 @@ Right-click to remove the overlay.</source>
         <translation>Показывает один файл результатов в виде текстовой матрицы без добавления в проект</translation>
     </message>
     <message>
-        <location line="+3"/>
-        <source>Open MC/DG Overlay...</source>
-        <translation>Открыть слой MC/DG...</translation>
-    </message>
-    <message>
-        <location line="+4"/>
+        <location line="+7"/>
         <source>Export Bathymetry as HDF5...</source>
         <translation>Экспортировать батиметрию в HDF5...</translation>
     </message>
     <message>
         <location line="+4"/>
-        <location line="+2126"/>
+        <location line="+2143"/>
         <source>Load a bathymetry grid before exporting HDF5.</source>
         <translation>Перед экспортом в HDF5 загрузите сетку батиметрии.</translation>
     </message>
     <message>
-        <location line="-2123"/>
+        <location line="-2140"/>
         <source>Export Bathymetry as HDF5</source>
         <translation>Экспортировать батиметрию в HDF5</translation>
     </message>
@@ -7853,12 +7843,12 @@ Qt %2
     </message>
     <message>
         <location line="+2"/>
-        <location line="+1135"/>
+        <location line="+1144"/>
         <source>Compare and Export: %1</source>
         <translation>Сравнение и экспорт: %1</translation>
     </message>
     <message>
-        <location line="-1117"/>
+        <location line="-1126"/>
         <source>Assistant</source>
         <translation>Помощник</translation>
     </message>
@@ -7878,7 +7868,7 @@ Qt %2
         <translation>Удалено из проекта. Чтобы восстановить, выберите «Правка → Отменить».</translation>
     </message>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="+220"/>
+        <location filename="../src/model/ProjectNode.cpp" line="+223"/>
         <location filename="../src/ui/MainWindow.cpp" line="-709"/>
         <location line="+1054"/>
         <source>Map %1</source>
@@ -8080,7 +8070,7 @@ Qt %2
         <translation>&amp;Сбросить расположение</translation>
     </message>
     <message>
-        <location line="+246"/>
+        <location line="+255"/>
         <source>m</source>
         <translation>m</translation>
     </message>
@@ -8095,12 +8085,7 @@ Qt %2
         <translation>%1: опорная геометрия %2 отсутствует или неоднозначна</translation>
     </message>
     <message>
-        <location line="+78"/>
-        <source>MC/DG overlay: %1</source>
-        <translation>Слой MC/DG: %1</translation>
-    </message>
-    <message>
-        <location line="+8"/>
+        <location line="+86"/>
         <source>Some workspace layers were not rendered: %1</source>
         <translation>Не удалось отобразить некоторые слои: %1</translation>
     </message>
@@ -8128,18 +8113,7 @@ Qt %2
         <translation>Ошибка сохранения проекта</translation>
     </message>
     <message>
-        <location line="-18"/>
-        <source>The project keeps links to these MC/DG overlays:
-%1
-
-Copy them with the project file, or save with input data, to open it on another computer.</source>
-        <translation>Проект хранит ссылки на следующие оверлеи MC/DG:
-%1
-
-Чтобы открыть проект на другом компьютере, скопируйте их вместе с файлом проекта или сохраните проект с входными данными.</translation>
-    </message>
-    <message>
-        <location line="+10"/>
+        <location line="-8"/>
         <source>Saving project…</source>
         <translation>Сохранение проекта…</translation>
     </message>
@@ -8196,12 +8170,12 @@ Copy them with the project file, or save with input data, to open it on another 
     <message>
         <location line="+2"/>
         <location line="+7"/>
-        <location line="+584"/>
+        <location line="+592"/>
         <source>Error</source>
         <translation>Ошибка</translation>
     </message>
     <message>
-        <location line="-590"/>
+        <location line="-598"/>
         <source>Failed to open project: %1
 %2</source>
         <translation>Не удалось открыть проект: %1
@@ -8294,12 +8268,12 @@ Discard these pending edits and close?</source>
         <translation>После сохранения проект изменился. Сохраните изменения перед закрытием.</translation>
     </message>
     <message>
-        <location line="+61"/>
+        <location line="+62"/>
         <source>Source interpretation changed. Preview the source raster again before running.</source>
         <translation>Интерпретация источника изменилась. Перед расчётом снова откройте растр источника в режиме предпросмотра.</translation>
     </message>
     <message>
-        <location line="+59"/>
+        <location line="+66"/>
         <source>Cannot open generated scenario: %1</source>
         <translation>Не удалось открыть созданный сценарий: %1</translation>
     </message>
@@ -8324,17 +8298,7 @@ Discard these pending edits and close?</source>
         <translation>Открыть пакет результатов</translation>
     </message>
     <message>
-        <location line="+3"/>
-        <source>Open MC/DG Overlay</source>
-        <translation>Открыть слой MC/DG</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>MC/DG overlay (*.json);;All Files (*)</source>
-        <translation>Слой MC/DG (*.json);;Все файлы (*)</translation>
-    </message>
-    <message>
-        <location line="+4"/>
+        <location line="+8"/>
         <source>This node does not load files.</source>
         <translation>В этот узел нельзя загрузить файлы.</translation>
     </message>
@@ -8354,18 +8318,7 @@ Discard these pending edits and close?</source>
         <translation>Файл или папка «%1» не подходит для этого типа данных.</translation>
     </message>
     <message>
-        <location line="+16"/>
-        <location line="+5"/>
-        <source>Cannot load MC/DG overlay: %1</source>
-        <translation>Не удалось загрузить слой MC/DG: %1</translation>
-    </message>
-    <message>
-        <location line="-1"/>
-        <source>MC/DG: %1</source>
-        <translation>MC/DG: %1</translation>
-    </message>
-    <message>
-        <location line="+65"/>
+        <location line="+85"/>
         <source>Could not restore run inputs: %1</source>
         <translation>Не удалось восстановить входные данные расчёта: %1</translation>
     </message>
@@ -8375,7 +8328,12 @@ Discard these pending edits and close?</source>
         <translation>Загрузка рельефа недоступна, пока проект закрывается.</translation>
     </message>
     <message>
-        <location line="-1616"/>
+        <location line="-1966"/>
+        <source>Open Computational Mesh...</source>
+        <translation>Открыть расчётную сетку…</translation>
+    </message>
+    <message>
+        <location line="+333"/>
         <source>Same scale not applied: %1</source>
         <translation>Общая шкала не применена: %1</translation>
     </message>
@@ -8385,7 +8343,23 @@ Discard these pending edits and close?</source>
         <translation>Одна шкала %1 … %2 для полей в окнах карт: %3. «Правка &gt; Отменить» вернёт прежнюю.</translation>
     </message>
     <message>
-        <location line="+1617"/>
+        <location line="+986"/>
+        <source>Computational mesh: %1</source>
+        <translation>Расчётная сетка: %1</translation>
+    </message>
+    <message>
+        <location line="+95"/>
+        <source>The project keeps links to these computational meshes:
+%1
+
+Copy them with the project file, or save with input data, to open it on another computer.</source>
+        <translation>Проект хранит ссылки на следующие расчётные сетки:
+%1
+
+Чтобы открыть проект на другом компьютере, скопируйте проект вместе с этими файлами или сохраните его вместе с входными данными.</translation>
+    </message>
+    <message>
+        <location line="+553"/>
         <source>Terrain replacement blocked: %1</source>
         <translation>Не удалось заменить рельеф: %1</translation>
     </message>
@@ -8467,7 +8441,23 @@ Discard these pending edits and close?</source>
         <translation>Не удалось загрузить результаты: %1</translation>
     </message>
     <message>
-        <location line="+201"/>
+        <location line="+37"/>
+        <source>Open Computational Mesh</source>
+        <translation>Открыть расчётную сетку</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Computational mesh (*.json);;All Files (*)</source>
+        <translation>Расчётная сетка (*.json);;Все файлы (*)</translation>
+    </message>
+    <message>
+        <location line="+68"/>
+        <location line="+5"/>
+        <source>Cannot load computational mesh: %1</source>
+        <translation>Не удалось загрузить расчётную сетку: %1</translation>
+    </message>
+    <message>
+        <location line="+90"/>
         <source>Run profile not restored: %1</source>
         <translation>Профиль запуска не восстановлен: %1</translation>
     </message>
@@ -8490,7 +8480,7 @@ Discard these pending edits and close?</source>
 <context>
     <name>MapToolBox</name>
     <message>
-        <location filename="../src/ui/MapToolBox.cpp" line="+69"/>
+        <location filename="../src/ui/MapToolBox.cpp" line="+29"/>
         <source>Map tools</source>
         <translation>Инструменты карты</translation>
     </message>
@@ -9209,19 +9199,19 @@ Horizontal range: %4 to %5 %6</source>
 <context>
     <name>ObjectTreeWidget</name>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="-124"/>
-        <location line="+107"/>
-        <location line="+92"/>
+        <location filename="../src/model/ProjectNode.cpp" line="-127"/>
+        <location line="+110"/>
+        <location line="+99"/>
         <source>Gauges</source>
         <translation>Мареографы</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+188"/>
+        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+337"/>
         <source>Preview: %1</source>
         <translation>Просмотр: %1</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="+2"/>
         <source>A result file shown in this map window only; it is not part of the project.</source>
         <translation>Файл результатов показан только в этом окне карты и не входит в проект.</translation>
     </message>
@@ -9231,23 +9221,18 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Источники данных</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="-11"/>
-        <source>Units, registration, missing data and links of the input files</source>
-        <translation>Единицы измерения, привязка, пропуски и ссылки на входные файлы</translation>
-    </message>
-    <message>
-        <location filename="../src/model/ProjectNode.cpp" line="+1"/>
+        <location line="+1"/>
         <source>Domain and runup</source>
         <translation>Расчётная область и накат</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+1"/>
+        <location filename="../src/ui/ObjectTreeWidget.cpp" line="-13"/>
         <source>Calculation regions, nested grids and the runup mesh</source>
         <translation>Расчётные области, вложенные сетки и сетка наката</translation>
     </message>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="-195"/>
-        <location line="+196"/>
+        <location filename="../src/model/ProjectNode.cpp" line="-205"/>
+        <location line="+206"/>
         <source>Buildings</source>
         <translation>Здания</translation>
     </message>
@@ -9267,27 +9252,7 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Сценарий</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="-137"/>
-        <source>Open Bathymetry...</source>
-        <translation>Открыть батиметрию...</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>Open .par file...</source>
-        <translation>Открыть файл .par...</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>Open Result Package...</source>
-        <translation>Открыть пакет результатов...</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>Open MC/DG Overlay...</source>
-        <translation>Открыть слой MC/DG...</translation>
-    </message>
-    <message>
-        <location line="+1"/>
+        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+300"/>
         <source>Place Gauge</source>
         <translation>Поставить мареограф</translation>
     </message>
@@ -9297,27 +9262,83 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Добавить метку</translation>
     </message>
     <message>
-        <location line="+133"/>
+        <location line="-300"/>
         <source>The canonical scenario of the calculation</source>
         <translation>Канонический сценарий расчёта</translation>
     </message>
     <message>
-        <location line="+21"/>
-        <source>%1 (empty)</source>
-        <translation>%1 (пусто)</translation>
-    </message>
-    <message>
-        <location line="+166"/>
+        <location line="+313"/>
         <source>Close Preview</source>
         <translation>Закрыть просмотр</translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="-27"/>
+        <location line="+15"/>
         <source>New Folder...</source>
         <translation>Новая папка...</translation>
     </message>
     <message>
+        <location line="-515"/>
+        <source>Name</source>
+        <translation>Наименование</translation>
+    </message>
+    <message>
+        <location line="+59"/>
+        <source>Collapse to Sections</source>
+        <translation>Свернуть до разделов</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>Add</source>
+        <translation>Добавить</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Search</source>
+        <translation>Поиск</translation>
+    </message>
+    <message>
+        <location line="+132"/>
+        <source>Project input files and the current model’s terrain interpretation</source>
+        <translation>Входные файлы проекта и параметры интерпретации рельефа текущей модели</translation>
+    </message>
+    <message>
+        <location line="+31"/>
+        <source>No data. Open it with “+” or the context menu, or drag a file here.</source>
+        <translation>Нет данных. Откройте через «+» или контекстное меню, либо перетащите файл сюда</translation>
+    </message>
+    <message>
+        <location line="+244"/>
+        <source>New Model</source>
+        <translation>Новая модель</translation>
+    </message>
+    <message>
         <location line="+2"/>
+        <source>Copy Model</source>
+        <translation>Копировать модель</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Rename...</source>
+        <translation>Переименовать…</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Delete</source>
+        <translation>Удалить</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>The project must keep at least one model.</source>
+        <translation>В проекте должна остаться хотя бы одна модель.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Open Data…</source>
+        <translation>Открыть данные…</translation>
+    </message>
+    <message>
+        <location line="+25"/>
         <source>Rename Folder...</source>
         <translation>Переименовать папку...</translation>
     </message>
@@ -9327,7 +9348,7 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Удалить папку</translation>
     </message>
     <message>
-        <location line="+11"/>
+        <location line="+12"/>
         <source>Hide in This Window</source>
         <translation>Скрыть в этом окне</translation>
     </message>
@@ -9337,12 +9358,17 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Показать в этом окне</translation>
     </message>
     <message>
-        <location line="+7"/>
+        <location line="+8"/>
         <source>Remove from Project</source>
         <translation>Удалить из проекта</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+0"/>
+        <source>Remove Computational Mesh</source>
+        <translation>Удалить расчётную сетку</translation>
+    </message>
+    <message>
+        <location line="+13"/>
         <source>New Folder</source>
         <translation>Новая папка</translation>
     </message>
@@ -9357,7 +9383,17 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Имя папки:</translation>
     </message>
     <message>
-        <location line="+52"/>
+        <location line="+22"/>
+        <source>Rename Model</source>
+        <translation>Переименование модели</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Name:</source>
+        <translation>Имя:</translation>
+    </message>
+    <message>
+        <location line="+51"/>
         <source>Drop local files or folders from Explorer.</source>
         <translation>Перетащите локальные файлы или папки из Проводника.</translation>
     </message>
@@ -9367,7 +9403,7 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Эти объекты находятся в другом проекте.</translation>
     </message>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="-262"/>
+        <location filename="../src/model/ProjectNode.cpp" line="-272"/>
         <source>Water surface elevation</source>
         <translation>Уровень поверхности воды</translation>
     </message>
@@ -9463,11 +9499,16 @@ Horizontal range: %4 to %5 %6</source>
     </message>
     <message>
         <location line="+1"/>
-        <source>MC/DG layers</source>
-        <translation>Слои MC/DG</translation>
+        <source>Computational meshes</source>
+        <translation>Расчётные сетки</translation>
     </message>
     <message>
-        <location line="+86"/>
+        <location line="+141"/>
+        <source>Model %1</source>
+        <translation>Модель %1</translation>
+    </message>
+    <message>
+        <location line="-52"/>
         <source>Bathymetry</source>
         <translation>Батиметрия</translation>
     </message>
@@ -9497,33 +9538,38 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Расчётная сетка</translation>
     </message>
     <message>
-        <location line="+7"/>
-        <source>Lines (MC / DG)</source>
-        <translation>Линии (MC / DG)</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>DG field on its triangles</source>
-        <translation>Поле DG на треугольной сетке</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>DG mesh</source>
-        <translation>Треугольная сетка DG</translation>
-    </message>
-    <message>
-        <location line="+1"/>
-        <source>MC grid</source>
-        <translation>Расчётная сетка MC</translation>
-    </message>
-    <message>
-        <location line="-102"/>
-        <location line="+108"/>
+        <location line="-95"/>
+        <location line="+111"/>
         <source>Labels</source>
         <translation>Метки</translation>
     </message>
     <message>
-        <location line="+3"/>
+        <location line="-109"/>
+        <source>Models</source>
+        <translation>Модели</translation>
+    </message>
+    <message>
+        <location line="+100"/>
+        <source>Subdomain boundaries</source>
+        <translation>Границы подобластей</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Field on the unstructured mesh</source>
+        <translation>Поле на неструктурированной сетке</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Unstructured mesh</source>
+        <translation>Неструктурированная сетка</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Structured grid</source>
+        <translation>Структурированная сетка</translation>
+    </message>
+    <message>
+        <location line="+9"/>
         <source>Current result</source>
         <translation>Текущий результат</translation>
     </message>
@@ -9536,11 +9582,6 @@ Horizontal range: %4 to %5 %6</source>
         <location line="+16"/>
         <source>Untitled</source>
         <translation>Без названия</translation>
-    </message>
-    <message>
-        <location line="+62"/>
-        <source>Model</source>
-        <translation>Модель</translation>
     </message>
 </context>
 <context>
@@ -10612,7 +10653,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
 <context>
     <name>Project</name>
     <message>
-        <location filename="../src/model/Project.cpp" line="+188"/>
+        <location filename="../src/model/Project.cpp" line="+189"/>
         <source>Parameters could not be loaded from %1: %2. Repair the parameter file before saving or running this project.</source>
         <translation>Не удалось загрузить параметры из %1: %2. Исправьте файл параметров перед сохранением проекта или запуском расчёта.</translation>
     </message>
@@ -10697,7 +10738,44 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Поля этой величины ещё не загружены.</translation>
     </message>
     <message>
-        <location line="+203"/>
+        <location line="+110"/>
+        <source>Wait for the current model switch to finish.</source>
+        <translation>Дождитесь завершения переключения модели.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <location line="+54"/>
+        <location line="+55"/>
+        <source>The model no longer exists.</source>
+        <translation>Модель больше не существует.</translation>
+    </message>
+    <message>
+        <location line="-88"/>
+        <source>Choose a folder in Models.</source>
+        <translation>Выберите папку в разделе «Модели».</translation>
+    </message>
+    <message>
+        <location line="+40"/>
+        <source>%1 (copy)</source>
+        <translation>%1 (копия)</translation>
+    </message>
+    <message>
+        <location line="+19"/>
+        <source>Enter a model name of 1 to 256 characters.</source>
+        <translation>Введите имя модели длиной от 1 до 256 символов.</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>A model with that name already exists.</source>
+        <translation>Модель с таким именем уже существует.</translation>
+    </message>
+    <message>
+        <location line="+16"/>
+        <source>The project must keep at least one model.</source>
+        <translation>В проекте должна остаться хотя бы одна модель.</translation>
+    </message>
+    <message>
+        <location line="+160"/>
         <location line="+46"/>
         <location line="+61"/>
         <source>Workspace view does not exist.</source>
@@ -10709,12 +10787,12 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Рельеф изменился. Требуется асинхронно проверить источник.</translation>
     </message>
     <message>
-        <location line="+66"/>
+        <location line="+70"/>
         <source>Terrain history changed; asynchronous source admission is required.</source>
         <translation>История рельефа изменилась. Требуется асинхронно проверить источник.</translation>
     </message>
     <message>
-        <location line="+81"/>
+        <location line="+99"/>
         <source>Choose a data type and enter a folder name.</source>
         <translation>Выберите тип данных и введите имя папки.</translation>
     </message>
@@ -10729,34 +10807,34 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Папки больше нет.</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location line="+42"/>
         <source>Objects can only be moved between folders of their own data type.</source>
         <translation>Объекты можно перемещать только внутри раздела их типа.</translation>
     </message>
     <message>
-        <location line="+166"/>
-        <source>The overlay description has no path.</source>
-        <translation>В описании наложения отсутствует путь к файлу.</translation>
+        <location line="+167"/>
+        <source>The computational mesh description has no path.</source>
+        <translation>Не указан путь к описанию расчётной сетки.</translation>
     </message>
     <message>
         <location line="+13"/>
-        <source>Lines (MC / DG)</source>
-        <translation>Линии (MC / DG)</translation>
+        <source>Subdomain boundaries</source>
+        <translation>Границы подобластей</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>DG field on its triangles</source>
-        <translation>Поле DG на треугольной сетке</translation>
+        <source>Field on the unstructured mesh</source>
+        <translation>Поле на неструктурированной сетке</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>DG mesh</source>
-        <translation>Треугольная сетка DG</translation>
+        <source>Unstructured mesh</source>
+        <translation>Неструктурированная сетка</translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>MC grid</source>
-        <translation>Расчётная сетка MC</translation>
+        <source>Structured grid</source>
+        <translation>Структурированная сетка</translation>
     </message>
     <message>
         <location line="+123"/>
@@ -11168,12 +11246,12 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Выберите для сохранения данных расчёта папки за пределами временной рабочей папки проекта.</translation>
     </message>
     <message>
-        <location line="+104"/>
+        <location line="+106"/>
         <source>Registered managed references exceed the existing 20000-entry bound.</source>
         <translation>Зарегистрировано больше 20 000 ссылок на файлы во временных рабочих папках.</translation>
     </message>
     <message>
-        <location line="+51"/>
+        <location line="+53"/>
         <source>Durable project asset preparation failed.</source>
         <translation>Не удалось подготовить файлы проекта для постоянного хранения.</translation>
     </message>
@@ -11586,13 +11664,13 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <location line="+11"/>
         <location line="+31"/>
         <location line="+9"/>
-        <location line="+209"/>
+        <location line="+216"/>
         <location line="+372"/>
         <location line="+12"/>
         <location line="+10"/>
         <location line="+29"/>
         <location line="+30"/>
-        <location line="+155"/>
+        <location line="+159"/>
         <location line="+29"/>
         <location line="+11"/>
         <location line="+53"/>
@@ -11601,7 +11679,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Операция с файлом проекта отменена.</translation>
     </message>
     <message>
-        <location line="-954"/>
+        <location line="-965"/>
         <source>Cannot read bounded project metadata: %1</source>
         <translation>Не удалось прочитать метаданные проекта «%1» или их размер превышает допустимый предел.</translation>
     </message>
@@ -11626,32 +11704,17 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Пакет проекта содержит недопустимый путь к зависимому файлу «%1».</translation>
     </message>
     <message>
-        <location line="+32"/>
-        <source>The MC/DG overlay has no node or triangle table: %1</source>
-        <translation>В слое MC/DG «%1» отсутствует ссылка на таблицу узлов или треугольников.</translation>
-    </message>
-    <message>
-        <location line="+12"/>
-        <source>The MC/DG overlay requires a portable relative table path: %1</source>
-        <translation>Для сохранения слоя MC/DG внутри проекта нужен переносимый относительный путь к таблице «%1».</translation>
-    </message>
-    <message>
-        <location line="+5"/>
-        <source>The MC/DG overlay has conflicting table paths: %1</source>
-        <translation>В слое MC/DG конфликтуют пути к таблицам «%1».</translation>
-    </message>
-    <message>
-        <location line="+74"/>
+        <location line="+127"/>
         <source>Typed source encoded size differs from its captured project binding.</source>
         <translation>Размер файла источника отличается от размера, зафиксированного в проекте.</translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="+12"/>
         <source>Engineering dependencies exceed the existing64GiB archive total.</source>
         <translation>Общий размер инженерных данных превышает предел архива в 64 GiB.</translation>
     </message>
     <message>
-        <location line="+50"/>
+        <location line="+51"/>
         <source>The project destination would overwrite a referenced data file: %1</source>
         <translation>При сохранении проекта будет перезаписан файл данных «%1», на который он ссылается.</translation>
     </message>
@@ -11696,18 +11759,33 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Указанный размер файла инженерных данных не совпадает с размером уже собранного файла.</translation>
     </message>
     <message>
-        <location line="+26"/>
-        <source>Cannot preserve the MC/DG overlay directory layout: %1</source>
-        <translation>Не удалось сохранить структуру папок слоя MC/DG «%1».</translation>
+        <location line="-234"/>
+        <source>The computational mesh has no node or triangle table: %1</source>
+        <translation>В расчётной сетке «%1» отсутствует таблица узлов или треугольников.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>The computational mesh requires a portable relative table path: %1</source>
+        <translation>Для таблицы расчётной сетки нужен переносимый относительный путь: %1</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>The computational mesh has conflicting table paths: %1</source>
+        <translation>В расчётной сетке конфликтуют пути к таблицам: %1</translation>
+    </message>
+    <message>
+        <location line="+243"/>
+        <source>Cannot preserve the computational mesh directory layout: %1</source>
+        <translation>Не удалось сохранить структуру папок расчётной сетки «%1».</translation>
     </message>
     <message>
         <location line="+10"/>
-        <location line="+723"/>
-        <source>The MC/DG table exceeds the overlay size limit: %1</source>
-        <translation>Размер таблицы MC/DG «%1» превышает допустимый предел.</translation>
+        <location line="+729"/>
+        <source>The computational mesh table exceeds the size limit: %1</source>
+        <translation>Таблица расчётной сетки «%1» превышает допустимый размер.</translation>
     </message>
     <message>
-        <location line="-690"/>
+        <location line="-696"/>
         <source>Cannot include an unsupported prepared-domain package.</source>
         <translation>Этот формат пакета подготовленной расчётной области нельзя включить в проект.</translation>
     </message>
@@ -11811,17 +11889,17 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
     </message>
     <message>
         <location line="+6"/>
-        <location line="+238"/>
+        <location line="+242"/>
         <source>Insufficient space to commit the project and preserve its disk reserve.</source>
         <translation>Свободного места на диске недостаточно для завершения сохранения проекта с необходимым запасом.</translation>
     </message>
     <message>
-        <location line="-183"/>
+        <location line="-187"/>
         <source>Registered project source paths exceed the existing 20000-entry ownership bound.</source>
         <translation>В проекте зарегистрировано больше 20 000 путей к исходным файлам.</translation>
     </message>
     <message>
-        <location line="+8"/>
+        <location line="+11"/>
         <source>Project configuration reference is unsafe.</source>
         <translation>В проекте указан недопустимый путь к файлу конфигурации.</translation>
     </message>
@@ -11831,18 +11909,18 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>С учётом исходных файлов RunConfig в проекте зарегистрировано больше 20 000 путей.</translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="+7"/>
         <location line="+26"/>
         <source>Project source retention cancelled.</source>
         <translation>Операция по сохранению доступа к исходным файлам проекта отменена.</translation>
     </message>
     <message>
-        <location line="-9"/>
+        <location line="-10"/>
         <source>Managed engineering references exceed the existing64GiB bound.</source>
         <translation>Общий размер указанных в проекте инженерных данных из временных рабочих папок превышает 64 GiB.</translation>
     </message>
     <message>
-        <location line="+20"/>
+        <location line="+21"/>
         <source>Choose a project destination and storage mode.</source>
         <translation>Выберите, куда и в каком режиме сохранить проект.</translation>
     </message>
@@ -11912,29 +11990,29 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Файл проекта изменился во время загрузки рабочей области.</translation>
     </message>
     <message>
-        <location line="+21"/>
+        <location line="+23"/>
         <source>Embedded engineering references exceed the existing20000-entry bound.</source>
         <translation>В проекте больше 20 000 ссылок на встроенные инженерные данные.</translation>
     </message>
     <message>
-        <location line="+13"/>
+        <location line="+12"/>
         <source>Registered embedded references exceed the existing 20000-entry bound.</source>
         <translation>В проекте зарегистрировано больше 20 000 ссылок на встроенные данные.</translation>
     </message>
     <message>
-        <location line="+34"/>
+        <location line="+35"/>
         <source>Project contains an invalid embedded or external data reference.</source>
         <translation>Проект содержит недопустимую ссылку на встроенные или внешние данные.</translation>
     </message>
     <message>
         <location line="+11"/>
-        <source>The embedded MC/DG description is outside its data directory: %1</source>
-        <translation>Описание встроенного слоя MC/DG «%1» находится за пределами его папки данных.</translation>
+        <source>The embedded computational mesh description is outside its data directory: %1</source>
+        <translation>Описание встроенной расчётной сетки «%1» находится за пределами её папки данных.</translation>
     </message>
     <message>
         <location line="+6"/>
-        <source>The embedded MC/DG table is outside its data directory: %1</source>
-        <translation>Таблица встроенного слоя MC/DG «%1» находится за пределами его папки данных.</translation>
+        <source>The embedded computational mesh table is outside its data directory: %1</source>
+        <translation>Таблица встроенной расчётной сетки «%1» находится за пределами её папки данных.</translation>
     </message>
     <message>
         <location line="+37"/>
@@ -11976,18 +12054,18 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
     </message>
     <message>
         <location line="+21"/>
-        <source>Store workspace settings and relative links to data files. Move linked data, including MC/DG descriptions and tables, together with the project.</source>
-        <translation>Сохранить настройки проекта и относительные ссылки на данные. При переносе проекта переместите вместе с ним связанные файлы, включая описания слоёв MC/DG и их таблицы.</translation>
+        <source>Store workspace settings and relative links to data files. Move linked data, including computational mesh descriptions and tables, together with the project.</source>
+        <translation>Сохранить настройки проекта и относительные ссылки на данные. При переносе проекта переместите вместе с ним связанные файлы, включая описания расчётных сеток и их таблицы.</translation>
     </message>
     <message>
         <location line="+5"/>
-        <source>Store bathymetry, the saved scenario, MC/DG overlays and other input files inside the project. Result packages remain external links. Use this to transfer the calculation setup without large result archives.</source>
-        <translation>Сохранить батиметрию, сценарий, слои MC/DG и другие входные данные внутри проекта. Пакеты результатов останутся внешними ссылками.</translation>
+        <source>Store bathymetry, saved scenarios, computational meshes and other input files inside the project. Result packages remain external links. Use this to transfer the calculation setup without large result archives.</source>
+        <translation>Сохранить батиметрию, сценарии, расчётные сетки и другие входные данные внутри проекта. Пакеты результатов останутся внешними ссылками. Этот режим подходит для переноса настроек расчёта без больших архивов результатов.</translation>
     </message>
     <message>
         <location line="+6"/>
-        <source>Store input data, MC/DG overlays and all connected result packages inside one project file. These datasets can be opened after their original files are removed. Saving and opening large projects may take time; both operations can be cancelled.</source>
-        <translation>Сохранить входные данные, слои MC/DG и все подключённые пакеты результатов в одном файле проекта. Данные будут доступны после удаления исходных файлов. Сохранение и открытие крупных проектов может занять время. Обе операции можно отменить.</translation>
+        <source>Store input data, computational meshes and all connected result packages inside one project file. These datasets can be opened after their original files are removed. Saving and opening large projects may take time; both operations can be cancelled.</source>
+        <translation>Сохранить входные данные, расчётные сетки и все подключённые пакеты результатов в одном файле проекта. Данные будут доступны после удаления исходных файлов. Сохранение и открытие крупных проектов может занять время. Обе операции можно отменить.</translation>
     </message>
 </context>
 <context>
@@ -12075,7 +12153,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
     </message>
     <message>
         <location line="+22"/>
-        <location filename="../src/ui/MainWindow.cpp" line="-2904"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-2921"/>
         <source>Cancel</source>
         <translation>Отмена</translation>
     </message>
@@ -12830,6 +12908,14 @@ Data: %1 / %2 MiB</source>
     </message>
 </context>
 <context>
+    <name>RunRequest</name>
+    <message>
+        <location filename="../src/model/RunRequest.cpp" line="+337"/>
+        <source>run request model identity is invalid</source>
+        <translation>Неверно указана модель в запросе на расчёт.</translation>
+    </message>
+</context>
+<context>
     <name>ScenarioAuthoringCoordinator</name>
     <message>
         <location filename="../src/ui/ScenarioAuthoringCoordinator.cpp" line="-11"/>
@@ -12942,7 +13028,7 @@ Data: %1 / %2 MiB</source>
         <translation>Не удалось подготовить изменения сценария.</translation>
     </message>
     <message>
-        <location line="+14"/>
+        <location line="+21"/>
         <source>An explicit owner-thread retirement registry is required.</source>
         <translation>Требуется реестр завершения операций в потоке владельца.</translation>
     </message>
@@ -14142,24 +14228,24 @@ X стыка вложенной сетки: %1
     <message>
         <location line="+52"/>
         <location line="+771"/>
-        <location line="+1449"/>
+        <location line="+1458"/>
         <source>Status: %1</source>
         <translation>Состояние: %1</translation>
     </message>
     <message>
-        <location line="-2204"/>
-        <location line="+2146"/>
+        <location line="-2213"/>
+        <location line="+2155"/>
         <source>Solver library:</source>
         <translation>Библиотека решателя:</translation>
     </message>
     <message>
-        <location line="-2142"/>
-        <location line="+2144"/>
+        <location line="-2151"/>
+        <location line="+2153"/>
         <source>Select a compatible solver library; preparation and viewing work without it...</source>
         <translation>Выберите совместимый решатель (для подготовки и просмотра не требуется)…</translation>
     </message>
     <message>
-        <location line="-2132"/>
+        <location line="-2141"/>
         <location line="+34"/>
         <source>Browse...</source>
         <translation>Обзор...</translation>
@@ -14234,12 +14320,12 @@ X стыка вложенной сетки: %1
     </message>
     <message>
         <location line="+10"/>
-        <location line="+2049"/>
+        <location line="+2058"/>
         <source>Queue Simulation</source>
         <translation>Поставить расчёт в очередь</translation>
     </message>
     <message>
-        <location line="-2044"/>
+        <location line="-2053"/>
         <source>Cancel</source>
         <translation>Отмена</translation>
     </message>
@@ -14961,7 +15047,7 @@ X стыка вложенной сетки: %1
         <translation>Состояние: готовим RunConfig из очереди…</translation>
     </message>
     <message>
-        <location line="+60"/>
+        <location line="+62"/>
         <source>Model changed</source>
         <translation>Модель изменилась</translation>
     </message>
@@ -15001,7 +15087,7 @@ X стыка вложенной сетки: %1
         <translation>Отменяем проверку модели…</translation>
     </message>
     <message>
-        <location line="+28"/>
+        <location line="+35"/>
         <source>These source import settings require a prepared canonical scenario for the CLI engine. Prepare the domain and save its scenario first.</source>
         <translation>Для этих настроек импорта источника данных решателю в режиме командной строки нужен подготовленный канонический сценарий. Сначала подготовьте расчётную область и сохраните её сценарий.</translation>
     </message>
@@ -15157,6 +15243,14 @@ X стыка вложенной сетки: %1
         <location filename="../src/solver/SolverDispatcher.cpp" line="+49"/>
         <source>Solver host received an invalid application storage context.</source>
         <translation>Процесс решателя получил недопустимые параметры хранилища приложения.</translation>
+    </message>
+</context>
+<context>
+    <name>SolverHostProtocol</name>
+    <message>
+        <location filename="../src/solver/SolverHostProtocol.cpp" line="+112"/>
+        <source>Host request model identity is invalid.</source>
+        <translation>Неверно указана модель в запросе к процессу решателя.</translation>
     </message>
 </context>
 <context>
@@ -15429,6 +15523,44 @@ Folders the user attached (use their reference):</translation>
         <location line="+1"/>
         <source>Open the result package «%1» and add its fields as layers.</source>
         <translation>Открыть пакет результатов «%1» и добавить его поля как слои.</translation>
+    </message>
+</context>
+<context>
+    <name>WorkspaceDocument</name>
+    <message>
+        <location filename="../src/model/WorkspaceDocument.cpp" line="+540"/>
+        <source>Register a separate source for this model. Another model uses the existing source.</source>
+        <translation>Зарегистрируйте для этой модели отдельный источник. Текущий источник используется другой моделью.</translation>
+    </message>
+    <message>
+        <location line="+885"/>
+        <source>workspace current model and execution terrain locators disagree</source>
+        <translation>Пути к рельефу текущей модели и к рельефу расчёта не совпадают.</translation>
+    </message>
+    <message>
+        <location line="-54"/>
+        <source>workspace.current_model_id does not identify a model</source>
+        <translation>В проекте отсутствует модель с указанным текущим идентификатором.</translation>
+    </message>
+    <message>
+        <location line="-19"/>
+        <source>workspace.models or current_model_id is invalid</source>
+        <translation>Некорректный список моделей или идентификатор текущей модели.</translation>
+    </message>
+    <message>
+        <location line="-363"/>
+        <source>Workspace model name, identity, terrain or folder is invalid.</source>
+        <translation>Недопустимое имя, идентификатор, путь к рельефу или папка модели.</translation>
+    </message>
+    <message>
+        <location line="-12"/>
+        <source>Workspace model count or current model is invalid.</source>
+        <translation>Недопустимое количество моделей или неверно указана текущая модель.</translation>
+    </message>
+    <message>
+        <location line="-499"/>
+        <source>A project must contain 1 to %1 models.</source>
+        <translation>В проекте должно быть от 1 до %1 моделей.</translation>
     </message>
 </context>
 <context>

@@ -2,6 +2,9 @@
 // project top left, the flat layer list of the active map under them, the
 // properties on the right, map windows in the centre, each with its own layers.
 #include "UiRetirementTestOwner.h"
+#include "LegacyWorkspaceJson.h"
+#include "ui/BuildingEditor.h"
+#include "ui/GaugePanel.h"
 
 #include "model/GridDataset.h"
 #include "model/ParameterSet.h"
@@ -31,13 +34,17 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsView>
+#include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMimeData>
 #include <QTabBar>
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QMenuBar>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -131,6 +138,13 @@ private slots:
     void secondMapWindowKeepsItsOwnLayers();
     void objectsAreDraggedFromTheTreeToMapsAndLists();
     void typeRootsAreFixedAndClassifyOlderDocuments();
+    void treeHomeCollapsesToSectionsAndScrollsToTop();
+    void treeAddUsesSectionAndFolderActions();
+    void modelSelectionSwitchesThePropertiesAndMapEditors();
+    void legacyMeshHasNeutralTreeLayersAndMenuNames();
+    void treeSearchKeepsAncestorsAndRestoresExpansion();
+    void treeHeaderSortsObjectsWithoutMovingSections();
+    void treeSectionCheckIsAnUndoableActiveMapEdit();
     void treeMenusTargetTheirFolderAndF2Renames();
     void treeDropLoadsByTypeAndChecksFoldersPerMap();
     void mapWindowsAreUndoneWithoutLosingEarlierEdits();
@@ -166,16 +180,45 @@ void MapWindowsWorkflowTests::typeRootsAreFixedAndClassifyOlderDocuments()
     tree.bind(&project, viewId);
     const QStringList names{
         QStringLiteral("Terrain (bathymetry)"), QStringLiteral("Calculation parameters"),
-        QStringLiteral("Calculation results"), QStringLiteral("MC/DG layers"),
-        QStringLiteral("Gauges"), QStringLiteral("Labels"), QStringLiteral("Buildings")};
-    QCOMPARE(tree.topLevelItemCount(), 8);
+        QStringLiteral("Calculation results"), QStringLiteral("Computational meshes"),
+        QStringLiteral("Gauges"), QStringLiteral("Labels"), QStringLiteral("Buildings"), QStringLiteral("Models")};
+    QCOMPARE(tree.topLevelItemCount(), names.size());
+    QCOMPARE(tree.iconSize(), QSize(16, 16));
+    QSet<qint64> sectionIcons;
+    const QByteArray emptyDocument = project.document().encode();
     for (int index = 0; index < names.size(); ++index) {
-        const auto* item = tree.topLevelItem(index);
-        QCOMPARE(item->text(0), names.at(index) + QStringLiteral(" (empty)"));
-        QCOMPARE(item->foreground(0).color(), tree.palette().color(QPalette::PlaceholderText));
+        auto* item = tree.topLevelItem(index);
+        QCOMPARE(item->text(0), names.at(index));
+        QCOMPARE(item->foreground(0).style(), Qt::NoBrush);
+        QVERIFY(!item->font(0).italic() && !item->font(0).bold());
+        QVERIFY(item->flags() & Qt::ItemIsEnabled);
+        QVERIFY(item->flags() & Qt::ItemIsUserCheckable);
+        QVERIFY(item->data(0, Qt::CheckStateRole).isValid());
+        QCOMPARE(item->checkState(0), Qt::Unchecked);
+        const QIcon icon = item->icon(0);
+        QVERIFY(!icon.isNull());
+        QCOMPARE(icon.pixmap(tree.iconSize(), 1.5).size(), QSize(24, 24));
+        sectionIcons.insert(icon.cacheKey());
+        if (index < names.size() - 1) {
+            QCOMPARE(item->childCount(), 0);
+            QCOMPARE(item->childIndicatorPolicy(), QTreeWidgetItem::DontShowIndicatorWhenChildless);
+            QVERIFY(!tree.model()->hasChildren(tree.indexFromItem(item)));
+            QCOMPARE(item->toolTip(0), QStringLiteral("No data. Open it with “+” or the context menu, or drag a file here."));
+        }
+        item->setCheckState(0, Qt::Checked);
+        QCOMPARE(item->checkState(0), Qt::Unchecked);
     }
-    QCOMPARE(tree.topLevelItem(7)->text(0), QStringLiteral("Model"));
-    QCOMPARE(tree.topLevelItem(7)->childCount(), 5);
+    QCOMPARE(sectionIcons.size(), names.size());
+    QCOMPARE(project.document().encode(), emptyDocument);
+    QVERIFY(!project.isDirty());
+    QCOMPARE(tree.topLevelItem(7)->childCount(), 1);
+    QCOMPARE(tree.topLevelItem(7)->child(0)->childCount(), 5);
+    QVERIFY(tree.topLevelItem(7)->child(0)->font(0).bold());
+    for (QTreeWidgetItemIterator it(&tree); *it; ++it) {
+        QVERIFY(!(*it)->text(0).contains(QStringLiteral("empty"), Qt::CaseInsensitive));
+        QVERIFY(!(*it)->text(0).contains(QStringLiteral("пусто"), Qt::CaseInsensitive));
+        QVERIFY(!(*it)->icon(0).isNull());
+    }
 
     // Schema-7 data in file/load order, with no persisted type nodes or folders.
     const auto par = root_.filePath(QStringLiteral("legacy.par"));
@@ -196,8 +239,456 @@ void MapWindowsWorkflowTests::typeRootsAreFixedAndClassifyOlderDocuments()
     QCOMPARE(TreeItem(&tree, QStringLiteral("parameters"))->parent(), tree.topLevelItem(1));
     QCOMPARE(TreeItem(&tree, QStringLiteral("annotations"))->parent(), tree.topLevelItem(5));
     for (const int index : {0, 1, 5}) QCOMPARE(tree.topLevelItem(index)->text(0), names.at(index));
+    for (QTreeWidgetItemIterator it(&tree); *it; ++it) QVERIFY(!(*it)->icon(0).isNull());
     QCOMPARE(reopened.document().encode(), before);
     QVERIFY(!reopened.isDirty());
+}
+
+void MapWindowsWorkflowTests::treeHomeCollapsesToSectionsAndScrollsToTop()
+{
+    const auto project = QSharedPointer<Project>::create();
+    const QString results = ProjectNode::TypeRootId(ProjectObjectType::Results);
+    const QString folder = project->createObjectFolder(results, QStringLiteral("Runs"));
+    QVERIFY(!folder.isEmpty());
+    for (int i = 0; i < 40; ++i)
+        QVERIFY(!project->createObjectFolder(folder, QStringLiteral("Run %1").arg(i)).isEmpty());
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.resize(1100, 720);
+    window.show();
+    auto* tree = window.objectTree_;
+    auto* home = window.findChild<QToolButton*>(QStringLiteral("objectTreeHome"));
+    QVERIFY(home && !home->icon().isNull());
+    QCOMPARE(home->toolTip(), QStringLiteral("Collapse to Sections"));
+    QVERIFY(ObjectNode(tree, results)->isExpanded());
+    QVERIFY(ObjectNode(tree, folder)->isExpanded());
+    QTRY_VERIFY(tree->verticalScrollBar()->maximum() > 0);
+    tree->scrollToBottom();
+    QVERIFY(tree->verticalScrollBar()->value() > 0);
+    const QByteArray before = project->document().encode();
+    QTest::mouseClick(home, Qt::LeftButton);
+    QCOMPARE(tree->verticalScrollBar()->value(), 0);
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) QVERIFY(!(*it)->isExpanded());
+    QCOMPARE(tree->topLevelItemCount(), 8);
+
+    auto* search = window.findChild<QLineEdit*>(QStringLiteral("objectTreeSearch"));
+    QVERIFY(search);
+    search->setText(QStringLiteral("Run 3"));
+    QVERIFY(tree->topLevelItem(0)->isHidden());
+    QVERIFY(ObjectNode(tree, results)->isExpanded());
+    QTest::mouseClick(home, Qt::LeftButton);
+    QVERIFY(search->text().isEmpty());
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        QVERIFY(!tree->topLevelItem(i)->isHidden());
+        QVERIFY(!tree->topLevelItem(i)->isExpanded());
+    }
+    QCOMPARE(project->document().encode(), before);
+}
+
+void MapWindowsWorkflowTests::treeAddUsesSectionAndFolderActions()
+{
+    const auto project = QSharedPointer<Project>::create();
+    const QString parameters = ProjectNode::TypeRootId(ProjectObjectType::Parameters);
+    const QString folder = project->createObjectFolder(parameters, QStringLiteral("Inputs"));
+    QVERIFY(!folder.isEmpty());
+    const QString par = root_.filePath(QStringLiteral("toolbar.par"));
+    QVERIFY(ParameterSet{}.saveToFile(par));
+    project->setParFilePath(par);
+    QVERIFY(project->moveObjects({QStringLiteral("parameters")}, folder));
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.resize(1100, 720);
+    window.show();
+    auto* tree = window.objectTree_;
+    auto* add = window.findChild<QToolButton*>(QStringLiteral("objectTreeAdd"));
+    QVERIFY(add && !add->icon().isNull());
+    // Test the signal without launching the native file chooser from MainWindow.
+    disconnect(tree, &ObjectTreeWidget::loadRequested, &window, nullptr);
+    QSignalSpy load(tree, &ObjectTreeWidget::loadRequested);
+    const struct { QString selected; QString target; bool open; bool folder; const char* place; } cases[] = {
+        {ProjectNode::TypeRootId(ProjectObjectType::Terrain), {}, true, true, nullptr},
+        {parameters, {}, true, true, nullptr},
+        {ProjectNode::TypeRootId(ProjectObjectType::Results), {}, true, true, nullptr},
+        {ProjectNode::TypeRootId(ProjectObjectType::Hybrid), {}, true, true, nullptr},
+        {ProjectNode::TypeRootId(ProjectObjectType::Gauges), {}, false, true, "Place Gauge"},
+        {ProjectNode::TypeRootId(ProjectObjectType::Labels), {}, false, true, "Add Label"},
+        {ProjectNode::TypeRootId(ProjectObjectType::Buildings), {}, false, true, nullptr},
+        {ProjectNode::ModelFolderId, {}, false, true, nullptr},
+        {folder, {}, true, true, nullptr},
+        {QStringLiteral("parameters"), parameters, true, true, nullptr},
+        {ProjectNode::ModelObjectId(project->currentModelId(), ProjectNode::DomainId), ProjectNode::ModelFolderId, false, false, "Copy Model"},
+    };
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, tree, [] {
+        if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) dialog->reject();
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) menu->close();
+    });
+    for (const auto& test : cases) {
+        auto* item = ObjectNode(tree, test.selected);
+        QVERIFY(item);
+        tree->setCurrentItem(item);
+        bool menuMatches = false;
+        QTimer::singleShot(0, tree, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            QAction* open = nullptr;
+            QAction* create = nullptr;
+            QAction* place = nullptr;
+            for (auto* action : menu->actions()) {
+                if (action->text() == QStringLiteral("Open Data…")) open = action;
+                if (action->text() == QStringLiteral("New Folder...")) create = action;
+                if (test.place && action->text() == QLatin1String(test.place)) place = action;
+            }
+            const bool modelMenu = test.selected == ProjectNode::ModelFolderId || test.target == ProjectNode::ModelFolderId;
+            menuMatches = (modelMenu ? !open : open && open->isEnabled() == test.open) &&
+                (create && create->isEnabled()) == test.folder && (!test.place || (place && place->isEnabled()));
+            QAction* trigger = test.open ? open : modelMenu ? nullptr : place;
+            if (trigger) QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(trigger).center());
+            else menu->close();
+        });
+        watchdog.start(1000);
+        QTest::mouseClick(add, Qt::LeftButton);
+        watchdog.stop();
+        QVERIFY2(menuMatches, qPrintable(test.selected));
+        if (test.open || (test.place && test.target != ProjectNode::ModelFolderId)) {
+            QCOMPARE(load.count(), 1);
+            QCOMPARE(load.takeFirst(), (QList<QVariant>{test.target.isEmpty() ? test.selected : test.target, QStringList{}}));
+        } else {
+            QCOMPARE(load.count(), 0);
+        }
+    }
+
+    tree->setCurrentItem(ObjectNode(tree, folder));
+    QTimer::singleShot(0, tree, [tree] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        for (auto* action : menu->actions()) {
+            if (action->text() != QStringLiteral("New Folder...")) continue;
+            QTimer::singleShot(0, tree, [] {
+                if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                    dialog->setTextValue(QStringLiteral("Nested input"));
+                    dialog->accept();
+                }
+            });
+            QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
+            return;
+        }
+        menu->close();
+    });
+    watchdog.start(1000);
+    QTest::mouseClick(add, Qt::LeftButton);
+    watchdog.stop();
+    const QString created = tree->currentNodeId();
+    const auto* layer = project->document().layer(created);
+    QVERIFY(layer);
+    QCOMPARE(layer->name, QStringLiteral("Nested input"));
+    QCOMPARE(layer->parentId, folder);
+    QVERIFY(project->undo());
+    QVERIFY(!project->document().layer(created));
+}
+
+void MapWindowsWorkflowTests::modelSelectionSwitchesThePropertiesAndMapEditors()
+{
+    MainWindow* created = nullptr;
+    const auto project = makeProject(&created);
+    std::unique_ptr<MainWindow> window(created);
+    QVERIFY(project);
+    auto* tree = window->objectTree_;
+    const auto first = project->currentModelId();
+    const auto folder = project->createObjectFolder(ProjectNode::ModelFolderId, QStringLiteral("Alternatives"));
+    QTRY_VERIFY(ObjectNode(tree, folder));
+    auto* add = window->findChild<QToolButton*>(QStringLiteral("objectTreeAdd"));
+    QVERIFY(add);
+    tree->setCurrentItem(ObjectNode(tree, first));
+    bool lastProtected = false;
+    QTimer::singleShot(0, tree, [&] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            for (auto* action : menu->actions())
+                if (action->text() == QStringLiteral("Delete"))
+                    lastProtected = !action->isEnabled() && action->toolTip().contains(QStringLiteral("at least one model"));
+            menu->close();
+        }
+    });
+    QTest::mouseClick(add, Qt::LeftButton);
+    QVERIFY(lastProtected);
+    tree->setCurrentItem(ObjectNode(tree, folder));
+    QTimer::singleShot(0, tree, [] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            for (auto* action : menu->actions()) if (action->text() == QStringLiteral("New Model")) {
+                QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
+                return;
+            }
+            menu->close();
+        }
+    });
+    QTest::mouseClick(add, Qt::LeftButton);
+    QCOMPARE(project->models().size(), 2);
+    const auto second = project->currentModelId();
+    QVERIFY(second != first);
+    QCOMPARE(project->document().currentModel().parentId, folder);
+    tree->setCurrentItem(ObjectNode(tree, first));
+
+    BuildingModel building;
+    building.id = "house";
+    building.name = "House";
+    building.horizontalCrs = "LOCAL_METRES";
+    building.verticalDatum = "MSL";
+    building.footprint = {{0, 0}, {2, 0}, {2, 1}, {0, 1}};
+    QVERIFY(window->buildingEditor_->addBuilding(building));
+    QVERIFY(window->gaugePanel_->addPoint(0.5, 0.5));
+    const auto oldGauges = project->document().gauges();
+
+    tree->setCurrentItem(ObjectNode(tree, ProjectNode::ModelObjectId(second, ProjectNode::BuildingsId)));
+    QCOMPARE(project->currentModelId(), second);
+    QVERIFY(ObjectNode(tree, second)->font(0).bold());
+    QVERIFY(!ObjectNode(tree, first)->font(0).bold());
+    QCOMPARE(window->propertiesPage(), MainWindow::PropertiesPage::Buildings);
+    QVERIFY(project->modelDraft().buildings.isEmpty());
+    QVERIFY(window->gaugePanel_->points().isEmpty());
+    building.name = QStringLiteral("Second House");
+    QVERIFY(window->buildingEditor_->addBuilding(building));
+    QCOMPARE(project->modelDraft().buildings.front().name, building.name);
+
+    tree->setCurrentItem(ObjectNode(tree, ProjectNode::ModelObjectId(second, ProjectNode::GaugesId)));
+    QCOMPARE(window->propertiesPage(), MainWindow::PropertiesPage::Gauges);
+    auto* viewport = MapViewport(window->gridViewer_);
+    QVERIFY(viewport);
+    auto* map = qobject_cast<QGraphicsView*>(viewport->parentWidget());
+    QVERIFY(map);
+    window->gridViewer_->mapTools()->startGaugePlacement();
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, map->mapFromScene(QPointF(1.5, 1.5)));
+    QTRY_COMPARE(project->document().gauges().size(), 1);
+    QVERIFY(project->document().gauges() != oldGauges);
+
+    auto* firstItem = ObjectNode(tree, first);
+    QVERIFY(firstItem);
+    std::unique_ptr<QMimeData> move(tree->mimeData({firstItem}));
+    auto* target = ObjectNode(tree, folder);
+    QVERIFY(target && move);
+    tree->scrollToItem(target);
+    QVERIFY(DragAndDrop(tree->viewport(), tree->visualItemRect(target).center(), move.get()));
+    QCOMPARE(project->document().model(first)->parentId, folder);
+
+    tree->setCurrentItem(ObjectNode(tree, ProjectNode::ModelObjectId(first, ProjectNode::GaugesId)));
+    QCOMPARE(project->currentModelId(), first);
+    QCOMPARE(window->gaugePanel_->points(), oldGauges);
+    QCOMPARE(project->modelDraft().buildings.front().name, QStringLiteral("House"));
+    QCOMPARE(project->document().model(second)->draft.buildings.front().name, QStringLiteral("Second House"));
+
+    tree->setCurrentItem(ObjectNode(tree, first));
+    QTimer::singleShot(0, tree, [] {
+        if (auto* editor = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+            editor->setTextValue(QStringLiteral("Reference Model"));
+            editor->accept();
+        }
+    });
+    QTest::keyClick(tree, Qt::Key_F2);
+    QCOMPARE(project->document().model(first)->name, QStringLiteral("Reference Model"));
+}
+
+void MapWindowsWorkflowTests::legacyMeshHasNeutralTreeLayersAndMenuNames()
+{
+    const auto source = root_.filePath(QStringLiteral("old-mesh.json"));
+    QVERIFY(Write(source, R"({"format":"nsktsh-hybrid-overlay","version":1,"title":"S7 Japan Sea","grid":{"rows":2,"columns":2,"dx_m":1,"dy_m":1},"strips":[{"begin":0,"end":2,"method":"MC"}]})"));
+    Project before;
+    const auto terrain = root_.filePath(QStringLiteral("mesh.asc"));
+    QVERIFY(Write(terrain, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n-1 -2\n-3 -4\n"));
+    before.setBathymetryPath(terrain);
+    const auto group = before.addMapOverlayLayers(source, QStringLiteral("MC/DG: S7 Japan Sea"));
+    QVERIFY(!group.isEmpty());
+    auto legacy = QJsonDocument::fromJson(before.document().encode()).object();
+    DropSchemaEightFields(legacy);
+    legacy.insert(QStringLiteral("schema_version"), 7);
+    auto layers = legacy.value(QStringLiteral("layers")).toArray();
+    for (auto index = 0; index < layers.size(); ++index) {
+        auto layer = layers[index].toObject();
+        if (layer.value("dataset_id") == MapOverlayRole::HybridLines) layer.insert("name", "Lines (MC / DG)");
+        if (layer.value("dataset_id") == MapOverlayRole::HybridField) layer.insert("name", "DG field on its triangles");
+        if (layer.value("dataset_id") == MapOverlayRole::HybridMesh) layer.insert("name", "DG mesh");
+        if (layer.value("dataset_id") == MapOverlayRole::HybridGrid) layer.insert("name", "MC grid");
+        layers[index] = layer;
+    }
+    legacy.insert(QStringLiteral("layers"), layers);
+    const auto path = root_.filePath(QStringLiteral("old-mesh.tsunamiproj"));
+    QVERIFY(Write(path, QJsonDocument(legacy).toJson()));
+    auto project = QSharedPointer<Project>::create();
+    QString error;
+    QVERIFY2(project->loadProject(path, &error), qPrintable(error));
+    QCOMPARE(project->document().layer(group)->name, QStringLiteral("S7 Japan Sea"));
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.show();
+    QTRY_COMPARE(window.gridViewer_->hybridOverlayPath(), source);
+    auto* mesh = ObjectNode(window.objectTree_, group);
+    QVERIFY(mesh);
+    QCOMPARE(mesh->text(0), QStringLiteral("S7 Japan Sea"));
+    QCOMPARE(mesh->child(0)->text(0), QStringLiteral("Subdomain boundaries"));
+    const auto neutral = [](const QString& name) {
+        return !name.contains(QStringLiteral("MC/DG"), Qt::CaseInsensitive) &&
+            !name.contains(QStringLiteral("MC / DG"), Qt::CaseInsensitive) &&
+            !name.contains(QStringLiteral("DG field"), Qt::CaseInsensitive);
+    };
+    for (auto* tree : window.findChildren<QTreeWidget*>())
+        for (QTreeWidgetItemIterator it(tree); *it; ++it)
+            QVERIFY2(neutral((*it)->text(0)), qPrintable((*it)->text(0)));
+    for (auto* list : window.findChildren<QListWidget*>())
+        for (int i = 0; i < list->count(); ++i)
+            QVERIFY2(neutral(list->item(i)->text()), qPrintable(list->item(i)->text()));
+    bool foundOpen = false;
+    for (auto* action : window.findChildren<QAction*>()) {
+        QVERIFY2(neutral(action->text()), qPrintable(action->text()));
+        foundOpen |= action->text() == QStringLiteral("Open Computational Mesh...");
+    }
+    QVERIFY(foundOpen);
+    bool foundRemove = false;
+    bool neutralMenu = true;
+    QTimer::singleShot(0, window.objectTree_, [&] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            for (auto* action : menu->actions()) {
+                foundRemove |= action->text() == QStringLiteral("Remove Computational Mesh");
+                neutralMenu &= neutral(action->text());
+            }
+            menu->close();
+        }
+    });
+    window.objectTree_->scrollToItem(mesh);
+    emit window.objectTree_->customContextMenuRequested(window.objectTree_->visualItemRect(mesh).center());
+    QVERIFY(foundRemove);
+    QVERIFY(neutralMenu);
+}
+
+void MapWindowsWorkflowTests::treeSearchKeepsAncestorsAndRestoresExpansion()
+{
+    const auto project = QSharedPointer<Project>::create();
+    const QString results = ProjectNode::TypeRootId(ProjectObjectType::Results);
+    const QString region = project->createObjectFolder(results, QStringLiteral("Region"));
+    const QString harbor = project->createObjectFolder(region, QStringLiteral("Harbor"));
+    const QString offshore = project->createObjectFolder(region, QStringLiteral("Offshore"));
+    QVERIFY(!region.isEmpty() && !harbor.isEmpty() && !offshore.isEmpty());
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.show();
+    auto* tree = window.objectTree_;
+    auto* search = window.findChild<QLineEdit*>(QStringLiteral("objectTreeSearch"));
+    QVERIFY(search);
+    QCOMPARE(search->placeholderText(), QStringLiteral("Search"));
+    tree->setCurrentItem(ObjectNode(tree, harbor));
+    ObjectNode(tree, offshore)->setSelected(true);
+    ObjectNode(tree, results)->setExpanded(false);
+    ObjectNode(tree, region)->setExpanded(true);
+    QVERIFY(ObjectNode(tree, ProjectNode::ModelFolderId)->isExpanded());
+    QTest::keyClicks(search, QStringLiteral("hArB"));
+    QVERIFY(!ObjectNode(tree, results)->isHidden());
+    QVERIFY(ObjectNode(tree, results)->isExpanded());
+    QVERIFY(!ObjectNode(tree, region)->isHidden());
+    QVERIFY(ObjectNode(tree, region)->isExpanded());
+    QVERIFY(!ObjectNode(tree, harbor)->isHidden());
+    QVERIFY(ObjectNode(tree, offshore)->isHidden());
+    QVERIFY(ObjectNode(tree, ProjectNode::ModelFolderId)->isHidden());
+
+    // A rebuild must preserve the unfiltered expansion and selection, including hidden rows.
+    QVERIFY(project->renameObjectFolder(offshore, QStringLiteral("Harbor East")));
+    QTRY_COMPARE(ObjectNode(tree, offshore)->text(0), QStringLiteral("Harbor East"));
+    QVERIFY(!ObjectNode(tree, offshore)->isHidden());
+    search->setText(QStringLiteral("no such folder"));
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) QVERIFY(tree->topLevelItem(i)->isHidden());
+
+    search->clear();
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) QVERIFY(!(*it)->isHidden());
+    QVERIFY(!ObjectNode(tree, results)->isExpanded());
+    QVERIFY(ObjectNode(tree, region)->isExpanded());
+    QVERIFY(ObjectNode(tree, ProjectNode::ModelFolderId)->isExpanded());
+    QCOMPARE(tree->currentNodeId(), harbor);
+    QVERIFY(ObjectNode(tree, harbor)->isSelected());
+    QVERIFY(ObjectNode(tree, offshore)->isSelected());
+}
+
+void MapWindowsWorkflowTests::treeHeaderSortsObjectsWithoutMovingSections()
+{
+    const auto project = QSharedPointer<Project>::create();
+    const QString results = ProjectNode::TypeRootId(ProjectObjectType::Results);
+    const QString zulu = project->createObjectFolder(results, QStringLiteral("Zulu"));
+    const QString alpha = project->createObjectFolder(results, QStringLiteral("Alpha"));
+    QVERIFY(!zulu.isEmpty() && !alpha.isEmpty());
+    QVERIFY(!project->createObjectFolder(zulu, QStringLiteral("West")).isEmpty());
+    QVERIFY(!project->createObjectFolder(zulu, QStringLiteral("East")).isEmpty());
+    MainWindow window(project, {}, nullptr, retirement_.coordinator());
+    window.show();
+    auto* tree = window.objectTree_;
+    auto* header = tree->header();
+    QVERIFY(header->isVisible());
+    QCOMPARE(tree->headerItem()->text(0), QStringLiteral("Name"));
+    const auto sections = [tree] {
+        QStringList names;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) names.append(tree->topLevelItem(i)->text(0));
+        return names;
+    };
+    const auto childNames = [](const QTreeWidgetItem* parent) {
+        QStringList names;
+        for (int i = 0; i < parent->childCount(); ++i) names.append(parent->child(i)->text(0));
+        return names;
+    };
+    const QStringList original = sections();
+    const auto* section = ObjectNode(tree, results);
+    const auto* folder = ObjectNode(tree, zulu);
+    tree->setCurrentItem(ObjectNode(tree, alpha));
+    QCOMPARE(childNames(section), (QStringList{QStringLiteral("Zulu"), QStringLiteral("Alpha")}));
+    QCOMPARE(childNames(folder), (QStringList{QStringLiteral("West"), QStringLiteral("East")}));
+    const QByteArray before = project->document().encode();
+    QTest::mouseClick(header->viewport(), Qt::LeftButton);
+    QCOMPARE(sections(), original);
+    QVERIFY(header->isSortIndicatorShown());
+    QCOMPARE(header->sortIndicatorOrder(), Qt::AscendingOrder);
+    QCOMPARE(childNames(section), (QStringList{QStringLiteral("Alpha"), QStringLiteral("Zulu")}));
+    QCOMPARE(childNames(folder), (QStringList{QStringLiteral("East"), QStringLiteral("West")}));
+    QTest::mouseClick(header->viewport(), Qt::LeftButton);
+    QCOMPARE(sections(), original);
+    QCOMPARE(header->sortIndicatorOrder(), Qt::DescendingOrder);
+    QCOMPARE(childNames(section), (QStringList{QStringLiteral("Zulu"), QStringLiteral("Alpha")}));
+    QCOMPARE(childNames(folder), (QStringList{QStringLiteral("West"), QStringLiteral("East")}));
+    QCOMPARE(project->document().encode(), before);
+    QCOMPARE(tree->currentNodeId(), alpha);
+    QVERIFY(!project->createObjectFolder(results, QStringLiteral("Beta")).isEmpty());
+    QTRY_COMPARE(childNames(ObjectNode(tree, results)),
+                 (QStringList{QStringLiteral("Zulu"), QStringLiteral("Beta"), QStringLiteral("Alpha")}));
+    QCOMPARE(sections(), original);
+    QCOMPARE(tree->currentNodeId(), alpha);
+}
+
+void MapWindowsWorkflowTests::treeSectionCheckIsAnUndoableActiveMapEdit()
+{
+    MainWindow* created = nullptr;
+    const auto project = makeProject(&created);
+    std::unique_ptr<MainWindow> window(created);
+    QVERIFY(project);
+    auto* tree = window->objectTree_;
+    const QString viewId = tree->viewId();
+    const QString other = project->addView(QStringLiteral("section-other"), QStringLiteral("Other"));
+    QVERIFY(!other.isEmpty());
+    const QString root = ProjectNode::TypeRootId(ProjectObjectType::Terrain);
+    const QString terrain = QStringLiteral("bathymetry");
+    const QString shore = WorkspaceDocument::ShorelineLayerId;
+    QTRY_COMPARE(ObjectNode(tree, root)->checkState(0), Qt::Checked);
+    TreeItem(tree, shore)->setCheckState(0, Qt::Unchecked);
+    QTRY_COMPARE(ObjectNode(tree, root)->checkState(0), Qt::PartiallyChecked);
+    auto* search = window->findChild<QLineEdit*>(QStringLiteral("objectTreeSearch"));
+    QVERIFY(search);
+    // Filtering must not change which layers the section controls.
+    search->setText(TreeItem(tree, shore)->text(0));
+    tree->setCurrentItem(ObjectNode(tree, root));
+    const QByteArray before = project->document().encode();
+    QTest::keyClick(tree, Qt::Key_Space);
+    QCOMPARE(ObjectNode(tree, root)->checkState(0), Qt::Unchecked);
+    QVERIFY(!State(*project, viewId, terrain)->visible);
+    QVERIFY(!State(*project, viewId, shore)->visible);
+    QVERIFY(State(*project, other, terrain)->visible);
+    QVERIFY(State(*project, other, shore)->visible);
+    QVERIFY(project->undo());
+    QCOMPARE(project->document().encode(), before);
+    QTRY_COMPARE(ObjectNode(tree, root)->checkState(0), Qt::PartiallyChecked);
+    search->clear();
+    ObjectNode(tree, root)->setCheckState(0, Qt::Unchecked);
+    ObjectNode(tree, root)->setCheckState(0, Qt::Checked);
+    QCOMPARE(ObjectNode(tree, root)->checkState(0), Qt::Checked);
+    QVERIFY(State(*project, viewId, terrain)->visible);
+    QVERIFY(State(*project, viewId, shore)->visible);
 }
 
 void MapWindowsWorkflowTests::treeMenusTargetTheirFolderAndF2Renames()
@@ -225,7 +716,7 @@ void MapWindowsWorkflowTests::treeMenusTargetTheirFolderAndF2Renames()
             auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
             if (!menu) return;
             for (auto* action : menu->actions()) {
-                if (action->text() != QStringLiteral("Open Result Package...")) continue;
+                if (action->text() != QStringLiteral("Open Data…")) continue;
                 actionFound = true;
                 QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
                 return;
@@ -442,8 +933,8 @@ void MapWindowsWorkflowTests::objectTreeShowsDerivedOverlaysAndChecksTheMap()
     const QString second = root_.filePath(QStringLiteral("second-mcdg.json"));
     QVERIFY(Write(first, "{}") && Write(second, "{}"));
     QString error;
-    QVERIFY2(!project->addMapOverlayLayers(first, QStringLiteral("MC/DG: first"), &error).isEmpty(), qPrintable(error));
-    QVERIFY2(!project->addMapOverlayLayers(second, QStringLiteral("MC/DG: second"), &error).isEmpty(), qPrintable(error));
+    QVERIFY2(!project->addMapOverlayLayers(first, QStringLiteral("first"), &error).isEmpty(), qPrintable(error));
+    QVERIFY2(!project->addMapOverlayLayers(second, QStringLiteral("second"), &error).isEmpty(), qPrintable(error));
     const auto linesOf = [&project](const QString& path) {
         for (const WorkspaceLayerData& layer : project->layers())
             if (layer.datasetId == MapOverlayRole::HybridLines && QFileInfo(layer.sourcePath) == QFileInfo(path)) return layer.id;
@@ -669,7 +1160,7 @@ void MapWindowsWorkflowTests::objectsAreDraggedFromTheTreeToMapsAndLists()
     QCOMPARE(node(WorkspaceDocument::ComputationalGridLayerId)->kind, ProjectNodeKind::DerivedOverlay);
     QVERIFY(node(WorkspaceDocument::ComputationalGridLayerId)->drawable);
     QVERIFY(!node(QStringLiteral("parameters"))->drawable);   // the parameter file is not drawn itself
-    QCOMPARE(node(ProjectNode::DomainId)->parentId, ProjectNode::ModelFolderId);
+    QCOMPARE(node(ProjectNode::ModelObjectId(project->currentModelId(), ProjectNode::DomainId))->parentId, project->currentModelId());
     auto* parameters = TreeItem(tree, QStringLiteral("parameters"));
     QVERIFY(parameters->flags() & Qt::ItemIsDragEnabled);
     std::unique_ptr<QMimeData> parameterDrag(tree->mimeData({parameters}));

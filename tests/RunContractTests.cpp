@@ -10,6 +10,7 @@
 #include "model/RunnerProcessControl.h"
 #include "model/TerminalRunManifest.h"
 #include "model/WorkspaceDocument.h"
+#include "LegacyWorkspaceJson.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -473,6 +474,7 @@ void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
         }
         // A schema 6 document has no styles and no overlay layers: it still opens.
         QJsonObject older = QJsonDocument::fromJson(encoded).object();
+        DropSchemaEightFields(older);
         older.insert(QStringLiteral("schema_version"), 6);
         QJsonArray olderLayers;
         for (const auto& value : older.value(QStringLiteral("layers")).toArray())
@@ -551,6 +553,7 @@ void RunContractTests::workspaceDocumentIsStrictVersionedAndMultiView()
         }
         versionOne.insert(QStringLiteral("views"), views);
     }
+    DropSchemaEightFields(versionOne);
     versionOne.insert(QStringLiteral("schema_version"), 1);
     versionOne.remove(QStringLiteral("scenario_draft"));
     versionOne.remove(QStringLiteral("model_draft"));

@@ -151,13 +151,13 @@ public:
     void setOverlayOrder(const QHash<QString, double>& order);
     bool showShoreline() const { return showShoreline_; }
 
-    // Combined MC/DG computation overlay and its toggles.
+    // Computational mesh and its toggles.
     void setHybridOverlay(std::shared_ptr<const HybridOverlay> overlay);
     std::shared_ptr<const HybridOverlay> hybridOverlay() const { return hybridOverlay_; }
     void setShowStrips(bool show);
     void setShowDgMesh(bool show);
     void setShowCellGrid(bool show);
-    // The DG field on its own triangles, coloured with `palette` on low..high.
+    // The element field on the unstructured mesh, coloured with `palette` on low..high.
     void setShowDgField(bool show);
     void setDgFieldPalette(const QString& palette, double low, double high);
     bool showStrips() const { return showStrips_; }

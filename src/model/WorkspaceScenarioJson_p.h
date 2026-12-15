@@ -25,7 +25,7 @@ inline bool Fail(QString* error, const QString& message)
 inline bool Shape(const QJsonValue& value, int maximumDepth, QString* error = nullptr,
                   qsizetype maximumCharacters = MaximumCharacters)
 {
-    if (maximumDepth < 0 || maximumDepth > MaximumDepth || maximumCharacters < 0)
+    if (maximumDepth < 0 || maximumDepth > MaximumDepth + 2 || maximumCharacters < 0)
         return Fail(error, QStringLiteral("JSON shape admission has invalid bounds."));
     struct Pending { QJsonValue value; int depth; };
     QVector<Pending> pending{{value, 0}};

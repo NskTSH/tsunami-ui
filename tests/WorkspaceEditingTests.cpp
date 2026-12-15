@@ -142,7 +142,12 @@ private slots:
     void metadataChoosesPrimaryAndLabelsCoastalAndTemporalLayers();
     void buildingGeometryEditsSignalUndoAndPersistWithoutStripping();
     void typedFoldersRoundTripAndEditInSingleUndoSteps();
+    void modelFoldersUseTheWorkspaceHistoryAndStorage();
     void aFolderOnlyShowsOneHybridOverlayPerMap();
+    void modelsCopySwitchAndUseUndo();
+    void multipleModelsRoundTrip_data();
+    void multipleModelsRoundTrip();
+    void modelCountIsBounded();
 };
 
 void WorkspaceEditingTests::typedFoldersRoundTripAndEditInSingleUndoSteps()
@@ -201,7 +206,7 @@ void WorkspaceEditingTests::typedFoldersRoundTripAndEditInSingleUndoSteps()
     const auto path = root.filePath(QStringLiteral("folders.tsunamiproj"));
     QString error;
     QVERIFY2(project.saveProject(path, &error), qPrintable(error));
-    QCOMPARE(QJsonDocument::fromJson(snapshot()).object().value(QStringLiteral("schema_version")).toInt(), 7);
+    QCOMPARE(QJsonDocument::fromJson(snapshot()).object().value(QStringLiteral("schema_version")).toInt(), WorkspaceDocument::CurrentSchemaVersion);
     QVERIFY(!snapshot().contains("@objects/"));
     Project reopened;
     QVERIFY2(reopened.loadProject(path, &error), qPrintable(error));
@@ -212,6 +217,174 @@ void WorkspaceEditingTests::typedFoldersRoundTripAndEditInSingleUndoSteps()
     const auto* view = reopened.view(reopened.views().front().id);
     for (const auto& state : view->layers)
         if (state.layerId == first || state.layerId == nested) QVERIFY(!state.visible);
+}
+
+void WorkspaceEditingTests::modelFoldersUseTheWorkspaceHistoryAndStorage()
+{
+    QTemporaryDir root;
+    Project project;
+    const QByteArray before = project.document().encode();
+    const QString folder = project.createObjectFolder(ProjectNode::ModelFolderId, QStringLiteral("Review"));
+    QVERIFY(!folder.isEmpty());
+    QVERIFY(project.undo());
+    QCOMPARE(project.document().encode(), before);
+    QVERIFY(project.redo());
+
+    const QString nested = project.createObjectFolder(folder, QStringLiteral("Drafts"));
+    QVERIFY(!nested.isEmpty());
+    const QString path = root.filePath(QStringLiteral("model-folders.tsunamiproj"));
+    QString error;
+    QVERIFY2(project.saveProject(path, &error), qPrintable(error));
+    Project reopened;
+    QVERIFY2(reopened.loadProject(path, &error, true), qPrintable(error));
+    const auto nodes = ProjectNode::Collect(reopened, reopened.views().front().id);
+    const auto parentOf = [&nodes](const QString& id) {
+        const auto node = std::find_if(nodes.cbegin(), nodes.cend(), [&id](const ProjectNode& entry) {
+            return entry.id == id;
+        });
+        return node == nodes.cend() ? QString{} : node->parentId;
+    };
+    QCOMPARE(parentOf(folder), ProjectNode::ModelFolderId);
+    QCOMPARE(parentOf(nested), folder);
+    QCOMPARE(parentOf(reopened.currentModelId()), ProjectNode::ModelFolderId);
+    QCOMPARE(parentOf(ProjectNode::ModelObjectId(reopened.currentModelId(), ProjectNode::ScenarioId)), reopened.currentModelId());
+}
+
+void WorkspaceEditingTests::modelsCopySwitchAndUseUndo()
+{
+    Project project;
+    const auto first = project.currentModelId();
+    QVERIFY(!project.removeModel(first));
+    auto draft = project.modelDraft();
+    draft.rfProfile.applicationBasis = QStringLiteral("Reference site");
+    QVERIFY(project.setModelDraft(draft));
+    QVERIFY(project.setGauges({{QStringLiteral("first"), 1, 2}}));
+    auto baseline = project.document().encode();
+    const auto fresh = project.addModel();
+    QVERIFY(!fresh.isEmpty());
+    QCOMPARE(project.models().size(), 2);
+    QCOMPARE(project.document().model(fresh)->name, QStringLiteral("Model 2"));
+    QVERIFY(project.undo());
+    QCOMPARE(project.document().encode(), baseline);
+    QVERIFY(project.redo());
+    QVERIFY(project.document().model(fresh));
+
+    QSignalSpy switches(&project, &Project::currentModelChanged);
+    QSignalSpy history(&project, &Project::historyChanged);
+    QVERIFY(project.setCurrentModel(fresh));
+    QCOMPARE(switches.count(), 1);
+    QCOMPARE(history.count(), 0);
+    QVERIFY(project.modelDraft().rfProfile.applicationBasis.isEmpty());
+    QVERIFY(project.document().gauges().isEmpty());
+    QVERIFY(project.setCurrentModel(first));
+    QCOMPARE(project.modelDraft().fingerprint(), draft.fingerprint());
+
+    const auto copy = project.copyModel(first);
+    QVERIFY(!copy.isEmpty());
+    QCOMPARE(project.document().model(copy)->name, QStringLiteral("Model 1 (copy)"));
+    QVERIFY(project.undo());
+    QVERIFY(!project.document().model(copy));
+    QVERIFY(project.redo());
+    QVERIFY(project.setCurrentModel(copy));
+    QCOMPARE(project.document().gauges(), project.document().model(first)->gauges);
+    QCOMPARE(project.modelDraft().fingerprint(), draft.fingerprint());
+    draft.rfProfile.applicationBasis = QStringLiteral("Alternative site");
+    QVERIFY(project.setModelDraft(draft));
+    QVERIFY(project.document().model(first)->draft.fingerprint() != draft.fingerprint());
+
+    QVERIFY(!project.renameModel(copy, QStringLiteral("Model 2")));
+    QVERIFY(project.renameModel(copy, QStringLiteral("Alternative")));
+    QVERIFY(project.undo());
+    QCOMPARE(project.document().model(copy)->name, QStringLiteral("Model 1 (copy)"));
+    QVERIFY(project.redo());
+    const auto folder = project.createObjectFolder(ProjectNode::ModelFolderId, QStringLiteral("Alternatives"));
+    QVERIFY(project.moveObjects({copy}, folder));
+    QCOMPARE(project.document().model(copy)->parentId, folder);
+    QVERIFY(project.undo());
+    QVERIFY(project.document().model(copy)->parentId.isEmpty());
+    QVERIFY(project.redo());
+    QVERIFY(project.deleteObjectFolder(folder));
+    QVERIFY(project.document().model(copy)->parentId.isEmpty());
+    QVERIFY(project.undo());
+    QCOMPARE(project.document().model(copy)->parentId, folder);
+    QVERIFY(project.removeModel(copy));
+    QVERIFY(!project.document().model(copy));
+    QCOMPARE(project.currentModelId(), first);
+    QVERIFY(project.undo());
+    QVERIFY(project.document().model(copy));
+    QVERIFY(project.redo());
+    QVERIFY(!project.document().model(copy));
+}
+
+void WorkspaceEditingTests::multipleModelsRoundTrip_data()
+{
+    QTest::addColumn<bool>("archive");
+    QTest::newRow("JSON") << false;
+    QTest::newRow("HDF5") << true;
+}
+
+void WorkspaceEditingTests::multipleModelsRoundTrip()
+{
+    QFETCH(bool, archive);
+    QTemporaryDir root;
+    Project project;
+    const auto first = project.currentModelId();
+    auto firstDraft = project.modelDraft();
+    firstDraft.rfProfile.applicationBasis = QStringLiteral("First model");
+    const auto source = root.filePath(QStringLiteral("inactive.asc"));
+    QVERIFY(Write(source, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n-1 -2\n-3 -4\n"));
+    project.setBathymetryPath(source);
+    QVERIFY(project.setModelDraft(firstDraft));
+    QVERIFY(project.setGauges({{QStringLiteral("first"), 1, 2}}));
+    const auto folder = project.createObjectFolder(ProjectNode::ModelFolderId, QStringLiteral("Alternatives"));
+    const auto second = project.addModel(folder);
+    QVERIFY(project.setCurrentModel(second));
+    const auto alternate = root.filePath(QStringLiteral("active.asc"));
+    QVERIFY(Write(alternate, "ncols 2\nnrows 2\nxllcorner 1\nyllcorner 1\ncellsize 1\nNODATA_value -9999\n-4 -3\n-2 -1\n"));
+    project.setBathymetryPath(alternate);
+    auto secondDraft = project.modelDraft();
+    secondDraft.rfProfile.applicationBasis = QStringLiteral("Second model");
+    QVERIFY(project.setModelDraft(secondDraft));
+    auto profile = project.runProfile();
+    profile.gaugeSampleIntervalSteps = 17;
+    QVERIFY(project.setRunProfile(profile));
+    const auto path = root.filePath(QStringLiteral("two-models.tsunamiproj"));
+    QString error;
+    QVERIFY2(project.saveProject(path, archive ? ProjectStorageMode::Hdf5EmbeddedInputs : ProjectStorageMode::ExternalLinks, &error), qPrintable(error));
+    QVERIFY(!project.isDirty());
+    QVERIFY(project.setCurrentModel(first));
+    QVERIFY(!project.isDirty());
+
+    Project opened;
+    QVERIFY2(opened.loadProject(path, &error, true), qPrintable(error));
+    QCOMPARE(opened.models().size(), 2);
+    QCOMPARE(opened.currentModelId(), second);
+    QCOMPARE(opened.document().model(second)->parentId, folder);
+    QCOMPARE(opened.modelDraft().fingerprint(), secondDraft.fingerprint());
+    QCOMPARE(opened.runProfile().gaugeSampleIntervalSteps, quint64(17));
+    QVERIFY(opened.setCurrentModel(first));
+    QCOMPARE(opened.modelDraft().fingerprint(), firstDraft.fingerprint());
+    QCOMPARE(opened.document().gauges().size(), 1);
+    QVERIFY(QFileInfo::exists(opened.bathymetryPath()));
+    if (archive) QVERIFY(!ProjectStorage::sameFilePath(opened.bathymetryPath(), source));
+    else QVERIFY(ProjectStorage::sameFilePath(opened.bathymetryPath(), source));
+}
+
+void WorkspaceEditingTests::modelCountIsBounded()
+{
+    WorkspaceDocument document;
+    auto values = document.models();
+    for (qsizetype i = 1; i < WorkspaceDocument::MaximumModels; ++i) {
+        WorkspaceModel value;
+        value.id = QStringLiteral("model-%1").arg(i);
+        value.name = QStringLiteral("Model %1").arg(i + 1);
+        values.append(value);
+    }
+    QVERIFY(document.replaceModels(values));
+    const auto accepted = document.encode();
+    values.append(values.front());
+    QVERIFY(!document.replaceModels(values));
+    QCOMPARE(document.encode(), accepted);
 }
 
 void WorkspaceEditingTests::aFolderOnlyShowsOneHybridOverlayPerMap()

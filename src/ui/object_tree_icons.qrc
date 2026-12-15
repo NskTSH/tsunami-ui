@@ -1,0 +1,22 @@
+<RCC>
+  <qresource prefix="/object-tree">
+    <file alias="home.svg">tree-icons/home.svg</file>
+    <file alias="add.svg">tree-icons/add.svg</file>
+    <file alias="search.svg">tree-icons/search.svg</file>
+    <file alias="terrain.svg">tree-icons/terrain.svg</file>
+    <file alias="terrain-file.svg">tree-icons/terrain-file.svg</file>
+    <file alias="parameters.svg">tree-icons/parameters.svg</file>
+    <file alias="results.svg">tree-icons/results.svg</file>
+    <file alias="package.svg">tree-icons/package.svg</file>
+    <file alias="field.svg">tree-icons/field.svg</file>
+    <file alias="layers.svg">tree-icons/layers.svg</file>
+    <file alias="gauge.svg">map-icons/gauge.svg</file>
+    <file alias="label.svg">map-icons/label.svg</file>
+    <file alias="buildings.svg">tree-icons/buildings.svg</file>
+    <file alias="model.svg">tree-icons/model.svg</file>
+    <file alias="folder.svg">tree-icons/folder.svg</file>
+    <file alias="editor.svg">tree-icons/editor.svg</file>
+    <file alias="domain.svg">map-icons/domain-draw.svg</file>
+    <file alias="overlay.svg">map-icons/coast.svg</file>
+  </qresource>
+</RCC>

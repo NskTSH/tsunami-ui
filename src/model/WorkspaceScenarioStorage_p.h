@@ -50,19 +50,23 @@ inline bool ValidateBoundAliases(const WorkspaceDocument& document, const QDir& 
             return Fail(error, QStringLiteral("Two source layers assign conflicting typed identities to the same locator."));
         identities.insert(key, identity);
     }
-    if (document.modelDraft().engineering) {
-        auto inspected = *document.modelDraft().engineering;
-        QHash<QString, QByteArray> engineeringIdentities;
-        if (!inspected.visitAssetReferences([&](QString& path, EngineeringAssetRole,
-                const QString& hash, quint64 bytes) {
-                const auto key = LocatorKey(path, base);
-                const QByteArray identity = hash.toLatin1() + ':' + QByteArray::number(bytes);
-                if (engineeringIdentities.contains(key) && engineeringIdentities.value(key) != identity)
-                    return Fail(error, QStringLiteral("Engineering references assign conflicting byte identities to one locator."));
-                engineeringIdentities.insert(key, identity); return true;
-            }, error)) return false;
+    QHash<QString, QByteArray> engineeringIdentities;
+    const auto assets = document.scenarioAssets();
+    for (const auto& model : document.models()) {
+        if (model.draft.engineering) {
+            auto inspected = *model.draft.engineering;
+            if (!inspected.visitAssetReferences([&](QString& path, EngineeringAssetRole,
+                    const QString& hash, quint64 bytes) {
+                    const auto key = LocatorKey(path, base);
+                    const QByteArray identity = hash.toLatin1() + ':' + QByteArray::number(bytes);
+                    if (engineeringIdentities.contains(key) && engineeringIdentities.value(key) != identity)
+                        return Fail(error, QStringLiteral("Engineering references assign conflicting byte identities to one locator."));
+                    engineeringIdentities.insert(key, identity); return true;
+                }, error)) return false;
+        }
+        if (model.scenario && !model.scenario->validateBindings(assets, error)) return false;
     }
-    return !document.scenarioDraft() || document.scenarioDraft()->validateBindings(document.scenarioAssets(), error);
+    return true;
 }
 
 // Callback receives semantic port, the sole registered nonraster path, and its

@@ -113,31 +113,35 @@ bool ProjectScenarioAdmission::locators(const WorkspaceDocument& document, QStri
     const auto& execution = document.execution();
     if (!add(execution.parameterFile) || !add(execution.bathymetryFile) || !add(execution.resultDirectory))
         return Fail(error, QStringLiteral("Workspace data locators must be bounded text."));
-    if (!document.scenarioDraft() && !add(document.runProfile().canonicalConfigPath)) return false;
     for (const auto& layer : document.layers()) if (!add(layer.sourcePath)) return Fail(error, QStringLiteral("Layer locator is invalid."));
-    const auto& domain = document.modelDraft().domainPreparation;
-    if (!jsonPath(domain.value("source_path")) || !jsonPath(domain.value("prepared_manifest_path")))
-        return Fail(error, QStringLiteral("Domain locator is invalid."));
-    if (document.scenarioDraft()) {
-        const auto& configuration = document.scenarioDraft()->configuration;
-        for (const auto& input : configuration.value("inputs").toArray())
-            if (!jsonPath(input.toObject().value("path"))) return Fail(error, QStringLiteral("Registered scenario input path is invalid."));
-        const auto coastal = configuration.value("coastal_data").toObject();
-        const auto reports = coastal.value("vertical_datum_transformations");
-        if (!reports.isUndefined() && !reports.isArray()) return Fail(error, QStringLiteral("Registered datum reports must be an array."));
-        for (const auto& report : reports.toArray()) {
-            if (!report.isObject()) return Fail(error, QStringLiteral("Registered datum transformation must be an object."));
-            const auto declaration = report.toObject();
-            if (!declaration.contains("report")) continue; // Unfinished authoring has no locator yet.
-            if (!declaration.value("report").isObject() || !jsonPath(declaration.value("report").toObject().value("path")))
-                return Fail(error, QStringLiteral("Registered datum report locator is invalid."));
+    for (const auto& model : document.models()) {
+        if (model.id != document.currentModelId() && !add(model.bathymetryPath)) return false;
+        if (!model.scenario && !add(model.runProfile.canonicalConfigPath)) return false;
+        for (const auto& layer : document.layers()) if (!add(layer.sourcePath)) return Fail(error, QStringLiteral("Layer locator is invalid."));
+        const auto& domain = model.draft.domainPreparation;
+        if (!jsonPath(domain.value("source_path")) || !jsonPath(domain.value("prepared_manifest_path")))
+            return Fail(error, QStringLiteral("Domain locator is invalid."));
+        if (model.scenario) {
+            const auto& configuration = model.scenario->configuration;
+            for (const auto& input : configuration.value("inputs").toArray())
+                if (!jsonPath(input.toObject().value("path"))) return Fail(error, QStringLiteral("Registered scenario input path is invalid."));
+            const auto coastal = configuration.value("coastal_data").toObject();
+            const auto reports = coastal.value("vertical_datum_transformations");
+            if (!reports.isUndefined() && !reports.isArray()) return Fail(error, QStringLiteral("Registered datum reports must be an array."));
+            for (const auto& report : reports.toArray()) {
+                if (!report.isObject()) return Fail(error, QStringLiteral("Registered datum transformation must be an object."));
+                const auto declaration = report.toObject();
+                if (!declaration.contains("report")) continue; // Unfinished authoring has no locator yet.
+                if (!declaration.value("report").isObject() || !jsonPath(declaration.value("report").toObject().value("path")))
+                    return Fail(error, QStringLiteral("Registered datum report locator is invalid."));
+            }
         }
-    }
-    if (document.modelDraft().engineering) {
-        auto inspected = *document.modelDraft().engineering;
-        if (!inspected.visitAssetReferences([&](QString& path, EngineeringAssetRole, const QString&, quint64) {
-                return add(path);
-            }, error)) return false;
+        if (model.draft.engineering) {
+            auto inspected = *model.draft.engineering;
+            if (!inspected.visitAssetReferences([&](QString& path, EngineeringAssetRole, const QString&, quint64) {
+                    return add(path);
+                }, error)) return false;
+        }
     }
     if (paths.size() > 20000) return Fail(error, QStringLiteral("Captured sources exceed the existing20000-entry ownership bound."));
     std::sort(paths.begin(), paths.end()); paths.removeDuplicates();

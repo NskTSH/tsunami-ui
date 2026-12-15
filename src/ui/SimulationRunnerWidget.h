@@ -61,6 +61,7 @@ public:
     // Why the window did not let a launch start (shown in the status line).
     void reportLaunchProblem(const QString& text);
     void setModelPreparationError(const QString& error);
+    void setModelIdentity(const QString& id, const QString& name);
     void setModelDraft(const ModelDraft& draft);
     void invalidateModelCheck();
     void checkModel();
@@ -285,5 +286,6 @@ private:
     QLabel* statusLabel_ = nullptr;
     QLabel* buildingMethodLabel_ = nullptr;
     QString modelPreparationError_;
+    QString modelId_, modelName_;
     std::optional<ModelDraft> modelDraft_;
 };

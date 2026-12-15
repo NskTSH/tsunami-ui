@@ -216,12 +216,18 @@ void RunProfileTests::requestsPreserveProfilesAndGauges()
     request.gauges = {{QStringLiteral("gauge-1"), 1.25, -3.5}, {QStringLiteral("gauge-2"), 4.0, 5.0}};
     request.gaugeSampleIntervalSteps = 9;
     request.restartFromPackage = temporary.filePath(QStringLiteral("parent"));
+    const auto solverArguments = request.configArguments();
+    request.modelId = QStringLiteral("workspace-model-alternative");
+    request.modelName = QStringLiteral("Harbor alternative");
     RunRequest decoded;
     QString error;
     QVERIFY2(RunRequest::fromJson(request.toJson(), &decoded, &error), qPrintable(error));
     QCOMPARE(decoded.toJson(), request.toJson());
     QCOMPARE(decoded.gauges, request.gauges);
     QCOMPARE(decoded.gaugeSampleIntervalSteps, quint64{9});
+    QCOMPARE(decoded.modelId, request.modelId);
+    QCOMPARE(decoded.modelName, request.modelName);
+    QCOMPARE(decoded.configArguments(), solverArguments);
 }
 
 void RunProfileTests::schemaSixRequestsMigrateToDefaults()
@@ -253,6 +259,7 @@ void RunProfileTests::requestsRejectUnknownFieldsAndForgedLifecyclePaths()
     auto changed = request.toJson(); changed.insert(QStringLiteral("unknown"), 1); invalid.append(changed);
     changed = request.toJson(); changed.insert(QStringLiteral("cancellation_file"), QStringLiteral("C:/elsewhere")); invalid.append(changed);
     changed = request.toJson(); changed.insert(QStringLiteral("gauges"), QStringLiteral("not an array")); invalid.append(changed);
+    changed = request.toJson(); changed.insert(QStringLiteral("model"), QJsonObject{{"id", "path/to/model"}, {"name", "Example"}}); invalid.append(changed);
     changed = request.toJson(); changed.insert(QStringLiteral("schema_version"), 6.5); invalid.append(changed);
     for (const auto& object : invalid) {
         RunRequest decoded = request;

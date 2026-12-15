@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "WorkspaceScenarioJson_p.h"
 #include "ProjectNode.h"
 #include "QtThreadRetirementGroup.h"
 #include "ParameterSet.h"
@@ -686,7 +687,7 @@ bool Project::showObjectsInView(const QString& viewId, const QStringList& ids, c
         if (const auto* layer = document_.layer(id)) targets.append(collect(*layer, false));
     targets.removeDuplicates();
     if (targets.isEmpty()) return true;
-    // A map shows one MC/DG overlay: showing a part of one hides the parts of the others.
+    // A map shows one computational mesh: showing a part of one hides the parts of the others.
     const auto overlayKey = [this](const QString& id) {
         const auto* layer = document_.layer(id);
         return layer && layer->kind == WorkspaceLayerKind::MapOverlay && MapOverlayRole::IsHybrid(layer->datasetId)
@@ -879,6 +880,180 @@ RasterImportOptions Project::rasterImportOptionsForPath(const QString& path) con
     return ImportOptions(document_, path);
 }
 
+bool Project::takeModelTerrainLoadRequest()
+{
+    return std::exchange(modelTerrainLoadPending_, false);
+}
+
+void Project::publishCurrentModelChange(bool terrainChanged)
+{
+    // A previous model's source proof can retain leases, but cannot authorize
+    // value-only edits to a different source interpretation.
+    scenarioRetainedSources_.reset();
+    if (terrainChanged) {
+        beginSharedDataChange();
+        invalidateRasterSources();
+        grid_->clear();
+        bathymetryLoadWarning_.clear();
+        finishSharedDataChange();
+    }
+    emit modelDraftChanged();
+    emit projectChanged();
+    emit layersChanged();
+    modelTerrainLoadPending_ = !grid_->isLoaded() && !bathymetryPath().isEmpty();
+    const QString id = currentModelId();
+    emit currentModelChanged(id, terrainChanged);
+}
+
+bool Project::setCurrentModel(const QString& id, QString* error)
+{
+    if (id == currentModelId()) return true;
+    if (switchingModel_) {
+        if (error) *error = tr("Wait for the current model switch to finish.");
+        return false;
+    }
+    const QScopedValueRollback<bool> switching(switchingModel_, true);
+    if (!document_.model(id)) {
+        if (error) *error = tr("The model no longer exists.");
+        return false;
+    }
+    bool allowed = true;
+    emit prepareModelSwitch(&allowed, error);
+    if (!allowed) return false;
+    const auto oldTerrain = ProjectScenarioAdmission::terrainIdentity(document_);
+    const auto oldPath = bathymetryPath();
+    const auto oldOptions = rasterImportOptionsForCapturedPath(oldPath);
+    if (!document_.setCurrentModel(id)) return false;
+    // Navigation does not add a history step or mark the project dirty.
+    // In-flight authoring and raster work must still lose their publication rights.
+    advanceAuthoringRevision();
+    publishCurrentModelChange(oldTerrain != ProjectScenarioAdmission::terrainIdentity(document_) ||
+        oldPath != bathymetryPath() || oldOptions != rasterImportOptionsForCapturedPath(bathymetryPath()));
+    return true;
+}
+
+QString Project::addModel(const QString& parentId, QString* error)
+{
+    if (!parentId.isEmpty() && ProjectNode::ContainerType(document_, parentId) != ProjectObjectType::Model) {
+        if (error) *error = tr("Choose a folder in Models.");
+        return {};
+    }
+    WorkspaceModel model;
+    model.id = QStringLiteral("workspace-model-") + QUuid::createUuid().toString(QUuid::Id128);
+    if (document_.layer(parentId)) model.parentId = parentId;
+    if (const auto* bathymetry = document_.layer(QStringLiteral("bathymetry")))
+        model.bathymetryPath = bathymetry->sourcePath;
+    else if (!document_.scenarioDraft())
+        model.bathymetryPath = bathymetryPath();
+    do {
+        model.name = QStringLiteral("Model %1").arg(++model.defaultNumber);
+    } while (std::any_of(models().cbegin(), models().cend(), [&](const WorkspaceModel& value) {
+        return value.name.compare(model.name, Qt::CaseInsensitive) == 0 ||
+            ProjectNode::DisplayModelName(value).compare(ProjectNode::DisplayModelName(model), Qt::CaseInsensitive) == 0;
+    }));
+    auto updated = models();
+    updated.append(model);
+    WorkspaceDocument candidate = document_;
+    if (!candidate.replaceModels(std::move(updated), error)) return {};
+    publishObjectTreeEdit(std::move(candidate));
+    return model.id;
+}
+
+QString Project::copyModel(const QString& id, QString* error)
+{
+    if (id == currentModelId()) {
+        bool allowed = true;
+        emit prepareModelSwitch(&allowed, error);
+        if (!allowed) return {};
+    }
+    const auto* source = document_.model(id);
+    if (!source) {
+        if (error) *error = tr("The model no longer exists.");
+        return {};
+    }
+    auto copy = *source;
+    if (id == currentModelId()) copy.bathymetryPath = bathymetryPath();
+    copy.id = QStringLiteral("workspace-model-") + QUuid::createUuid().toString(QUuid::Id128);
+    copy.defaultNumber = 0;
+    const QString base = tr("%1 (copy)").arg(ProjectNode::DisplayModelName(*source).left(200));
+    copy.name = base;
+    int ordinal = 1;
+    while (std::any_of(models().cbegin(), models().cend(), [&](const WorkspaceModel& value) {
+        return ProjectNode::DisplayModelName(value).compare(copy.name, Qt::CaseInsensitive) == 0;
+    })) copy.name = QStringLiteral("%1 %2").arg(base).arg(++ordinal);
+    auto updated = models();
+    updated.append(copy);
+    WorkspaceDocument candidate = document_;
+    if (!candidate.replaceModels(std::move(updated), error)) return {};
+    publishObjectTreeEdit(std::move(candidate));
+    return copy.id;
+}
+
+bool Project::renameModel(const QString& id, const QString& name, QString* error)
+{
+    const auto* current = document_.model(id);
+    const auto title = name.trimmed();
+    if (!current || !WorkspaceScenarioJson::Text(title, 256, false)) {
+        if (error) *error = tr("Enter a model name of 1 to 256 characters.");
+        return false;
+    }
+    if (title == ProjectNode::DisplayModelName(*current)) return true;
+    const auto updated = [&](const WorkspaceModel& value) { return value.id == id; };
+    if (std::any_of(models().cbegin(), models().cend(), [&](const WorkspaceModel& value) {
+        return !updated(value) && (value.name.compare(title, Qt::CaseInsensitive) == 0 ||
+            ProjectNode::DisplayModelName(value).compare(title, Qt::CaseInsensitive) == 0);
+    })) {
+        if (error) *error = tr("A model with that name already exists.");
+        return false;
+    }
+    auto values = models();
+    auto found = std::find_if(values.begin(), values.end(), updated);
+    found->name = title;
+    found->defaultNumber = 0;
+    WorkspaceDocument candidate = document_;
+    if (!candidate.replaceModels(std::move(values), error)) return false;
+    publishObjectTreeEdit(std::move(candidate));
+    return true;
+}
+
+bool Project::removeModel(const QString& id, QString* error)
+{
+    if (models().size() == 1) {
+        if (error) *error = tr("The project must keep at least one model.");
+        return false;
+    }
+    if (!document_.model(id)) {
+        if (error) *error = tr("The model no longer exists.");
+        return false;
+    }
+    const bool removesCurrent = id == currentModelId();
+    if (removesCurrent) {
+        bool allowed = true;
+        emit prepareModelSwitch(&allowed, error);
+        if (!allowed) return false;
+    }
+    auto updated = models();
+    updated.removeIf([&](const WorkspaceModel& model) { return model.id == id; });
+    WorkspaceDocument candidate = document_;
+    if (!candidate.replaceModels(std::move(updated), error)) return false;
+    const auto oldPath = bathymetryPath();
+    const auto oldOptions = rasterImportOptionsForCapturedPath(oldPath);
+    const auto oldTerrain = ProjectScenarioAdmission::terrainIdentity(document_);
+    const auto previous = document_;
+    document_ = std::move(candidate);
+    recordUndo(previous);
+    advanceAuthoringRevision();
+    setDirty(true);
+    if (removesCurrent) {
+        publishCurrentModelChange(oldTerrain != ProjectScenarioAdmission::terrainIdentity(document_) ||
+            oldPath != bathymetryPath() || oldOptions != rasterImportOptionsForCapturedPath(bathymetryPath()));
+    } else {
+        emit projectChanged();
+        emit layersChanged();
+    }
+    return true;
+}
+
 bool Project::setModelDraft(const ModelDraft& draft, QString* error)
 {
     if (error) error->clear();
@@ -898,7 +1073,10 @@ bool Project::setModelDraft(const ModelDraft& draft, QString* error)
             draft.domainPreparation.value(QStringLiteral("prepared_manifest_path")).toString()}, sourceLifetime_, error))
         return false;
     const WorkspaceDocument previous = document_;
-    if (!document_.setModelDraft(draft, error)) return false;
+    auto candidate = document_;
+    if (!candidate.setModelDraft(draft, error) ||
+        (candidate.hasParameterSnapshot() && candidate.encode(error).isEmpty())) return false;
+    document_ = std::move(candidate);
     recordUndo(previous);
     markDirty();
     emit modelDraftChanged();
@@ -1275,8 +1453,12 @@ void Project::restoreHistoryDocument(WorkspaceDocument restored)
 {
     // History never rewinds file/model lifecycle or window ownership. Layout
     // geometry remains current; explicitly edited cameras are part of history.
+    const QString previousModel = currentModelId();
+    if (restored.model(previousModel)) restored.setCurrentModel(previousModel);
+    const bool modelChanged = restored.currentModelId() != previousModel;
     const bool scenarioHistory = restored.scenarioDraft().has_value() || document_.scenarioDraft().has_value();
-    const bool terrainChanged = ProjectScenarioAdmission::terrainIdentity(restored) != ProjectScenarioAdmission::terrainIdentity(document_);
+    const bool terrainChanged = ProjectScenarioAdmission::terrainIdentity(restored) != ProjectScenarioAdmission::terrainIdentity(document_) ||
+        (modelChanged && restored.execution().bathymetryFile != bathymetryPath());
     const QString restoredBathymetry = restored.execution().bathymetryFile;
     restored.execution() = document_.execution();
     if (restored.scenarioDraft()) {
@@ -1284,7 +1466,7 @@ void Project::restoreHistoryDocument(WorkspaceDocument restored)
         for (const auto& input : restored.scenarioDraft()->rasterInputs)
             if (input.role == QStringLiteral("topobathymetry"))
                 restored.execution().bathymetryFile = restored.layer(input.layerId)->sourcePath;
-    } else if (document_.scenarioDraft()) {
+    } else if (document_.scenarioDraft() || modelChanged) {
         // Undo of the first shared-scenario adoption restores the captured
         // legacy terrain alias. Ordinary legacy-only Undo keeps its old rule.
         restored.execution().bathymetryFile = restoredBathymetry;
@@ -1304,8 +1486,11 @@ void Project::restoreHistoryDocument(WorkspaceDocument restored)
     if (parametersAvailable_ && document_.hasParameterSnapshot() && params_->toSnapshot() != document_.parameterSnapshot())
         params_->applySnapshot(document_.parameterSnapshot());
     markDirty();
-    emit modelDraftChanged();
-    emit layersChanged();
+    if (modelChanged) publishCurrentModelChange(terrainChanged);
+    else {
+        emit modelDraftChanged();
+        emit layersChanged();
+    }
     const auto restoredViews = document_.views();
     for (const auto& view : restoredViews) emit viewChanged(view.id);
     emit historyChanged();
@@ -1315,6 +1500,11 @@ void Project::restoreHistoryDocument(WorkspaceDocument restored)
 bool Project::undo()
 {
     if (!canUndo() || undoSourceHistory_.size() != undoHistory_.size() || undoScenarioProofHistory_.size() != undoHistory_.size()) return false;
+    if (!undoHistory_.constLast().model(currentModelId())) {
+        bool allowed = true;
+        emit prepareModelSwitch(&allowed, nullptr);
+        if (!allowed || !canUndo()) return false;
+    }
     cameraEditView_.clear();
     redoHistory_.append(document_); redoSourceHistory_.append(sourceLifetime_); redoScenarioProofHistory_.append(scenarioRetainedSources_);
     sourceLifetime_ = undoSourceHistory_.takeLast();
@@ -1326,6 +1516,11 @@ bool Project::undo()
 bool Project::redo()
 {
     if (!canRedo() || redoSourceHistory_.size() != redoHistory_.size() || redoScenarioProofHistory_.size() != redoHistory_.size()) return false;
+    if (!redoHistory_.constLast().model(currentModelId())) {
+        bool allowed = true;
+        emit prepareModelSwitch(&allowed, nullptr);
+        if (!allowed || !canRedo()) return false;
+    }
     cameraEditView_.clear();
     undoHistory_.append(document_); undoSourceHistory_.append(sourceLifetime_); undoScenarioProofHistory_.append(scenarioRetainedSources_);
     sourceLifetime_ = redoSourceHistory_.takeLast();
@@ -1337,7 +1532,12 @@ bool Project::redo()
 bool Project::upsertLayer(const WorkspaceLayerData& layer, QString* error)
 {
     const auto* existing = document_.layer(layer.id);
-    const bool sharedTypedSource = document_.scenarioDraft() && (layer.rasterSource || (existing && existing->rasterSource));
+    const bool usedByScenario = std::any_of(models().cbegin(), models().cend(), [&](const WorkspaceModel& model) {
+        return model.scenario && (model.id == currentModelId() ||
+            std::any_of(model.scenario->rasterInputs.cbegin(), model.scenario->rasterInputs.cend(),
+                [&](const WorkspaceScenarioRasterInput& input) { return input.layerId == layer.id; }));
+    });
+    const bool sharedTypedSource = usedByScenario && (layer.rasterSource || (existing && existing->rasterSource));
     if (sharedTypedSource && (!existing || existing->kind != layer.kind || existing->sourcePath != layer.sourcePath || existing->rasterSource != layer.rasterSource)) {
         if (error) *error = QStringLiteral("Shared source replacements require the retained compound authoring transaction.");
         return false;
@@ -1425,6 +1625,12 @@ bool Project::deleteObjectFolder(const QString& id, QString* error)
         child.parentId = folder->parentId;
         if (!candidate.upsertLayer(child, error)) return false;
     }
+    if (ProjectNode::FolderType(*folder) == ProjectObjectType::Model) {
+        auto updated = document_.models();
+        for (auto& model : updated)
+            if (model.parentId == id) model.parentId = folder->parentId;
+        if (!candidate.replaceModels(std::move(updated), error)) return false;
+    }
     if (!candidate.removeLayer(id, error)) return false;
     publishObjectTreeEdit(std::move(candidate));
     return true;
@@ -1435,8 +1641,20 @@ bool Project::moveObjects(const QStringList& ids, const QString& targetId, QStri
     const auto type = ProjectNode::ContainerType(document_, targetId);
     const QString parentId = document_.layer(targetId) ? targetId : QString{};
     WorkspaceDocument candidate = document_;
-    bool changed = false;
+    auto modelValues = models();
+    bool changed = false, modelsMoved = false;
     for (const QString& id : ids) {
+        if (type == ProjectObjectType::Model) {
+            const auto model = std::find_if(modelValues.begin(), modelValues.end(),
+                [&](const WorkspaceModel& value) { return value.id == id; });
+            if (model != modelValues.end()) {
+                if (model->parentId != parentId) {
+                    model->parentId = parentId;
+                    modelsMoved = changed = true;
+                }
+                continue;
+            }
+        }
         const auto* layer = document_.layer(id);
         if (!layer || type == ProjectObjectType::None ||
             ProjectNode::ObjectType(*layer, document_) != type || !ProjectNode::CanMove(*layer, document_)) {
@@ -1449,6 +1667,7 @@ bool Project::moveObjects(const QStringList& ids, const QString& targetId, QStri
         if (!candidate.upsertLayer(moved, error)) return false;
         changed = true;
     }
+    if (modelsMoved && !candidate.replaceModels(std::move(modelValues), error)) return false;
     if (changed) publishObjectTreeEdit(std::move(candidate));
     return true;
 }
@@ -1606,7 +1825,7 @@ QString Project::addMapOverlayLayers(const QString& overlayPath, const QString& 
 {
     const QString path = QFileInfo(overlayPath).absoluteFilePath();
     if (path.isEmpty()) {
-        if (error) *error = tr("The overlay description has no path.");
+        if (error) *error = tr("The computational mesh description has no path.");
         return {};
     }
     auto retained = sourceLifetime_;
@@ -1619,10 +1838,10 @@ QString Project::addMapOverlayLayers(const QString& overlayPath, const QString& 
     ApplyObjectLoadTarget(group, candidate, objectLoadTarget_, ProjectObjectType::Hybrid);
     if (!candidate.upsertLayer(group, error)) return {};
     const struct { const QString& role; const char* name; } parts[] = {
-        {MapOverlayRole::HybridLines, QT_TR_NOOP("Lines (MC / DG)")},
-        {MapOverlayRole::HybridField, QT_TR_NOOP("DG field on its triangles")},
-        {MapOverlayRole::HybridMesh, QT_TR_NOOP("DG mesh")},
-        {MapOverlayRole::HybridGrid, QT_TR_NOOP("MC grid")},
+        {MapOverlayRole::HybridLines, QT_TR_NOOP("Subdomain boundaries")},
+        {MapOverlayRole::HybridField, QT_TR_NOOP("Field on the unstructured mesh")},
+        {MapOverlayRole::HybridMesh, QT_TR_NOOP("Unstructured mesh")},
+        {MapOverlayRole::HybridGrid, QT_TR_NOOP("Structured grid")},
     };
     for (const auto& part : parts) {
         WorkspaceLayerData layer;
@@ -1635,7 +1854,7 @@ QString Project::addMapOverlayLayers(const QString& overlayPath, const QString& 
         layer.datasetId = part.role;
         if (!candidate.upsertLayer(layer, error)) return {};
     }
-    // A map shows one MC/DG overlay: the parts of the others are hidden.
+    // A map shows one computational mesh: the parts of the others are hidden.
     for (const WorkspaceViewState& view : document_.views()) {
         for (WorkspaceLayerState state : view.layers) {
             const WorkspaceLayerData* other = candidate.layer(state.layerId);

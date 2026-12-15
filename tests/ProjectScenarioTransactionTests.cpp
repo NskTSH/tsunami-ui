@@ -1,4 +1,5 @@
 #include "model/Project.h"
+#include "model/CanonicalScenarioCapture.h"
 #include "model/ParameterSet.h"
 #include "model/ProjectScenarioAdmission.h"
 #include "model/ScenarioDocument.h"
@@ -97,6 +98,7 @@ private slots:
     void ownerThreadCannotPerformRetentionAndNoProofCanBeFabricated();
     void compoundCommitIsOneUndoAndPreservesParameterSignals();
     void staleAndCrossProjectCandidatesCannotPublish();
+    void scenarioCapturesStayBoundToTheirModelAcrossSwitches();
     void createAndStorageAdoptionInvalidateOldCaptures();
     void sameFilenamePromotedSaveInvalidatesCapture();
     void historyIsBoundedAndRevisionNeverRewinds();
@@ -148,6 +150,58 @@ void ProjectScenarioTransactionTests::staleAndCrossProjectCandidatesCannotPublis
     const auto candidate = Prepare(capture, edit, {}, error); QVERIFY2(candidate, qPrintable(error));
     const auto otherBefore = other.document().encode(); QVERIFY(!other.applyScenarioEdit(candidate, &error)); QCOMPARE(other.document().encode(), otherBefore);
     owner.setName("Newer accepted edit"); const auto newer = owner.document().encode(); QVERIFY(!owner.applyScenarioEdit(candidate, &error)); QCOMPARE(owner.document().encode(), newer);
+}
+
+void ProjectScenarioTransactionTests::scenarioCapturesStayBoundToTheirModelAcrossSwitches()
+{
+    QTemporaryDir directory;
+    const auto firstTerrain = directory.filePath(QStringLiteral("first.asc"));
+    const auto secondTerrain = directory.filePath(QStringLiteral("second.asc"));
+    QVERIFY(Write(firstTerrain, TerrainBytes));
+    QVERIFY(Write(secondTerrain, TerrainBytes));
+    Edit firstEdit, secondEdit;
+    QVERIFY(MakeEdit(firstTerrain, firstEdit));
+    QVERIFY(MakeEdit(secondTerrain, secondEdit));
+    secondEdit.layer.id = QStringLiteral("terrain-alternative");
+    secondEdit.scenario.rasterInputs.front().layerId = secondEdit.layer.id;
+    secondEdit.scenario.scenarioId = QStringLiteral("scenario-alternative");
+
+    Project project;
+    const auto first = project.currentModelId();
+    QString error;
+    QVERIFY2(Apply(project, firstEdit, error), qPrintable(error));
+    const auto second = project.addModel({}, &error);
+    QVERIFY2(!second.isEmpty(), qPrintable(error));
+    const auto firstCapture = project.captureScenarioEdit(&error);
+    auto pending = firstEdit;
+    pending.scenario.configuration.insert("after_capture", true);
+    const auto candidate = Prepare(firstCapture, pending, {}, error);
+    QVERIFY2(candidate, qPrintable(error));
+
+    QVERIFY(project.setCurrentModel(second));
+    QVERIFY(!project.scenarioDraft());
+    QVERIFY(!project.applyScenarioEdit(candidate, &error));
+    QVERIFY2(Apply(project, secondEdit, error), qPrintable(error));
+    const auto saved = project.captureScenarioEdit(&error);
+    QVERIFY(saved);
+    QCOMPARE(saved->document().currentModelId(), second);
+    QCOMPARE(saved->document().scenarioDraft()->scenarioId, secondEdit.scenario.scenarioId);
+    QCOMPARE(firstCapture->document().currentModelId(), first);
+    QCOMPARE(firstCapture->document().scenarioDraft()->scenarioId, firstEdit.scenario.scenarioId);
+    const auto canonical = CanonicalScenarioCapture::fromAuthoring(saved, &error);
+    QVERIFY2(canonical, qPrintable(error));
+    QCOMPARE(canonical->workspace().currentModelId(), second);
+    QCOMPARE(canonical->canonicalConfiguration().value("inputs").toArray().first().toObject().value("path").toString(), secondTerrain);
+
+    const auto archive = directory.filePath(QStringLiteral("two-scenarios.tsunamiproj"));
+    QVERIFY2(project.saveProject(archive, ProjectStorageMode::Hdf5EmbeddedInputs, &error), qPrintable(error));
+    Project reopened;
+    QVERIFY2(reopened.loadProject(archive, &error, true), qPrintable(error));
+    QCOMPARE(reopened.scenarioDraft()->fingerprint(), secondEdit.scenario.fingerprint());
+    QVERIFY(reopened.setCurrentModel(first));
+    QCOMPARE(reopened.scenarioDraft()->fingerprint(), firstEdit.scenario.fingerprint());
+    QVERIFY(QFileInfo::exists(reopened.bathymetryPath()));
+    QVERIFY(!ProjectStorage::sameFilePath(reopened.bathymetryPath(), firstTerrain));
 }
 
 void ProjectScenarioTransactionTests::createAndStorageAdoptionInvalidateOldCaptures()

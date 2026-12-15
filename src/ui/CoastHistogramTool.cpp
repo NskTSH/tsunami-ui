@@ -968,7 +968,11 @@ void CoastHistogramTool::hideEvent(QHideEvent* event)
 void CoastHistogramTool::paintEvent(QPaintEvent*)
 {
     QPainter p(this);
-    p.fillRect(rect(), Qt::white);
+    // The window's colours (a dark Windows theme gives a dark chart); the
+    // exported graphs keep their own light page.
+    p.fillRect(rect(), palette().base());
+    p.setPen(palette().text().color());
+    const bool dark = palette().base().color().lightness() < 128;
 
     if (!resultSupported_ || coastNodes_.empty()) {
         p.drawText(rect().adjusted(8, infoLabel_->geometry().bottom() + 8, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
@@ -1010,7 +1014,6 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
     chartRect_ = chartRect;
     barWidth_ = barWidth;
 
-    p.setPen(Qt::black);
     const QString yTitle = tr("Absolute elevation (%1)").arg(resultUnits_.isEmpty() ? tr("unknown units") : resultUnits_);
     p.drawText(QRect(edgePad, titleTop, width() - 2 * edgePad, lineHeight),
                Qt::AlignLeft | Qt::AlignVCenter,
@@ -1062,7 +1065,7 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
 
         QRectF bar(x, chartRect.bottom() - h,
                    barWidth * 0.8, h);
-        p.fillRect(bar, i == hoveredIndex_ ? QColor(255, 140, 0) : QColor(0, 100, 200));
+        p.fillRect(bar, i == hoveredIndex_ ? QColor(255, 140, 0) : dark ? QColor(70, 150, 235) : QColor(0, 100, 200));
         p.drawRect(bar);
 
         visualIdx++;

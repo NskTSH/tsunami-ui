@@ -9,6 +9,7 @@ class QMimeData;
 class WorkspaceDocument;
 struct WorkspaceLayerData;
 struct WorkspaceViewState;
+struct WorkspaceModel;
 
 // What an object of the project is to the windows (after INodeObject of the
 // PetroGM core): identity and parent, name, unit, kind, and its state in one
@@ -26,16 +27,17 @@ enum class ProjectNodeKind
     ResultField,
     TimeFrame,
     DerivedOverlay,  // shoreline, sources, mask, grid: derived from terrain and parameters
-    HybridOverlay,   // an MC/DG overlay description: a group of parts
+    HybridOverlay,   // a computational mesh and its parts
     HybridPart,
     Group,
     Folder,
     TypeRoot,
     ModelFolder,
+    Model,
     ModelObject,     // edited in the Properties panel, not drawn as a layer
 };
 
-enum class ProjectObjectType { None, Terrain, Parameters, Results, Hybrid, Gauges, Labels, Buildings };
+enum class ProjectObjectType { None, Terrain, Parameters, Results, Hybrid, Gauges, Labels, Buildings, Model };
 
 struct ProjectNode
 {
@@ -53,7 +55,8 @@ struct ProjectNode
     bool removable = false;  // can be removed from the project
     bool active = false;     // the selected result of that map window
 
-    bool isLayer() const { return kind != ProjectNodeKind::TypeRoot && kind != ProjectNodeKind::ModelFolder && kind != ProjectNodeKind::ModelObject; }
+    bool isLayer() const { return kind != ProjectNodeKind::TypeRoot && kind != ProjectNodeKind::ModelFolder &&
+        kind != ProjectNodeKind::Model && kind != ProjectNodeKind::ModelObject; }
     bool isResult() const { return kind == ProjectNodeKind::ResultField || kind == ProjectNodeKind::TimeFrame; }
 
     // The nodes of the project, parents before their children, in tree order.
@@ -77,6 +80,10 @@ struct ProjectNode
     static inline const QString BuildingsId = QStringLiteral("model:buildings");
     static inline const QString GaugesId = QStringLiteral("model:gauges");
     static inline const QString ScenarioId = QStringLiteral("model:scenario");
+    QString modelId;
+    QString modelPage;
+    static QString ModelObjectId(const QString& modelId, const QString& page);
+    static QString DisplayModelName(const WorkspaceModel& model);
 };
 
 // Objects dragged between the windows of this application: the ids of the

@@ -1,4 +1,5 @@
 #include "SolverHostProtocol.h"
+#include "model/WorkspaceScenarioJson_p.h"
 #include "model/ParameterSnapshot.h"
 #include "model/RunProfile.h"
 #include "model/SolverRunQueue.h"
@@ -81,6 +82,8 @@ QJsonObject OptionsJson(const SolverRunOptions& o)
     }
     if(!o.dispatcherAttemptDirectory.isEmpty()||!o.dispatcherIntentSha256.isEmpty())
         result.insert("dispatcher",QJsonObject{{"directory",o.dispatcherAttemptDirectory},{"intent_sha256",o.dispatcherIntentSha256}});
+    if (!o.modelId.isEmpty() || !o.modelName.isEmpty())
+        result.insert("model", QJsonObject{{"id", o.modelId}, {"name", o.modelName}});
     return result;
 }
 
@@ -91,6 +94,7 @@ bool DecodeOptions(const QJsonObject& j, SolverRunOptions& output, QString* erro
         "run_id", "package_directory", "snapshot_interval", "maximum_memory_bytes", "maximum_staging_bytes", "hard_timeout_seconds", "cancellation_grace_ms"};
     if (j.contains("queued_input")) keys.append(QStringLiteral("queued_input"));
     if (j.contains("dispatcher")) keys.append(QStringLiteral("dispatcher"));
+    if (j.contains("model")) keys.append(QStringLiteral("model"));
     if (!Keys(j, keys))
         return Fail(error, QStringLiteral("Host request option fields are missing or unknown."));
     for (const auto* key : {"application_data_directory", "repeated_from", "bathymetry_path", "canonical_config_path", "library_path",
@@ -99,6 +103,14 @@ bool DecodeOptions(const QJsonObject& j, SolverRunOptions& output, QString* erro
     if (!j.value("requested_profile").isObject() || !j.value("parameters").isObject() || !j.value("raster_import").isObject() ||
         (!j.value("model_draft").isNull() && !j.value("model_draft").isObject())) return Fail(error, QStringLiteral("Host request typed snapshot is malformed."));
     SolverRunOptions o;
+    if (j.contains("model")) {
+        const auto model = j.value("model").toObject();
+        o.modelId = model.value("id").toString();
+        o.modelName = model.value("name").toString();
+        if (!Keys(model, {"id", "name"}) || !WorkspaceScenarioJson::Identifier(o.modelId) ||
+            !WorkspaceScenarioJson::Text(o.modelName, 256, false))
+            return Fail(error, QCoreApplication::translate("SolverHostProtocol", "Host request model identity is invalid."));
+    }
     o.isolatedProcess = false;
     o.applicationDataDirectory = j.value("application_data_directory").toString();
     o.requestedProfileJson = j.value("requested_profile").toObject(); o.parameterSnapshot = j.value("parameters").toObject();

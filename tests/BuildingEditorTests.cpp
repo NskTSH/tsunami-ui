@@ -1,3 +1,4 @@
+#include "LegacyWorkspaceJson.h"
 #include "ui/BuildingEditor.h"
 #include "ui/PropertyGrid.h"
 #include "model/ModelDraft.h"
@@ -290,6 +291,8 @@ void BuildingEditorTests::rfObjectKindStoresCodesAndReportsUnknown()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     auto legacy = QJsonDocument::fromJson(WorkspaceDocument().encode()).object();
+    DropSchemaEightFields(legacy);
+    legacy.insert("schema_version", 7);
     auto draft = legacy.value("model_draft").toObject();
     auto profile = draft.value("rf_profile").toObject();
     profile.insert("object_kind", unknown);

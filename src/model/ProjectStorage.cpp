@@ -36,7 +36,7 @@ bool HybridOverlayFormat::Decode(const QByteArray& bytes, const QString& path,
     if (root.value(QStringLiteral("format")).toString() != QStringLiteral("nsktsh-hybrid-overlay") ||
         root.value(QStringLiteral("version")).toInt() != 1) {
         if (error) *error = QCoreApplication::translate("HybridOverlay",
-            "%1 is not an nsktsh-hybrid-overlay version 1.").arg(path);
+            "%1 is not a version 1 computational mesh description.").arg(path);
         return false;
     }
     return true;
@@ -237,7 +237,7 @@ bool ReadOverlaySources(const QString& path, OverlaySources& sources, QString* e
     if (mesh.isEmpty()) return true;
     const auto names = HybridOverlayFormat::TablePaths(mesh);
     if (names[0].isEmpty() || names[1].isEmpty())
-        return Fail(error, ProjectStorage::tr("The MC/DG overlay has no node or triangle table: %1").arg(path));
+        return Fail(error, ProjectStorage::tr("The computational mesh has no node or triangle table: %1").arg(path));
     QSet<QString> usedPaths;
     for (const auto& name : names) {
         if (name.isEmpty()) continue;
@@ -249,12 +249,12 @@ bool ReadOverlaySources(const QString& path, OverlaySources& sources, QString* e
             ++parents;
         }
         if (!SafeRelative(tail.toString()))
-            return Fail(error, ProjectStorage::tr("The MC/DG overlay requires a portable relative table path: %1").arg(name));
+            return Fail(error, ProjectStorage::tr("The computational mesh requires a portable relative table path: %1").arg(name));
         sources.parentDirectories = qMax(sources.parentDirectories, parents);
         if (sources.tables.contains(relative)) continue;
         const QString portableKey = relative.normalized(QString::NormalizationForm_C).toCaseFolded();
         if (usedPaths.contains(portableKey))
-            return Fail(error, ProjectStorage::tr("The MC/DG overlay has conflicting table paths: %1").arg(name));
+            return Fail(error, ProjectStorage::tr("The computational mesh has conflicting table paths: %1").arg(name));
         sources.tables.append(relative);
         usedPaths.insert(portableKey);
     }
@@ -269,36 +269,38 @@ bool TransformPaths(WorkspaceDocument& document,
     execution.bathymetryFile = transform(execution.bathymetryFile, false);
     execution.resultDirectory = transform(execution.resultDirectory, false);
     execution.simulatorExecutable = transform(execution.simulatorExecutable, true);
-    auto profile = document.runProfile();
-    profile.solverLibraryPath = transform(profile.solverLibraryPath, true);
-    if (!document.scenarioDraft()) profile.canonicalConfigPath = transform(profile.canonicalConfigPath, false);
-    profile.toolchain.configExecutable = transform(profile.toolchain.configExecutable, true);
-    profile.toolchain.runnerExecutable = transform(profile.toolchain.runnerExecutable, true);
-    profile.toolchain.backendExecutable = transform(profile.toolchain.backendExecutable, true);
-    if (!document.setRunProfile(profile, error)) return false;
-    auto draft = document.modelDraft();
-    for (const auto& key : {QStringLiteral("source_path"), QStringLiteral("prepared_manifest_path")}) {
-        if (draft.domainPreparation.contains(key))
-            draft.domainPreparation.insert(key, transform(draft.domainPreparation.value(key).toString(), false));
-    }
-    if (draft.engineering && !draft.engineering->visitAssetReferences(
-            [&](QString& path, EngineeringAssetRole, const QString&, quint64) {
-                path = transform(path, false); return true;
-            }, error)) return false;
-    if (!document.setModelDraft(draft, error)) return false;
-    if (document.scenarioDraft()) {
-        auto scenario = *document.scenarioDraft();
-        if (!WorkspaceScenarioStorage::VisitNonRaster(scenario,
-                [&](const QString&, QString& path, const QString&) {
+    auto models = document.models();
+    for (auto& model : models) {
+        model.bathymetryPath = model.id == document.currentModelId() ? execution.bathymetryFile : transform(model.bathymetryPath, false);
+        auto& profile = model.runProfile;
+        profile.solverLibraryPath = transform(profile.solverLibraryPath, true);
+        if (!model.scenario) profile.canonicalConfigPath = transform(profile.canonicalConfigPath, false);
+        profile.toolchain.configExecutable = transform(profile.toolchain.configExecutable, true);
+        profile.toolchain.runnerExecutable = transform(profile.toolchain.runnerExecutable, true);
+        profile.toolchain.backendExecutable = transform(profile.toolchain.backendExecutable, true);
+        auto& draft = model.draft;
+        for (const auto& key : {QStringLiteral("source_path"), QStringLiteral("prepared_manifest_path")}) {
+            if (draft.domainPreparation.contains(key))
+                draft.domainPreparation.insert(key, transform(draft.domainPreparation.value(key).toString(), false));
+        }
+        if (draft.engineering && !draft.engineering->visitAssetReferences(
+                [&](QString& path, EngineeringAssetRole, const QString&, quint64) {
                     path = transform(path, false); return true;
-                }, error) || !document.setScenarioDraft(scenario, error)) return false;
+                }, error)) return false;
+        if (model.scenario) {
+            auto& scenario = *model.scenario;
+            if (!WorkspaceScenarioStorage::VisitNonRaster(scenario,
+                    [&](const QString&, QString& path, const QString&) {
+                        path = transform(path, false); return true;
+                    }, error)) return false;
+        }
     }
     const auto layers = document.layers();
     for (auto layer : layers) {
         layer.sourcePath = transform(layer.sourcePath, false);
         if (!document.upsertLayer(layer, error)) return false;
     }
-    return true;
+    return document.replaceModels(std::move(models), error);
 }
 
 class Collector
@@ -315,11 +317,13 @@ public:
     bool collect(WorkspaceDocument& document)
     {
         if (!WorkspaceScenarioStorage::ValidateBoundAliases(document, sourceBase_, error_)) return false;
-        if (document.scenarioDraft() && !scenario(*document.scenarioDraft())) return false;
-        auto profile = document.runProfile();
-        if (!document.scenarioDraft() && !profile.canonicalConfigPath.isEmpty()) {
-            const QString path = absolute(profile.canonicalConfigPath);
-            if (!canonical(path)) return false;
+        for (const auto& model : document.models()) {
+            if (model.scenario && !scenario(*model.scenario)) return false;
+            const auto& profile = model.runProfile;
+            if (!model.scenario && !profile.canonicalConfigPath.isEmpty()) {
+                const QString path = absolute(profile.canonicalConfigPath);
+                if (!canonical(path)) return false;
+            }
         }
         // Typed original input bytes are admitted before untyped aliases. The
         // binding remains immutable; an ROI/prepared grid is a separate file.
@@ -331,28 +335,31 @@ public:
                 return Fail(error_, ProjectStorage::tr("Typed source encoded size differs from its captured project binding."));
             if (file(path, layer.rasterSource->sourceSha256).isEmpty()) return false;
         }
-        if (document.modelDraft().engineering) {
-            auto inspected = *document.modelDraft().engineering;
-            if (!inspected.visitAssetReferences([&](QString& value, EngineeringAssetRole role,
-                    const QString& hash, quint64 bytes) {
-                    const QString path = absolute(value);
-                    const QString key = Identity(path);
-                    if (!paths_.contains(key) && bytes > ProjectArchive::MaximumTotalBytes - totalBytes_)
-                        return Fail(error_, ProjectStorage::tr("Engineering dependencies exceed the existing64GiB archive total."));
-                    if (!SafeSource(path, false, error_) ||
-                        !WorkspaceScenarioStorage::VerifyEngineeringBytes(path, role, hash, bytes,
-                            ProjectArchive::MaximumFileBytes, control_, error_,
-                            [&] { return SafeSource(path, false, error_); })) return false;
-                    return !file(path, hash, static_cast<qint64>(bytes)).isEmpty();
-                }, error_)) return false;
-        }
         const auto& execution = document.execution();
-        if (!execution.bathymetryFile.isEmpty() && file(absolute(execution.bathymetryFile)).isEmpty()) return false;
-        const auto& domain = document.modelDraft().domainPreparation;
-        const auto source = domain.value(QStringLiteral("source_path")).toString();
-        const auto manifest = domain.value(QStringLiteral("prepared_manifest_path")).toString();
-        if (!source.isEmpty() && file(absolute(source)).isEmpty()) return false;
-        if (!manifest.isEmpty() && prepared(absolute(manifest), {}).isEmpty()) return false;
+        for (const auto& model : document.models()) {
+            if (model.draft.engineering) {
+                auto inspected = *model.draft.engineering;
+                if (!inspected.visitAssetReferences([&](QString& value, EngineeringAssetRole role,
+                        const QString& hash, quint64 bytes) {
+                        const QString path = absolute(value);
+                        const QString key = Identity(path);
+                        if (!paths_.contains(key) && bytes > ProjectArchive::MaximumTotalBytes - totalBytes_)
+                            return Fail(error_, ProjectStorage::tr("Engineering dependencies exceed the existing64GiB archive total."));
+                        if (!SafeSource(path, false, error_) ||
+                            !WorkspaceScenarioStorage::VerifyEngineeringBytes(path, role, hash, bytes,
+                                ProjectArchive::MaximumFileBytes, control_, error_,
+                                [&] { return SafeSource(path, false, error_); })) return false;
+                        return !file(path, hash, static_cast<qint64>(bytes)).isEmpty();
+                    }, error_)) return false;
+            }
+            const auto& terrain = model.id == document.currentModelId() ? execution.bathymetryFile : model.bathymetryPath;
+            if (!terrain.isEmpty() && file(absolute(terrain)).isEmpty()) return false;
+            const auto& domain = model.draft.domainPreparation;
+            const auto source = domain.value(QStringLiteral("source_path")).toString();
+            const auto manifest = domain.value(QStringLiteral("prepared_manifest_path")).toString();
+            if (!source.isEmpty() && file(absolute(source)).isEmpty()) return false;
+            if (!manifest.isEmpty() && prepared(absolute(manifest), {}).isEmpty()) return false;
+        }
         if ((mode_ == ProjectStorageMode::EmbeddedAll || mode_ == ProjectStorageMode::Hdf5EmbeddedAll) && !execution.resultDirectory.isEmpty() &&
             result(absolute(execution.resultDirectory)).isEmpty()) return false;
         for (const auto& layer : document.layers()) {
@@ -490,7 +497,7 @@ private:
         for (qsizetype i = 0; i < sources.parentDirectories; ++i) {
             const QString name = ancestor.dirName();
             if (!SafeRelative(name) || !ancestor.cdUp())
-                return Fail(error_, ProjectStorage::tr("Cannot preserve the MC/DG overlay directory layout: %1").arg(source));
+                return Fail(error_, ProjectStorage::tr("Cannot preserve the computational mesh directory layout: %1").arg(source));
             relativeDirectory.prepend(name);
         }
         relativeDirectory.prepend(folder(QStringLiteral("overlay")));
@@ -500,7 +507,7 @@ private:
             const QString entry = QDir::cleanPath(directory + QLatin1Char('/') + relative);
             const qint64 size = QFileInfo(table).size();
             if (size > HybridOverlayFormat::MaximumTableBytes)
-                return Fail(error_, ProjectStorage::tr("The MC/DG table exceeds the overlay size limit: %1").arg(table));
+                return Fail(error_, ProjectStorage::tr("The computational mesh table exceeds the size limit: %1").arg(table));
             if (!admit(table, entry, {}, nullptr, false, size)) return false;
         }
         // Verify that the exact description whose references were collected
@@ -917,69 +924,73 @@ bool ProjectStorage::retainDocumentSources(const WorkspaceDocument& document,
     ProjectMountLeaseSet candidate;
     // Protect the configuration file itself before reading its dependency list.
     if (!ProjectMountStore::retainPaths(paths, candidate, error, control)) return false;
-    const QString configured = document.runProfile().canonicalConfigPath;
-    const QString configPath = configured.isEmpty() ? QString() : Absolute(configured, base);
-    if (!document.scenarioDraft() && !configPath.isEmpty() && QFileInfo(configPath).isFile()) {
-        if (SecretPath(configPath) || !NoSymlinkAncestors(configPath, error))
-            return Fail(error, ProjectStorage::tr("Project configuration reference is unsafe."));
-        QByteArray bytes;
-        QString readError;
-        if (ReadBounded(configPath, WorkspaceDocument::MaximumDocumentBytes, bytes, &readError, control)) {
-            QJsonParseError parseError;
-            const auto json = QJsonDocument::fromJson(bytes, &parseError);
-            // Broken ordinary external inputs remain repairable on Open. Valid
-            // registered dependencies still need lifetime before async work.
-            if (parseError.error == QJsonParseError::NoError && json.isObject()) {
-                const auto config = ScenarioDocument::resolveInputPaths(json.object(),
-                    QFileInfo(configPath).absolutePath());
-                QStringList dependencies;
-                for (const auto& value : config.value(QStringLiteral("inputs")).toArray()) {
-                    const QString path = value.toObject().value(QStringLiteral("path")).toString();
-                    if (!path.isEmpty()) dependencies.append(path);
+    QSet<QString> checked;
+    quint64 managedBytes = 0;
+    for (const auto& model : document.models()) {
+        const QString configured = model.runProfile.canonicalConfigPath;
+        const QString configPath = configured.isEmpty() ? QString() : Absolute(configured, base);
+        if (!model.scenario && !configPath.isEmpty() && QFileInfo(configPath).isFile()) {
+            if (SecretPath(configPath) || !NoSymlinkAncestors(configPath, error))
+                return Fail(error, ProjectStorage::tr("Project configuration reference is unsafe."));
+            QByteArray bytes;
+            QString readError;
+            if (ReadBounded(configPath, WorkspaceDocument::MaximumDocumentBytes, bytes, &readError, control)) {
+                QJsonParseError parseError;
+                const auto json = QJsonDocument::fromJson(bytes, &parseError);
+                // Broken ordinary external inputs remain repairable on Open. Valid
+                // registered dependencies still need lifetime before async work.
+                if (parseError.error == QJsonParseError::NoError && json.isObject()) {
+                    const auto config = ScenarioDocument::resolveInputPaths(json.object(),
+                        QFileInfo(configPath).absolutePath());
+                    QStringList dependencies;
+                    for (const auto& value : config.value(QStringLiteral("inputs")).toArray()) {
+                        const QString path = value.toObject().value(QStringLiteral("path")).toString();
+                        if (!path.isEmpty()) dependencies.append(path);
+                    }
+                    const auto coastal = config.value(QStringLiteral("coastal_data")).toObject();
+                    for (const auto* name : {"topobathymetry", "roughness", "structures"}) {
+                        const QString path = coastal.value(QLatin1String(name)).toObject()
+                            .value(QStringLiteral("asset")).toObject().value(QStringLiteral("path")).toString();
+                        if (!path.isEmpty()) dependencies.append(path);
+                    }
+                    for (const auto& value : coastal.value(QStringLiteral("vertical_datum_transformations")).toArray()) {
+                        const QString path = value.toObject().value(QStringLiteral("report")).toObject()
+                            .value(QStringLiteral("path")).toString();
+                        if (!path.isEmpty()) dependencies.append(path);
+                    }
+                    if (dependencies.size() > ProjectArchive::MaximumFiles - paths.size())
+                        return Fail(error, ProjectStorage::tr("Registered canonical source paths exceed the existing 20000-entry ownership bound."));
+                    paths.append(dependencies);
+                    ProjectMountLeaseSet additional;
+                    if (!ProjectMountStore::retainPaths(dependencies, additional, error, control)) return false;
+                    candidate.insert(candidate.end(), additional.begin(), additional.end());
                 }
-                const auto coastal = config.value(QStringLiteral("coastal_data")).toObject();
-                for (const auto* name : {"topobathymetry", "roughness", "structures"}) {
-                    const QString path = coastal.value(QLatin1String(name)).toObject()
-                        .value(QStringLiteral("asset")).toObject().value(QStringLiteral("path")).toString();
-                    if (!path.isEmpty()) dependencies.append(path);
-                }
-                for (const auto& value : coastal.value(QStringLiteral("vertical_datum_transformations")).toArray()) {
-                    const QString path = value.toObject().value(QStringLiteral("report")).toObject()
-                        .value(QStringLiteral("path")).toString();
-                    if (!path.isEmpty()) dependencies.append(path);
-                }
-                if (dependencies.size() > ProjectArchive::MaximumFiles - paths.size())
-                    return Fail(error, ProjectStorage::tr("Registered canonical source paths exceed the existing 20000-entry ownership bound."));
-                ProjectMountLeaseSet additional;
-                if (!ProjectMountStore::retainPaths(dependencies, additional, error, control)) return false;
-                candidate.insert(candidate.end(), additional.begin(), additional.end());
+            } else if (control.isCancelled()) {
+                return Fail(error, ProjectStorage::tr("Project source retention cancelled."));
             }
-        } else if (control.isCancelled()) {
-            return Fail(error, ProjectStorage::tr("Project source retention cancelled."));
         }
-    }
-    if (document.modelDraft().engineering) {
-        auto engineeringSources = *document.modelDraft().engineering;
-        QSet<QString> checked; quint64 managedBytes = 0;
-        if (!engineeringSources.visitAssetReferences([&](QString& value, EngineeringAssetRole role,
-                const QString& hash, quint64 bytes) {
-                const QString path = Absolute(value, base);
-                QString managed;
-                if (!ProjectMountStore::managedRoot(path, managed, error)) return false;
-                // Ordinary external locators can remain offline. A retained
-                // managed root cannot excuse a missing/changed concrete child.
-                if (managed.isEmpty()) return true;
-                const auto key = WorkspaceScenarioStorage::LocatorKey(path, base);
-                if (!checked.contains(key)) {
-                    if (bytes > ProjectAssetPromotion::MaximumBytes - managedBytes)
-                        return Fail(error, ProjectStorage::tr("Managed engineering references exceed the existing64GiB bound."));
-                    managedBytes += bytes; checked.insert(key);
-                }
-                return SafeSource(path, false, error) &&
-                    WorkspaceScenarioStorage::VerifyEngineeringBytes(path, role, hash, bytes,
-                        ProjectAssetPromotion::MaximumBytes, control, error,
-                        [&] { return SafeSource(path, false, error); });
-            }, error)) return false;
+        if (model.draft.engineering) {
+            auto engineeringSources = *model.draft.engineering;
+            if (!engineeringSources.visitAssetReferences([&](QString& value, EngineeringAssetRole role,
+                    const QString& hash, quint64 bytes) {
+                    const QString path = Absolute(value, base);
+                    QString managed;
+                    if (!ProjectMountStore::managedRoot(path, managed, error)) return false;
+                    // Ordinary external locators can remain offline. A retained
+                    // managed root cannot excuse a missing/changed concrete child.
+                    if (managed.isEmpty()) return true;
+                    const auto key = WorkspaceScenarioStorage::LocatorKey(path, base);
+                    if (!checked.contains(key)) {
+                        if (bytes > ProjectAssetPromotion::MaximumBytes - managedBytes)
+                            return Fail(error, ProjectStorage::tr("Managed engineering references exceed the existing64GiB bound."));
+                        managedBytes += bytes; checked.insert(key);
+                    }
+                    return SafeSource(path, false, error) &&
+                        WorkspaceScenarioStorage::VerifyEngineeringBytes(path, role, hash, bytes,
+                            ProjectAssetPromotion::MaximumBytes, control, error,
+                            [&] { return SafeSource(path, false, error); });
+                }, error)) return false;
+        }
     }
     if (control.isCancelled()) return Fail(error, ProjectStorage::tr("Project source retention cancelled."));
     output = std::move(candidate);
@@ -1149,30 +1160,32 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
     }
     struct EngineeringReference { QString path, hash; quint64 bytes; EngineeringAssetRole role; };
     QVector<EngineeringReference> embeddedEngineering;
-    if (archive && candidate.document.modelDraft().engineering) {
-        auto inspected = *candidate.document.modelDraft().engineering;
-        if (!inspected.visitAssetReferences([&](QString& value, EngineeringAssetRole role,
-                const QString& hash, quint64 bytes) {
-                if (!value.startsWith(QStringLiteral("external:")) && QDir::isRelativePath(value)) {
-                    if (embeddedEngineering.size() >= ProjectArchive::MaximumFiles)
-                        return Fail(error, ProjectStorage::tr("Embedded engineering references exceed the existing20000-entry bound."));
-                    embeddedEngineering.append({value, hash, bytes, role});
-                }
-                return true;
-            }, error)) return false;
-    }
     QVector<std::pair<QString, QString>> embeddedRegisteredFiles;
-    if (archive && candidate.document.scenarioDraft()) {
-        auto inspected = *candidate.document.scenarioDraft();
-        if (!WorkspaceScenarioStorage::VisitNonRaster(inspected,
-                [&](const QString&, QString& value, const QString& hash) {
+    if (archive) for (const auto& model : candidate.document.models()) {
+        if (model.draft.engineering) {
+            auto inspected = *model.draft.engineering;
+            if (!inspected.visitAssetReferences([&](QString& value, EngineeringAssetRole role,
+                    const QString& hash, quint64 bytes) {
                     if (!value.startsWith(QStringLiteral("external:")) && QDir::isRelativePath(value)) {
-                        if (embeddedRegisteredFiles.size() >= ProjectArchive::MaximumFiles)
-                            return Fail(error, ProjectStorage::tr("Registered embedded references exceed the existing 20000-entry bound."));
-                        embeddedRegisteredFiles.append({value, hash});
+                        if (embeddedEngineering.size() >= ProjectArchive::MaximumFiles)
+                            return Fail(error, ProjectStorage::tr("Embedded engineering references exceed the existing20000-entry bound."));
+                        embeddedEngineering.append({value, hash, bytes, role});
                     }
                     return true;
                 }, error)) return false;
+        }
+        if (model.scenario) {
+            auto inspected = *model.scenario;
+            if (!WorkspaceScenarioStorage::VisitNonRaster(inspected,
+                    [&](const QString&, QString& value, const QString& hash) {
+                        if (!value.startsWith(QStringLiteral("external:")) && QDir::isRelativePath(value)) {
+                            if (embeddedRegisteredFiles.size() >= ProjectArchive::MaximumFiles)
+                                return Fail(error, ProjectStorage::tr("Registered embedded references exceed the existing 20000-entry bound."));
+                            embeddedRegisteredFiles.append({value, hash});
+                        }
+                        return true;
+                    }, error)) return false;
+        }
     }
     if (!TransformPaths(candidate.document, [&](const QString& value, bool machine) {
             if (value.isEmpty()) return QString();
@@ -1213,17 +1226,17 @@ bool ProjectStorage::read(const QString& path, ProjectStorageDocument& output,
         if (!ReadOverlaySources(description, sources, error, control)) return false;
         const qsizetype bundleEnd = relative.indexOf(QLatin1Char('/'), 5);
         if (!relative.startsWith(QLatin1String("data/")) || bundleEnd < 0)
-            return Fail(error, tr("The embedded MC/DG description is outside its data directory: %1").arg(relative));
+            return Fail(error, tr("The embedded computational mesh description is outside its data directory: %1").arg(relative));
         const QString prefix = relative.left(bundleEnd + 1);
         const QDir base(QFileInfo(relative).path());
         for (const auto& table : sources.tables) {
             const QString entry = QDir::cleanPath(base.filePath(table));
             if (!entry.startsWith(prefix))
-                return Fail(error, tr("The embedded MC/DG table is outside its data directory: %1").arg(table));
+                return Fail(error, tr("The embedded computational mesh table is outside its data directory: %1").arg(table));
             const QString source = Confined(entry, embeddedBase, error);
             if (source.isEmpty()) return false;
             if (QFileInfo(source).size() > HybridOverlayFormat::MaximumTableBytes)
-                return Fail(error, tr("The MC/DG table exceeds the overlay size limit: %1").arg(source));
+                return Fail(error, tr("The computational mesh table exceeds the size limit: %1").arg(source));
         }
     }
     // Codec entry hashes bind its own manifest. Cross-check typed source

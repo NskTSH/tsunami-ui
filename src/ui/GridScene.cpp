@@ -481,7 +481,7 @@ void GridScene::rebuildRaster()
     if (hasGrid && showShoreline_)
         renderShoreline();
 
-    // Combined computation: lines, DG mesh, MC grid, native DG field.
+    // Combined computation: lines, unstructured mesh, structured grid, field.
     renderHybridOverlay();
 
     // Layer 25: Bathymetry isolines
@@ -1018,7 +1018,7 @@ void GridScene::renderPreparedGeometry()
             item->setOpacity(layer.opacity);
             item->setData(0, QStringLiteral("prepared-result-geometry"));
             item->setToolTip(layer.geometry->triangleCount() > 0
-                ? tr("Computed DG mesh: %1 triangles. Field shown as %2.")
+                ? tr("Unstructured mesh: %1 triangles. Field shown as %2.")
                     .arg(layer.geometry->triangleCount()).arg(layer.geometry->projectionMethod())
                 : tr("Computed hierarchy: %1 level outlines. Field shown as %2.")
                     .arg(layer.geometry->hierarchyLevelCount()).arg(layer.geometry->projectionMethod()));
@@ -1753,7 +1753,7 @@ void GridScene::renderHybridOverlay()
             auto* item = addPixmap(QPixmap::fromImage(dgFieldImage_));
             item->setPos(bounds.topLeft());
             item->setScale(1.0 / scale);
-            item->setToolTip(tr("%1 on the native DG triangles").arg(overlay->elementValueLabel));
+            item->setToolTip(tr("%1 on the unstructured mesh").arg(overlay->elementValueLabel));
             keep(item, top + 1.0);
         }
     }
@@ -1775,7 +1775,7 @@ void GridScene::renderHybridOverlay()
         for (const QLineF& edge : std::as_const(hybridMeshEdges_)) tiles.add(edge.p1(), edge.p2());
         for (const QPainterPath& path : tiles.take()) {
             auto* item = addPath(path, dgMeshPen_);
-            item->setToolTip(tr("DG mesh: %1 triangles").arg(overlay->triangles.size()));
+            item->setToolTip(tr("Unstructured mesh: %1 triangles").arg(overlay->triangles.size()));
             dgMeshItems_.append(item);
             keep(item, top + 4.0);
         }

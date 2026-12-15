@@ -1,8 +1,10 @@
 #include "RunRequest.h"
+#include "WorkspaceScenarioJson_p.h"
 #include "TerminalRunManifest.h"
 #include "ScenarioDocument.h"
 #include "ProjectAssetPromotion.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -304,6 +306,8 @@ QJsonObject RunRequest::toJson() const
         {QStringLiteral("toolchain"), toolchainObject},
         {QStringLiteral("policy"), policyObject},
     };
+    if (!modelId.isEmpty() || !modelName.isEmpty())
+        root.insert(QStringLiteral("model"), QJsonObject{{"id", modelId}, {"name", modelName}});
     return root;
 }
 
@@ -322,6 +326,16 @@ bool RunRequest::fromJson(const QJsonObject& object, RunRequest* result, QString
         for (const auto& key : {"input_mode", "canonical_config", "restart_from_package", "gauges"})
             prototype.remove(QLatin1String(key));
         expectedPolicy.remove(QStringLiteral("gauge_sample_interval_steps"));
+    }
+    if (!legacy && object.contains(QStringLiteral("model"))) {
+        const auto model = object.value(QStringLiteral("model")).toObject();
+        candidate.modelId = model.value(QStringLiteral("id")).toString();
+        candidate.modelName = model.value(QStringLiteral("name")).toString();
+        if (!WorkspaceScenarioJson::Keys(model, {"id", "name"}) ||
+            !WorkspaceScenarioJson::Identifier(candidate.modelId) ||
+            !WorkspaceScenarioJson::Text(candidate.modelName, 256, false))
+            return Fail(error, QCoreApplication::translate("RunRequest", "run request model identity is invalid"));
+        prototype.insert(QStringLiteral("model"), model);
     }
     if (object.keys() != prototype.keys() ||
         !object.value(QStringLiteral("policy")).isObject() ||

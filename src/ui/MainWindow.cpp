@@ -566,8 +566,8 @@ void MainWindow::setupMenuBar()
     openResultFileAction->setObjectName(QStringLiteral("openResultFileAction"));
     openResultFileAction->setToolTip(tr("Show one result text matrix as a preview; it is not added to the project"));
     connect(openResultFileAction, &QAction::triggered, gridViewer_, &GridViewerWidget::openResultFileDialog);
-    // Decomposition lines, DG mesh and DG field of a combined MC/DG calculation.
-    auto* openHybridAction = fileMenu->addAction(tr("Open MC/DG Overlay..."));
+    // Subdomains and mesh geometry of a calculation.
+    auto* openHybridAction = fileMenu->addAction(tr("Open Computational Mesh..."));
     openHybridAction->setObjectName(QStringLiteral("openHybridOverlayAction"));
     connect(openHybridAction, &QAction::triggered, gridViewer_, &GridViewerWidget::openHybridOverlayDialog);
 
@@ -736,7 +736,7 @@ void MainWindow::setupDocks()
     // Left: the objects of the project over the layers the map draws.
     objectTree_ = new ObjectTreeWidget(this);
     layerList_ = new LayerListWidget(this);
-    objectsDock_ = makeDock(tr("Objects"), "objectsDock", objectTree_);
+    objectsDock_ = makeDock(tr("Objects"), "objectsDock", objectTree_->createPanel(this));
     layersDock_ = makeDock(tr("Layers"), "layersDock", layerList_);
 
     // Right: the properties of what is selected. Forms that are taller than a
@@ -1548,6 +1548,9 @@ void MainWindow::applyDocumentView()
     if (!view->geometry.isEmpty()) restoreGeometry(view->geometry);
     else restoreLayout();
     if (!view->windowState.isEmpty()) restoreState(view->windowState, kLayoutVersion);
+    // The tool panels open when their tool or step is used, never with a
+    // remembered layout (a histogram left open opened again at the start).
+    for (QDockWidget* dock : {profileDock_, coastDock_, marigramDock_, simulationDock_, analysisDock_}) dock->hide();
     applyViewPresentation(viewId_, true);
     if (gridViewer_) {
         restorePlaybackSettings();
@@ -1713,8 +1716,14 @@ bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QB
                 overlays.grid = state.visible;
                 overlays.gridStyle = state.style;
             } else if (MapOverlayRole::IsHybrid(role) && state.visible) {
-                // The map holds one MC/DG overlay: the first one with a shown part.
-                if (overlays.hybridPath.isEmpty()) overlays.hybridPath = layer->sourcePath;
+                // The map holds one computational mesh: the first one with a shown part.
+                if (overlays.hybridPath.isEmpty()) {
+                    overlays.hybridPath = layer->sourcePath;
+                    if (const auto* group = project_->document().layer(layer->parentId)) {
+                        overlays.hybridGroupId = group->id;
+                        overlays.hybridTitle = ProjectNode::DisplayName(*group);
+                    }
+                }
                 if (!ProjectStorage::sameFilePath(overlays.hybridPath, layer->sourcePath)) continue;
                 overlays.order.insert(role, overlayZ);
                 if (role == MapOverlayRole::HybridLines) { overlays.lines = true; overlays.linesStyle = state.style; }
@@ -1880,7 +1889,7 @@ bool MainWindow::presentView(GridViewerWidget* viewer, const QString& viewId, QB
     QString overlayError;
     viewer->presentLegends(legends);
     if (!viewer->presentMapOverlays(overlays, &overlayError))
-        layerErrors.push_back(tr("MC/DG overlay: %1").arg(overlayError));
+        layerErrors.push_back(tr("Computational mesh: %1").arg(overlayError));
     if (bindSharedData && viewer == gridViewer_ && project_->gridDataset()->isLoaded())
         viewer->addBathymetryLayer(QFileInfo(project_->bathymetryPath()).fileName());
     rasterUpdate.finish();
@@ -1968,14 +1977,14 @@ bool MainWindow::saveCurrentProject(const bool saveAs)
         if (!cancelled) QMessageBox::warning(this, tr("Save Project Failed"), error);
         return false;
     }
-    // With links only, MC/DG overlays stay where they are (embedding copies
+    // With links only, computational meshes stay where they are (embedding copies
     // them with their tables). Say so before the user relies on it.
     if (chooseStorage) {
         QStringList linked = ProjectStorage::externalHybridOverlayLinks(snapshot, project_->projectFilePath(), mode);
         for (QString& link : linked) link = QDir::toNativeSeparators(link);
         if (!linked.isEmpty() &&
             QMessageBox::information(this, tr("Save Project"),
-                tr("The project keeps links to these MC/DG overlays:\n%1\n\n"
+                tr("The project keeps links to these computational meshes:\n%1\n\n"
                    "Copy them with the project file, or save with input data, to open it on another computer.")
                     .arg(linked.join(QLatin1Char('\n'))),
                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok) != QMessageBox::Ok)
@@ -2310,6 +2319,7 @@ bool MainWindow::settleModelForms(bool allWindows, QString* error)
 
 void MainWindow::updateModelPreparationState()
 {
+    simRunner_->setModelIdentity(project_->currentModelId(), ProjectNode::DisplayModelName(project_->document().currentModel()));
     simRunner_->setModelDraft(project_->modelDraft());
     simRunner_->setModelPreparationError({});
     if (project_->runProfile().inputMode == RunInputMode::LegacyParameters &&
@@ -2365,6 +2375,13 @@ void MainWindow::connectModules()
     connect(domainMapController_,&DomainMapController::pendingEditsChanged,scenarioAuthoring_,[this]{scenarioAuthoring_->noteViewEdit();});
     connect(buildingMapController_,&BuildingMapController::pendingEditsChanged,scenarioAuthoring_,[this]{scenarioAuthoring_->noteViewEdit();});
     connect(project_.data(), &Project::modelDraftChanged, this, &MainWindow::updateModelPreparationState);
+    connect(project_.data(), &Project::currentModelChanged, this, [this](const QString& id) {
+        if (!project_->takeModelTerrainLoadRequest()) return;
+        QTimer::singleShot(0, this, [this, id, revision = project_->authoringRevision()] {
+            if (project_->currentModelId() == id && project_->authoringRevision() == revision)
+                loadBathymetry(project_->bathymetryPath(), false, {}, false, true);
+        });
+    });
     updateModelPreparationState();
     connect(domainBuilder_, &DomainBuilderWidget::gridOpenRequested, this,
             [this](const QString& path) { loadBathymetry(path, false, RasterImportOptions{}); });
@@ -2511,7 +2528,7 @@ void MainWindow::followMovingCamera(const QString& viewId, const QPointF& center
 }
 
 void MainWindow::loadBathymetry(const QString& requestedPath, bool restoreParameters,
-    const std::optional<RasterImportOptions>& overrideOptions, const bool repairSourceBinding)
+    const std::optional<RasterImportOptions>& overrideOptions, const bool repairSourceBinding, const bool modelTerrain)
 {
     const QString path = WithoutUserLinks(requestedPath);
     const auto io = project_ ? project_->ioRetirementGroup() : QSharedPointer<QtThreadRetirementGroup>{};
@@ -2519,7 +2536,7 @@ void MainWindow::loadBathymetry(const QString& requestedPath, bool restoreParame
         statusBar()->showMessage(tr("Terrain loading is unavailable while this workspace closes."), 15000); return;
     }
     QString pendingError;
-    if (!settleModelDrafts(true, &pendingError)) {
+    if (!modelTerrain && !settleModelDrafts(true, &pendingError)) {
         statusBar()->showMessage(tr("Terrain replacement blocked: %1").arg(pendingError), 15000);
         return;
     }
@@ -2597,8 +2614,8 @@ void MainWindow::loadBathymetry(const QString& requestedPath, bool restoreParame
     statusBar()->showMessage(tr("Loading bathymetry: %1...").arg(path));
 
     connect(loader, &AsyncGridLoader::loadFinished, this,
-            [this, observed = QPointer<MainWindow>(this), loader, path, currentProject, generation, stagedGrid, repairBaseline, previousPath, io, publication](bool ok) {
-        io->afterNativeExit(loader, [this, observed, loader, path, currentProject, generation, stagedGrid, repairBaseline, previousPath, io, publication, ok]() mutable {
+            [this, observed = QPointer<MainWindow>(this), loader, path, currentProject, generation, stagedGrid, repairBaseline, previousPath, io, publication, modelTerrain](bool ok) {
+        io->afterNativeExit(loader, [this, observed, loader, path, currentProject, generation, stagedGrid, repairBaseline, previousPath, io, publication, ok, modelTerrain]() mutable {
             const auto current = [&] {
                 return observed && project_ == currentProject && currentProject->isCurrentGridPublication(publication);
             };
@@ -2656,7 +2673,7 @@ void MainWindow::loadBathymetry(const QString& requestedPath, bool restoreParame
                     pendingRunParameterPath_.clear();
                 }
                 restoringRunInputs_ = false;
-                publication = currentProject->commitGridSourcePath(path, publication);
+                if (!modelTerrain) publication = currentProject->commitGridSourcePath(path, publication);
                 if (!current()) return;
                 simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
                 if (!current()) return;
@@ -2813,8 +2830,8 @@ void MainWindow::loadTreeObjects(const QString& targetId, const QStringList& pat
         title = tr("Open Result Package");
         break;
     case ProjectObjectType::Hybrid:
-        title = tr("Open MC/DG Overlay");
-        filter = tr("MC/DG overlay (*.json);;All Files (*)");
+        title = tr("Open Computational Mesh");
+        filter = tr("Computational mesh (*.json);;All Files (*)");
         extensions = {QStringLiteral("json")};
         break;
     default:
@@ -2882,12 +2899,12 @@ void MainWindow::loadTreeObjects(const QString& targetId, const QStringList& pat
             QString error;
             auto overlay = LoadHybridOverlay(path, &error);
             if (!overlay) {
-                report(tr("Cannot load MC/DG overlay: %1").arg(error));
+                report(tr("Cannot load computational mesh: %1").arg(error));
                 continue;
             }
             const QString name = overlay->title.isEmpty() ? QFileInfo(path).completeBaseName() : overlay->title;
-            if (project_->addMapOverlayLayers(path, tr("MC/DG: %1").arg(name), &error).isEmpty())
-                report(tr("Cannot load MC/DG overlay: %1").arg(error));
+            if (project_->addMapOverlayLayers(path, name, &error).isEmpty())
+                report(tr("Cannot load computational mesh: %1").arg(error));
         } else if (paramEditor_) {
             QString error;
             if (!paramEditor_->loadFromFile(path, &error)) {

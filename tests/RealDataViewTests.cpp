@@ -1,11 +1,11 @@
 // Opens real data in the main window through the same entry points as the menus
 // (File > Open Bathymetry, File > Open .par file, File > Open Result Package,
-// MC/DG > Load MC/DG overlay...) and saves window captures. Skipped unless
+// File > Open Computational Mesh...) and saves window captures. Skipped unless
 // NSKTSH_VIEW_BATHYMETRY is set:
 //   NSKTSH_VIEW_BATHYMETRY  an ESRI ASCII raster
 //   NSKTSH_VIEW_PARAMETERS  optional .par file
 //   NSKTSH_VIEW_PACKAGES    result package folders, ';'-separated (the last stays shown)
-//   NSKTSH_VIEW_OVERLAY     optional MC/DG overlay description (.json)
+//   NSKTSH_VIEW_OVERLAY     optional computational mesh description (.json)
 //   NSKTSH_VIEW_SHOTS       optional folder for the captures
 //   NSKTSH_VIEW_OFFLINE     disable OSM downloads during the automated view
 //   NSKTSH_VIEW_TREE        parent of result-package folders to open into the typed tree
@@ -41,6 +41,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
+#include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
@@ -49,6 +50,8 @@
 #include <QGraphicsPixmapItem>
 #include <QToolBar>
 #include <QGraphicsView>
+#include <QHeaderView>
+#include <QLineEdit>
 #include <QMap>
 #include <QMdiArea>
 #include <QMdiSubWindow>
@@ -59,9 +62,11 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
+#include <QToolButton>
 #include <QTranslator>
 #include <QTreeWidget>
 #include <QUuid>
@@ -137,7 +142,7 @@ void RealDataViewTests::embeddedOverlaySurvivesRelocation()
     Project project;
     project.setBathymetryPath(bathymetry);
     if (!packages.isEmpty()) project.setResultDirectory(packages.constLast());
-    QVERIFY2(!project.addMapOverlayLayers(copiedDescription, QStringLiteral("MC/DG: Japan Sea"), &error).isEmpty(),
+    QVERIFY2(!project.addMapOverlayLayers(copiedDescription, QStringLiteral("Japan Sea"), &error).isEmpty(),
         qPrintable(error));
     const QString original = root.filePath(QStringLiteral("project/japan-sea.tsunamiproj"));
     QVERIFY2(project.saveProject(original, ProjectStorageMode::Hdf5EmbeddedAll, &error), qPrintable(error));
@@ -192,8 +197,9 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
     const QString overlay = qEnvironmentVariable("NSKTSH_VIEW_OVERLAY");
     const QString shots = qEnvironmentVariable("NSKTSH_VIEW_SHOTS");
     const QString treePackageParent = qEnvironmentVariable("NSKTSH_VIEW_TREE");
+    const bool russian = qgetenv("TSUNAMI_UI_LANGUAGE") == "ru";
     QTranslator treeTranslator;
-    if (!treePackageParent.isEmpty() && qgetenv("TSUNAMI_UI_LANGUAGE") == "ru") {
+    if (!treePackageParent.isEmpty() && russian) {
         QVERIFY(treeTranslator.load(QStringLiteral(":/i18n/tsunamiui_ru.qm")));
         QVERIFY(qApp->installTranslator(&treeTranslator));
     }
@@ -226,6 +232,27 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
     // A window off the desktop is never exposed; grab() paints it all the same.
     if (qEnvironmentVariableIsSet("NSKTSH_VIEW_UNSEEN")) QTest::qWait(500);
     else QVERIFY(QTest::qWaitForWindowExposed(window.get()));
+    auto* tree = window->findChild<ObjectTreeWidget*>();
+    auto* treeDock = window->findChild<QDockWidget*>(QStringLiteral("objectsDock"));
+    if (!treePackageParent.isEmpty()) {
+        QVERIFY(tree && treeDock);
+        window->resizeDocks({treeDock}, {390}, Qt::Horizontal);
+        window->resizeDocks({treeDock}, {680}, Qt::Vertical);
+        auto* home = treeDock->findChild<QToolButton*>(QStringLiteral("objectTreeHome"));
+        auto* add = treeDock->findChild<QToolButton*>(QStringLiteral("objectTreeAdd"));
+        auto* search = treeDock->findChild<QLineEdit*>(QStringLiteral("objectTreeSearch"));
+        QVERIFY(home && add && search && tree->header()->isVisible());
+        QCOMPARE(home->toolTip(), russian ? QStringLiteral("Свернуть до разделов") : QStringLiteral("Collapse to Sections"));
+        QCOMPARE(add->toolTip(), russian ? QStringLiteral("Добавить") : QStringLiteral("Add"));
+        QCOMPARE(search->placeholderText(), russian ? QStringLiteral("Поиск") : QStringLiteral("Search"));
+        QCOMPARE(tree->headerItem()->text(0), russian ? QStringLiteral("Наименование") : QStringLiteral("Name"));
+        auto* models = tree->topLevelItem(7);
+        QCOMPARE(models->text(0), russian ? QStringLiteral("Модели") : QStringLiteral("Models"));
+        QCOMPARE(models->childCount(), 1);
+        QCOMPARE(models->child(0)->text(0), russian ? QStringLiteral("Модель 1") : QStringLiteral("Model 1"));
+        QVERIFY(models->child(0)->font(0).bold());
+        capture(*treeDock, QStringLiteral("00_object_tree_empty.png"));
+    }
     auto* viewer = window->findChild<GridViewerWidget*>();
     QVERIFY(viewer);
     const auto fit = [viewer] {
@@ -274,7 +301,6 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
         viewer->setParameterSet(editor->parameterSet(), QFileInfo(parameters).fileName());
     }
 
-    auto* tree = window->findChild<ObjectTreeWidget*>();
     QString resultFolder;
     if (!treePackageParent.isEmpty()) {
         QVERIFY(tree);
@@ -334,7 +360,7 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
               viewer->activeFrame()->minVal, viewer->activeFrame()->maxVal);
     }
 
-    // File > Open MC/DG Overlay...: the description becomes layers of the project.
+    // File > Open Computational Mesh...: the description becomes layers of the project.
     const auto showOverlayPart = [&project](const QString& viewId, const QString& role, bool shown) {
         for (const WorkspaceLayerData& layer : project->layers()) {
             if (layer.kind != WorkspaceLayerKind::MapOverlay || layer.datasetId != role) continue;
@@ -347,8 +373,8 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
     };
     if (!overlay.isEmpty()) {
         QString error;
-        QVERIFY2(!project->addMapOverlayLayers(overlay, QStringLiteral("MC/DG: S7 Japan Sea"), &error).isEmpty(),
-                 qPrintable(error));
+        // The demo project registers the short title used in its Objects tree.
+        QVERIFY2(!project->addMapOverlayLayers(overlay, QStringLiteral("S7 Japan Sea"), &error).isEmpty(), qPrintable(error));
         QTRY_VERIFY_WITH_TIMEOUT(!viewer->hybridOverlayPath().isEmpty(), 60000);
     }
     fit();
@@ -370,17 +396,43 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
     }
     capture(*window, QStringLiteral("02_loaded_default_palette.png"));
     if (!treePackageParent.isEmpty()) {
+        QString error;
+        const auto copy = project->copyModel(project->currentModelId(), &error);
+        QVERIFY2(!copy.isEmpty(), qPrintable(error));
+        QVERIFY2(project->setCurrentModel(copy, &error), qPrintable(error));
+        auto* models = tree->topLevelItem(7);
+        QTRY_COMPARE(tree->topLevelItem(7)->childCount(), 2);
+        models = tree->topLevelItem(7);
+        QVERIFY(!models->child(0)->font(0).bold());
+        QVERIFY(models->child(1)->font(0).bold());
+        models->child(1)->setExpanded(false);
+        auto* meshes = tree->topLevelItem(3);
+        QCOMPARE(meshes->text(0), russian ? QStringLiteral("Расчётные сетки") : QStringLiteral("Computational meshes"));
+        QCOMPARE(meshes->childCount(), 1);
+        auto* mesh = meshes->child(0);
+        QCOMPARE(mesh->text(0), QStringLiteral("S7 Japan Sea"));
+        QCOMPARE(mesh->child(0)->text(0), russian ? QStringLiteral("Границы подобластей") : QStringLiteral("Subdomain boundaries"));
+        mesh->setExpanded(true);
+        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+            QVERIFY(!(*it)->text(0).contains(QStringLiteral("MC/DG")));
+            QVERIFY(!(*it)->text(0).contains(QStringLiteral("MC / DG")));
+        }
         tree->scrollToTop();
         QCOMPARE(tree->topLevelItemCount(), 8);
         for (int index = 0; index < tree->topLevelItemCount(); ++index) {
             const auto* root = tree->topLevelItem(index);
             const QRect rect = tree->visualItemRect(root);
             QVERIFY(tree->viewport()->rect().contains(rect.center()));
-            QVERIFY2(QFontMetrics(root->font(0)).horizontalAdvance(root->text(0)) + 8 <=
+            QVERIFY2(QFontMetrics(tree->font()).horizontalAdvance(root->text(0)) + tree->iconSize().width() +
+                         tree->style()->pixelMetric(QStyle::PM_IndicatorWidth, nullptr, tree) + 10 <=
                          rect.intersected(tree->viewport()->rect()).width(),
                      qPrintable(root->text(0)));
+            QVERIFY(!root->icon(0).isNull());
+            QVERIFY(root->flags() & Qt::ItemIsUserCheckable);
+            QVERIFY(!root->text(0).contains(QStringLiteral("(empty)"), Qt::CaseInsensitive));
+            QVERIFY(!root->text(0).contains(QStringLiteral("(пусто)"), Qt::CaseInsensitive));
         }
-        capture(*tree, QStringLiteral("09_object_tree.png"));
+        capture(*treeDock, QStringLiteral("09_object_tree.png"));
         capture(*window, QStringLiteral("10_object_tree_in_window.png"));
         window.reset();
         owner.requestApplicationRetirement();
@@ -915,11 +967,11 @@ void RealDataViewTests::measureRealDataResponsiveness()
             QVERIFY(!first->scene()->hybridOverlay());
         }
         QVERIFY2(probe.run(QStringLiteral("open_mcdg"), maps, i == 0 ? "cold" : "warm", i, [&] {
-            // Same post-dialog path as Open MC/DG Overlay, including its initial validation.
+            // Same post-dialog path as Open Computational Mesh, including its initial validation.
             const auto data = LoadHybridOverlay(overlay, &error);
             probe.mark(QStringLiteral("overlay_preflight"));
             if (!data) return false;
-            overlayGroup = project->addMapOverlayLayers(overlay, QStringLiteral("MC/DG: %1").arg(data->title), &error);
+            overlayGroup = project->addMapOverlayLayers(overlay, data->title, &error);
             return !overlayGroup.isEmpty();
         }, [&] {
             return first->scene()->hybridOverlay() &&

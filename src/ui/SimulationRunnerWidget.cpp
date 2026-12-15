@@ -2418,6 +2418,8 @@ SolverRunOptions SimulationRunnerWidget::solverOptions(ProjectMountLeaseSet sour
     options.repeatedFrom = repeatedFrom_;
     options.parameterSnapshot = params_ ? params_->toSnapshot() : QJsonObject{};
     options.modelDraft = modelDraft_;
+    options.modelId = modelId_;
+    options.modelName = modelName_;
     options.rasterImport = selectedRasterImport();
     options.bathymetryPath = canonical ? QString() : bathymetryPath_;
     options.canonicalConfigPath = canonical ? profile.canonicalConfigPath : QString();
@@ -2521,6 +2523,13 @@ void SimulationRunnerWidget::cancelModelCheck()
     modelCheckCancellation_->store(true);
     cancelBtn_->setEnabled(false);
     statusLabel_->setText(tr("Cancelling the model check…"));
+}
+
+void SimulationRunnerWidget::setModelIdentity(const QString& id, const QString& name)
+{
+    if (modelId_ != id) invalidateModelCheck();
+    modelId_ = id;
+    modelName_ = name;
 }
 
 void SimulationRunnerWidget::setModelDraft(const ModelDraft& draft)

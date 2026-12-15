@@ -367,7 +367,10 @@ bool ProfileTool::maskedSample(std::size_t index) const
 void ProfileTool::paintEvent(QPaintEvent*)
 {
     QPainter p(this);
-    p.fillRect(rect(), Qt::white);
+    // The window's colours (a dark Windows theme gives a dark chart); the
+    // exported graphs keep their own light page.
+    p.fillRect(rect(), palette().base());
+    const bool dark = palette().base().color().lightness() < 128;
 
     int margin = 40;
     const int chartTop = std::max(margin + 30, infoLabel_->geometry().bottom() + 20);
@@ -379,7 +382,7 @@ void ProfileTool::paintEvent(QPaintEvent*)
     if (range < 1e-12) range = 1.0;
 
     // Axes
-    p.setPen(Qt::black);
+    p.setPen(palette().text().color());
     p.drawLine(chartRect.bottomLeft(), chartRect.bottomRight());
     p.drawLine(chartRect.bottomLeft(), chartRect.topLeft());
 
@@ -388,7 +391,7 @@ void ProfileTool::paintEvent(QPaintEvent*)
     p.drawText(chartRect.bottomLeft() + QPoint(-35, 0), QString::number(profileMin_, 'f', 1));
 
     // Profile line
-    p.setPen(QPen(QColor(0, 80, 180), 1.5));
+    p.setPen(QPen(dark ? QColor(90, 165, 255) : QColor(0, 80, 180), 1.5));
     const double dx = profile_.size() > 1
         ? static_cast<double>(chartRect.width()) / static_cast<double>(profile_.size() - 1) : 0.0;
 

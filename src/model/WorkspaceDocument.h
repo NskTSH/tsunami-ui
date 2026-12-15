@@ -25,7 +25,7 @@ enum class WorkspaceLayerKind
     Annotation,
     Parameters,
     InputRaster,
-    // Drawn over the fields: shoreline, calculation grid, MC/DG lines and meshes.
+    // Drawn over the fields: shoreline, calculation grid, mesh boundaries and edges.
     MapOverlay,
 };
 
@@ -37,7 +37,7 @@ inline const QString Shoreline = QStringLiteral("shoreline");
 inline const QString Sources = QStringLiteral("sources");
 inline const QString ComputationMask = QStringLiteral("computation_mask");
 inline const QString ComputationalGrid = QStringLiteral("computational_grid");
-// Parts of an MC/DG overlay description (sourcePath = its .json), under a group.
+// Parts of an computational mesh description (sourcePath = its .json), under a group.
 inline const QString HybridLines = QStringLiteral("mcdg_lines");
 inline const QString HybridField = QStringLiteral("mcdg_field");
 inline const QString HybridMesh = QStringLiteral("mcdg_mesh");
@@ -182,10 +182,26 @@ struct WorkspaceExecutionState
     QString simulatorExecutable;
 };
 
+struct WorkspaceModel
+{
+    QString id;
+    QString name;
+    QString parentId;
+    int defaultNumber = 0;
+    ModelDraft draft;
+    std::optional<WorkspaceScenarioDraft> scenario;
+    RunProfile runProfile;
+    QList<GaugeDefinition> gauges;
+    // The active model uses WorkspaceExecutionState::bathymetryFile. This
+    // locator is saved when leaving the model and restored on the next switch.
+    QString bathymetryPath;
+};
+
 class WorkspaceDocument
 {
 public:
-    static constexpr int CurrentSchemaVersion = 7;
+    static constexpr int CurrentSchemaVersion = 8;
+    static constexpr qsizetype MaximumModels = 128;
     // Ids of the overlays the document derives from its terrain and parameters.
     static const QString ShorelineLayerId;
     static const QString SourcesLayerId;
@@ -208,11 +224,18 @@ public:
     bool hasParameterSnapshot() const { return !parameterSnapshot_.isEmpty(); }
     const QJsonObject& parameterSnapshot() const { return parameterSnapshot_; }
     bool setParameterSnapshot(const QJsonObject& snapshot, QString* error = nullptr);
-    const RunProfile& runProfile() const { return runProfile_; }
+    const QVector<WorkspaceModel>& models() const { return models_; }
+    const WorkspaceModel& currentModel() const { return models_.at(currentModelIndex_); }
+    const QString& currentModelId() const { return currentModel().id; }
+    const WorkspaceModel* model(const QString& id) const;
+    bool setCurrentModel(const QString& id);
+    // Replace values atomically, retaining the current model if it still exists.
+    bool replaceModels(QVector<WorkspaceModel> models, QString* error = nullptr);
+    const RunProfile& runProfile() const { return currentModel().runProfile; }
     bool setRunProfile(const RunProfile& profile, QString* error = nullptr);
-    const ModelDraft& modelDraft() const { return modelDraft_; }
+    const ModelDraft& modelDraft() const { return currentModel().draft; }
     bool setModelDraft(const ModelDraft& draft, QString* error = nullptr);
-    const std::optional<WorkspaceScenarioDraft>& scenarioDraft() const { return scenarioDraft_; }
+    const std::optional<WorkspaceScenarioDraft>& scenarioDraft() const { return currentModel().scenario; }
     QVector<WorkspaceScenarioAsset> scenarioAssets() const;
     bool setScenarioDraft(const std::optional<WorkspaceScenarioDraft>& draft, QString* error = nullptr);
     // Pure value transaction. Existing/new input layers and the accepted draft
@@ -220,7 +243,7 @@ public:
     bool applyScenarioInputs(const std::optional<WorkspaceScenarioDraft>& draft,
                              const QVector<WorkspaceLayerData>& inputs,
                              QString* error = nullptr);
-    const QList<GaugeDefinition>& gauges() const { return gauges_; }
+    const QList<GaugeDefinition>& gauges() const { return currentModel().gauges; }
     bool setGauges(const QList<GaugeDefinition>& gauges, QString* error = nullptr);
     const QList<WorkspaceAnnotation>& annotations() const { return annotations_; }
     bool setAnnotations(const QList<WorkspaceAnnotation>& annotations, QString* error = nullptr);
@@ -267,6 +290,8 @@ public:
                        QString* error = nullptr);
 
 private:
+    WorkspaceModel& editCurrentModel() { return models_[currentModelIndex_]; }
+    bool syncGaugeLayer(QString* error);
     static QString nextViewId(const QVector<WorkspaceViewState>& views);
     void ensureLayerStates(const WorkspaceLayerData& layer);
     // Shoreline with a terrain layer; sources, mask and calculation grid with a
@@ -276,10 +301,8 @@ private:
     QString name_ = QStringLiteral("Untitled");
     WorkspaceExecutionState execution_;
     QJsonObject parameterSnapshot_;
-    RunProfile runProfile_;
-    ModelDraft modelDraft_;
-    std::optional<WorkspaceScenarioDraft> scenarioDraft_;
-    QList<GaugeDefinition> gauges_;
+    QVector<WorkspaceModel> models_;
+    qsizetype currentModelIndex_ = 0;
     QList<WorkspaceAnnotation> annotations_;
     QVector<WorkspaceLayerData> layers_;
     QVector<WorkspaceViewState> views_;

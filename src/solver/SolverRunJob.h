@@ -32,6 +32,7 @@ struct SolverRunOptions
     // application journal at solver-jobs/<runId>; there is no temporary fallback.
     QString applicationDataDirectory;
     QJsonObject requestedProfileJson;
+    QString modelId, modelName;
     QList<GaugeDefinition> gauges;
     QString repeatedFrom;
     QJsonObject parameterSnapshot;

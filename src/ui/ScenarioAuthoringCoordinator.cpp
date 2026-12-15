@@ -280,6 +280,13 @@ ScenarioAuthoringCoordinator::ScenarioAuthoringCoordinator(Project* project) : Q
 {
     setObjectName("scenarioAuthoringCoordinator");
     connect(project, &Project::projectChanged, this, [this] { if (!publishing_) refreshViews(); });
+    connect(project, &Project::prepareModelSwitch, this, [this](bool* allowed, QString* error) {
+        if (allowed && *allowed) *allowed = settleAndWait(nullptr, error);
+    }, Qt::DirectConnection);
+    connect(project, &Project::currentModelChanged, this, [this] {
+        noteViewEdit();
+        acceptViews();
+    });
 }
 ScenarioAuthoringCoordinator::~ScenarioAuthoringCoordinator() { cancel(); }
 bool ScenarioAuthoringCoordinator::attachRetirement(ApplicationRetirementCoordinator* owner,

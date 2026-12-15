@@ -375,6 +375,7 @@ add_library(TsunamiUiWorkspace STATIC
     src/ui/GridViewerWidget.cpp
     src/ui/MapToolBox.cpp
     src/ui/map_tool_icons.qrc
+    src/ui/object_tree_icons.qrc
     src/ui/GridScene.cpp
     src/ui/GradientEditor.cpp
     src/ui/MapLegend.cpp

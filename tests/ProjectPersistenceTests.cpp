@@ -419,6 +419,7 @@ QJsonObject VersionOne(const QString& parameters, const QString& bathymetry = {}
     document.execution().parameterFile = parameters;
     document.execution().bathymetryFile = bathymetry;
     QJsonObject object = QJsonDocument::fromJson(document.encode()).object();
+    DropSchemaEightFields(object);
     object.insert(QStringLiteral("schema_version"), 1);
     object.remove(QStringLiteral("scenario_draft"));
     object.remove(QStringLiteral("model_draft"));

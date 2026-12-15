@@ -1,16 +1,20 @@
 #pragma once
 
+#include <QHash>
 #include <QPointer>
 #include <QString>
 #include <QTreeWidget>
 
+#include <optional>
+
 class Project;
+class QMenu;
 struct ProjectNode;
 struct WorkspaceLayerData;
 
 // The objects of the project (top left): terrain with its shoreline, the
 // calculation parameters with their sources, mask and grid, result packages
-// with their fields, MC/DG overlays, and the model objects edited in the
+// with their fields, computational meshes, and the model objects edited in the
 // Properties panel. The tree is built from the project's nodes (ProjectNode)
 // by their parents. A check box shows or hides the object in the active map
 // window; selecting an object shows its properties; drawable objects are
@@ -25,6 +29,7 @@ public:
     Q_ENUM(ModelObject)
 
     explicit ObjectTreeWidget(QWidget* parent = nullptr);
+    QWidget* createPanel(QWidget* parent);
 
     // The map window whose visibility the check boxes show and change.
     void bind(Project* project, const QString& viewId);
@@ -50,7 +55,7 @@ public:
 signals:
     void layerSelected(const QString& layerId);
     void modelObjectSelected(ObjectTreeWidget::ModelObject object);
-    // A result package, MC/DG overlay or other removable object.
+    // A result package, computational mesh or other removable object.
     void removeRequested(const QString& layerId);
     void closePreviewRequested();
     void loadRequested(const QString& targetId, const QStringList& paths);
@@ -64,16 +69,25 @@ protected:
 
 private:
     void rebuild();
+    QHash<QString, bool> expansionState();
+    void setFilter(const QString& text);
+    void filterRows();
+    void sortObjects();
     void refreshChecks();
     void onItemChanged(QTreeWidgetItem* item, int column);
+    void addObjectActions(QMenu& menu, QTreeWidgetItem* selected);
     void showContextMenu(const QPoint& position);
-    void setVisibility(const QStringList& layerIds, bool visible);
+    void setItemVisibility(QTreeWidgetItem* item, bool visible);
+    void editModelName(const QString& id);
     void editFolderName(const QString& id, bool create);
     QTreeWidgetItem* itemOf(const QString& nodeId) const;
 
     QPointer<Project> project_;
     QString viewId_;
     QString preview_;
+    QString filter_;
+    QHash<QString, bool> searchExpansion_;
+    std::optional<Qt::SortOrder> sortOrder_;
     bool syncing_ = false;
     bool rebuildQueued_ = false;
 };

@@ -43,7 +43,7 @@ struct ProjectStorageDocument
     ProjectMountLeaseSet sourceLifetime;
 };
 
-// The grid and MC/DG strips are inline. These are all file references in
+// The grid and subdomains are inline. These are all file references in
 // version 1. The archive collector and the renderer share this interpretation.
 namespace HybridOverlayFormat {
 inline constexpr qint64 MaximumDescriptionBytes = 1024 * 1024;
@@ -59,7 +59,7 @@ class ProjectStorage
 public:
     static QString modeId(ProjectStorageMode mode);
     static bool sameFilePath(const QString& first, const QString& second);
-    // Unique MC/DG description paths that the selected storage mode links to.
+    // Unique computational mesh descriptions that the selected storage mode links to.
     // Relative locators are resolved against the current project directory.
     static QStringList externalHybridOverlayLinks(const WorkspaceDocument& document,
         const QString& sourceProjectPath, ProjectStorageMode mode);
