@@ -1,6 +1,7 @@
 #include "DomainBuilderWidget.h"
 #include "DecimalSpinBox.h"
 #include "model/QtThreadRetirementGroup.h"
+#include "model/NativeFilePath.h"
 #include <QThread>
 #include <exception>
 #include "DomainSourceInspectionTask_p.inc"
@@ -684,7 +685,7 @@ DomainBuilderWidget::DomainBuilderWidget(QWidget* parent) : QWidget(parent)
     connect(browseInput, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(this, tr("Input elevations"), input_->text(),
             tr("Raster data (*.asc *.grd *.z *.h5 *.hdf5);;ESRI ASCII grid (*.asc *.grd);;Z matrix (*.z);;Numerical HDF5 raster (*.h5 *.hdf5);;All files (*)"));
-        if (!path.isEmpty()) setInputPath(path);
+        if (!path.isEmpty()) setInputPath(WithoutUserLinks(path));
     });
     connect(browseOutput, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getExistingDirectory(this, tr("Parent folder for new domain"), output_->text());

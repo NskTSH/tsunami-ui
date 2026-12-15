@@ -1,6 +1,7 @@
 #include "MapToolBox.h"
 
 #include <QAction>
+#include <QEvent>
 #include <QFrame>
 #include <QIcon>
 #include <QIconEngine>
@@ -70,7 +71,6 @@ MapToolBox::MapToolBox(QWidget* map)
     setWidgetResizable(true);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setFocusPolicy(Qt::NoFocus);
-    setFixedWidth(50 + verticalScrollBar()->sizeHint().width());
     auto* body = new QWidget;
     body->setLayout(sections_);
     sections_->setContentsMargins(2, 2, 2, 2);
@@ -83,6 +83,26 @@ MapToolBox::MapToolBox(QWidget* map)
         "QToolButton { border: 1px solid transparent; border-radius: 4px; padding: 4px; }"
         "QToolButton:hover { border-color: palette(mid); background: palette(alternate-base); }"
         "QToolButton:checked { border-color: palette(highlight); background: palette(alternate-base); }"));
+    connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { fitWidth(); });
+    fitWidth();
+}
+
+void MapToolBox::fitWidth()
+{
+    const int content = widget() ? widget()->sizeHint().width() : 0;
+    const int scrollBar = verticalScrollBar()->maximum() > 0 ? verticalScrollBar()->sizeHint().width() : 0;
+    const int width = content + scrollBar + 2 * frameWidth();
+    if (width != this->width() || minimumWidth() != width) setFixedWidth(width);
+}
+
+bool MapToolBox::event(QEvent* event)
+{
+    const bool handled = QScrollArea::event(event);
+    // Style, font or DPI changes resize the buttons.
+    if (event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange ||
+        event->type() == QEvent::LayoutRequest || event->type() == QEvent::Polish)
+        fitWidth();
+    return handled;
 }
 
 void MapToolBox::addSection(QToolBar* section, bool separated)
@@ -97,6 +117,7 @@ void MapToolBox::addSection(QToolBar* section, bool separated)
     section->setFloatable(false);
     section->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     sections_->insertWidget(sections_->count() - 1, section, 0, Qt::AlignHCenter);
+    fitWidth();
 }
 
 void MapToolBox::setModelToolbars(QToolBar* domain, QToolBar* buildings)
@@ -115,17 +136,23 @@ void MapToolBox::setModelSections(bool domainVisible, bool buildingsVisible)
     for (QAction* action : buildings_->actions()) action->setVisible(buildingsVisible);
     domain_->setVisible(domainVisible);
     buildings_->setVisible(buildingsVisible);
+    fitWidth();
 }
 
 void MapToolBox::configureAction(QAction* action, const QString& iconName, const QKeySequence& shortcut)
 {
     const QString detail = action->toolTip();
-    const QString title = tr("%1 (%2)").arg(action->text(), shortcut.toString(QKeySequence::NativeText));
     action->setIcon(icon(iconName));
-    action->setToolTip(detail == action->text() ? title : title + QLatin1Char('\n') + detail);
     action->setShortcut(shortcut);
+    setActionHint(action, detail);
     action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     map_->addAction(action);
+}
+
+void MapToolBox::setActionHint(QAction* action, const QString& detail)
+{
+    const QString title = tr("%1 (%2)").arg(action->text(), action->shortcut().toString(QKeySequence::NativeText));
+    action->setToolTip(detail.isEmpty() || detail == action->text() ? title : title + QLatin1Char('\n') + detail);
 }
 
 QIcon MapToolBox::icon(const QString& name)

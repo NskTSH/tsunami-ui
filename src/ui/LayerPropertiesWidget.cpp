@@ -451,8 +451,6 @@ void LayerPropertiesWidget::refresh()
     const DataRange range = dataRange_ ? dataRange_(layerId_) : DataRange{};
     const bool defined = state->rangeMinimum && state->rangeMaximum;
     scale_->setCurrentIndex(defined ? 1 : 0);
-    minimum_->setReadOnly(!defined);
-    maximum_->setReadOnly(!defined);
     if (defined) {
         minimum_->setText(Number(*state->rangeMinimum));
         maximum_->setText(Number(*state->rangeMaximum));
@@ -463,7 +461,7 @@ void LayerPropertiesWidget::refresh()
         minimum_->clear();
         maximum_->clear();
     }
-    minimum_->setToolTip(defined ? QString() : tr("Automatic: choose \"Defined limits\" to set it"));
+    minimum_->setToolTip(defined ? QString() : tr("Automatic now: a number typed here fixes the limits"));
     maximum_->setToolTip(minimum_->toolTip());
     dataRangeLabel_->setText(range ? tr("%1 .. %2 %3").arg(Number(range->first.first), Number(range->first.second),
                                                            range->second).trimmed()
@@ -498,13 +496,19 @@ bool LayerPropertiesWidget::change(const std::function<void(WorkspaceLayerState&
 
 void LayerPropertiesWidget::commitLimits()
 {
-    if (minimum_->isReadOnly()) return;
     const std::optional<double> low = ParseNumber(minimum_->text());
     const std::optional<double> high = ParseNumber(maximum_->text());
     if (!low || !high || !(*low < *high)) {
         // Not a valid scale: show the stored one again.
         refresh();
         return;
+    }
+    // Automatic: the boxes show the data range. A number typed over it fixes
+    // the limits ("Defined limits"); boxes left as shown change nothing.
+    if (scale_->currentIndex() == 0) {
+        const DataRange range = dataRange_ ? dataRange_(layerId_) : DataRange{};
+        if (range && minimum_->text() == Number(range->first.first) &&
+            maximum_->text() == Number(range->first.second)) return;
     }
     change([low, high](WorkspaceLayerState& state) {
         state.rangeMinimum = low;

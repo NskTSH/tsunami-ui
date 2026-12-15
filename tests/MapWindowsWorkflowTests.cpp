@@ -31,6 +31,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsView>
+#include <QInputDialog>
 #include <QListWidget>
 #include <QMimeData>
 #include <QTabBar>
@@ -39,8 +40,11 @@
 #include <QMenuBar>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QTimer>
+#include <QUrl>
 #include <QTreeWidgetItemIterator>
 #include <QUuid>
 #include <QtTest>
@@ -57,6 +61,13 @@ QTreeWidgetItem* TreeItem(QTreeWidget* tree, const QString& layerId)
 {
     for (QTreeWidgetItemIterator it(tree); *it; ++it)
         if ((*it)->data(0, Qt::UserRole).toString() == layerId) return *it;
+    return nullptr;
+}
+
+QTreeWidgetItem* ObjectNode(QTreeWidget* tree, const QString& id)
+{
+    for (QTreeWidgetItemIterator it(tree); *it; ++it)
+        if ((*it)->data(0, Qt::UserRole + 2).toString() == id) return *it;
     return nullptr;
 }
 
@@ -119,6 +130,9 @@ private slots:
     void newMapReusesTerrainWithTheSamePaletteAndRange();
     void secondMapWindowKeepsItsOwnLayers();
     void objectsAreDraggedFromTheTreeToMapsAndLists();
+    void typeRootsAreFixedAndClassifyOlderDocuments();
+    void treeMenusTargetTheirFolderAndF2Renames();
+    void treeDropLoadsByTypeAndChecksFoldersPerMap();
     void mapWindowsAreUndoneWithoutLosingEarlierEdits();
 };
 
@@ -142,6 +156,183 @@ QSharedPointer<Project> MapWindowsWorkflowTests::makeProject(MainWindow** window
     if (!QTest::qWaitFor([&] { return project->gridDataset()->isLoaded() && project->bathymetryPath() == bath; }, 15000))
         return {};
     return project;
+}
+
+void MapWindowsWorkflowTests::typeRootsAreFixedAndClassifyOlderDocuments()
+{
+    Project project;
+    ObjectTreeWidget tree;
+    const QString viewId = project.views().front().id;
+    tree.bind(&project, viewId);
+    const QStringList names{
+        QStringLiteral("Terrain (bathymetry)"), QStringLiteral("Calculation parameters"),
+        QStringLiteral("Calculation results"), QStringLiteral("MC/DG layers"),
+        QStringLiteral("Gauges"), QStringLiteral("Labels"), QStringLiteral("Buildings")};
+    QCOMPARE(tree.topLevelItemCount(), 8);
+    for (int index = 0; index < names.size(); ++index) {
+        const auto* item = tree.topLevelItem(index);
+        QCOMPARE(item->text(0), names.at(index) + QStringLiteral(" (empty)"));
+        QCOMPARE(item->foreground(0).color(), tree.palette().color(QPalette::PlaceholderText));
+    }
+    QCOMPARE(tree.topLevelItem(7)->text(0), QStringLiteral("Model"));
+    QCOMPARE(tree.topLevelItem(7)->childCount(), 5);
+
+    // Schema-7 data in file/load order, with no persisted type nodes or folders.
+    const auto par = root_.filePath(QStringLiteral("legacy.par"));
+    const auto bath = root_.filePath(QStringLiteral("legacy.asc"));
+    QVERIFY(ParameterSet{}.saveToFile(par));
+    QVERIFY(Write(bath, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n1 2\n3 4\n"));
+    QVERIFY(project.setAnnotations({{QStringLiteral("note"), QStringLiteral("Harbor"), 0, 0}}));
+    project.setParFilePath(par);
+    project.setBathymetryPath(bath);
+    const QString file = root_.filePath(QStringLiteral("flat-schema-7.tsunamiproj"));
+    QString error;
+    QVERIFY2(project.saveProject(file, &error), qPrintable(error));
+    Project reopened;
+    QVERIFY2(reopened.loadProject(file, &error, true), qPrintable(error));
+    const QByteArray before = reopened.document().encode();
+    tree.bind(&reopened, viewId);
+    QCOMPARE(TreeItem(&tree, QStringLiteral("bathymetry"))->parent(), tree.topLevelItem(0));
+    QCOMPARE(TreeItem(&tree, QStringLiteral("parameters"))->parent(), tree.topLevelItem(1));
+    QCOMPARE(TreeItem(&tree, QStringLiteral("annotations"))->parent(), tree.topLevelItem(5));
+    for (const int index : {0, 1, 5}) QCOMPARE(tree.topLevelItem(index)->text(0), names.at(index));
+    QCOMPARE(reopened.document().encode(), before);
+    QVERIFY(!reopened.isDirty());
+}
+
+void MapWindowsWorkflowTests::treeMenusTargetTheirFolderAndF2Renames()
+{
+    Project project;
+    ObjectTreeWidget tree;
+    const QString root = ProjectNode::TypeRootId(ProjectObjectType::Results);
+    const QString folder = project.createObjectFolder(root, QStringLiteral("Run group"));
+    QVERIFY(!folder.isEmpty());
+    tree.bind(&project, project.views().front().id);
+    tree.resize(360, 460);
+    tree.show();
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &tree, [] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) menu->close();
+        if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) dialog->reject();
+    });
+    QSignalSpy load(&tree, &ObjectTreeWidget::loadRequested);
+    for (const QString& id : {root, folder}) {
+        auto* item = ObjectNode(&tree, id);
+        QVERIFY(item);
+        bool actionFound = false;
+        QTimer::singleShot(0, &tree, [&actionFound] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (auto* action : menu->actions()) {
+                if (action->text() != QStringLiteral("Open Result Package...")) continue;
+                actionFound = true;
+                QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
+                return;
+            }
+            menu->close();
+        });
+        watchdog.start(1000);
+        emit tree.customContextMenuRequested(tree.visualItemRect(item).center());
+        watchdog.stop();
+        QVERIFY(actionFound);
+        QCOMPARE(load.count(), 1);
+        QCOMPARE(load.takeFirst(), (QList<QVariant>{id, QStringList{}}));
+    }
+
+    tree.setCurrentItem(ObjectNode(&tree, folder));
+    QTimer::singleShot(0, &tree, [] {
+        if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+            dialog->setTextValue(QStringLiteral("Renamed runs"));
+            dialog->accept();
+        }
+    });
+    watchdog.start(1000);
+    QTest::keyClick(&tree, Qt::Key_F2);
+    watchdog.stop();
+    QCOMPARE(project.document().layer(folder)->name, QStringLiteral("Renamed runs"));
+    QVERIFY(project.undo());
+    QCOMPARE(project.document().layer(folder)->name, QStringLiteral("Run group"));
+}
+
+void MapWindowsWorkflowTests::treeDropLoadsByTypeAndChecksFoldersPerMap()
+{
+    MainWindow* created = nullptr;
+    const auto project = makeProject(&created);
+    std::unique_ptr<MainWindow> window(created);
+    QVERIFY(project);
+    auto* tree = window->objectTree_;
+    const QString terrainRoot = ProjectNode::TypeRootId(ProjectObjectType::Terrain);
+    const QString terrainFolder = project->createObjectFolder(terrainRoot, QStringLiteral("Survey"));
+    const QString parFolder = project->createObjectFolder(ProjectNode::TypeRootId(ProjectObjectType::Parameters), QStringLiteral("Settings"));
+    const QString overlayFolder = project->createObjectFolder(ProjectNode::TypeRootId(ProjectObjectType::Hybrid), QStringLiteral("Mesh"));
+    QVERIFY(!terrainFolder.isEmpty() && !parFolder.isEmpty() && !overlayFolder.isEmpty());
+    const auto drop = [tree](const QString& id, const QMimeData& data) {
+        auto* item = ObjectNode(tree, id);
+        if (!item) return false;
+        tree->scrollToItem(item);
+        return DragAndDrop(tree->viewport(), tree->visualItemRect(item).center(), &data);
+    };
+    const auto files = [&drop](const QString& id, const QString& path) {
+        QMimeData data;
+        data.setUrls({QUrl::fromLocalFile(path)});
+        return drop(id, data);
+    };
+    const QString par = root_.filePath(QStringLiteral("other.par"));
+    QVERIFY(ParameterSet{}.saveToFile(par));
+    QTRY_VERIFY(ObjectNode(tree, parFolder));
+    QVERIFY(files(terrainFolder, par));
+    QVERIFY(window->statusBar()->currentMessage().contains(QStringLiteral("cannot be opened in this data type")));
+    QCOMPARE(project->parFilePath(), root_.filePath(QStringLiteral("maps.par")));
+    QVERIFY(files(parFolder, par));
+    QCOMPARE(project->parFilePath(), par);
+    QCOMPARE(project->document().layer(QStringLiteral("parameters"))->parentId, parFolder);
+
+    const QString asc = root_.filePath(QStringLiteral("drop.asc"));
+    QVERIFY(Write(asc, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n-4 -5\n-6 -7\n"));
+    QVERIFY(files(terrainFolder, asc));
+    QVERIFY(project->renameObjectFolder(terrainFolder, QStringLiteral("Japan Sea survey")));
+    QTRY_COMPARE_WITH_TIMEOUT(project->bathymetryPath(), asc, 10000);
+    QCOMPARE(project->document().layer(QStringLiteral("bathymetry"))->parentId, terrainFolder);
+
+    const QString overlay = root_.filePath(QStringLiteral("drop-overlay.json"));
+    QVERIFY(Write(overlay, R"({"format":"nsktsh-hybrid-overlay","version":1,"title":"Fixture",
+        "grid":{"rows":2,"columns":2,"dx_m":1,"dy_m":1},"strips":[{"begin":0,"end":2,"method":"MC"}]})"));
+    QVERIFY(files(overlayFolder, overlay));
+    QTRY_COMPARE(ObjectNode(tree, overlayFolder)->childCount(), 1);
+    QCOMPARE(ObjectNode(tree, overlayFolder)->child(0)->childCount(), 4);
+
+    const QString viewId = window->viewId();
+    const QString second = project->addView(QStringLiteral("other-map"), QStringLiteral("Other map"));
+    QVERIFY(!second.isEmpty());
+    QTRY_COMPARE(ObjectNode(tree, terrainFolder)->checkState(0), Qt::Checked);
+    TreeItem(tree, WorkspaceDocument::ShorelineLayerId)->setCheckState(0, Qt::Unchecked);
+    QTRY_COMPARE(ObjectNode(tree, terrainFolder)->checkState(0), Qt::PartiallyChecked);
+    ObjectNode(tree, terrainFolder)->setCheckState(0, Qt::Checked); // clicking the mixed box hides it
+    QTRY_COMPARE(ObjectNode(tree, terrainFolder)->checkState(0), Qt::Unchecked);
+    QVERIFY(!State(*project, viewId, QStringLiteral("bathymetry"))->visible);
+    QVERIFY(State(*project, second, QStringLiteral("bathymetry"))->visible);
+    QVERIFY(project->undo());
+    QVERIFY(State(*project, viewId, QStringLiteral("bathymetry"))->visible);
+    QVERIFY(!State(*project, viewId, terrainFolder)->visible);
+    QVERIFY(!window->layerList_->shownLayerIds().contains(terrainFolder));
+
+    QTRY_VERIFY(TreeItem(tree, QStringLiteral("bathymetry")));
+    const std::unique_ptr<QMimeData> terrain(tree->mimeData({TreeItem(tree, QStringLiteral("bathymetry"))}));
+    QVERIFY(terrain);
+    QVERIFY(!drop(parFolder, *terrain));
+    QCOMPARE(project->document().layer(QStringLiteral("bathymetry"))->parentId, terrainFolder);
+    QVERIFY(drop(terrainRoot, *terrain));
+    QVERIFY(project->document().layer(QStringLiteral("bathymetry"))->parentId.isEmpty());
+    QVERIFY(project->undo());
+    QCOMPARE(project->document().layer(QStringLiteral("bathymetry"))->parentId, terrainFolder);
+
+    // The existing grid reader also accepts a numeric Z matrix with a .grd suffix.
+    const QString grd = root_.filePath(QStringLiteral("drop.grd"));
+    QVERIFY(Write(grd, "-1 -2\n-3 -4\n"));
+    QVERIFY(files(terrainFolder, grd));
+    QTRY_COMPARE_WITH_TIMEOUT(project->bathymetryPath(), grd, 10000);
+    QCOMPARE(project->document().layer(QStringLiteral("bathymetry"))->parentId, terrainFolder);
 }
 
 void MapWindowsWorkflowTests::layoutHasObjectsLayersAndPropertiesOnly()
@@ -301,7 +492,9 @@ void MapWindowsWorkflowTests::lineColourOfAnOverlayIsAPropertyOfTheMap()
     QTRY_COMPARE(State(*project, viewId, WorkspaceDocument::ComputationalGridLayerId)->style
                      .value(WorkspaceLayerStyle::LineWidth).toDouble(), 2.5);
     // The terrain has isolines and a legend switch instead.
-    window->objectTree_->setCurrentItem(TreeItem(window->objectTree_, QStringLiteral("bathymetry")));
+    auto* terrain = TreeItem(window->objectTree_, QStringLiteral("bathymetry"));
+    QVERIFY(terrain);
+    window->objectTree_->setCurrentItem(terrain);
     QTRY_COMPARE(properties->layerId(), QStringLiteral("bathymetry"));
     QTRY_VERIFY(!colour->isVisibleTo(properties));
     QVERIFY(properties->findChild<QCheckBox*>(QStringLiteral("layerIsolines"))->isVisibleTo(properties));
@@ -471,13 +664,18 @@ void MapWindowsWorkflowTests::objectsAreDraggedFromTheTreeToMapsAndLists()
     };
     QVERIFY(node(WorkspaceDocument::ComputationalGridLayerId) != nodes.cend());
     QCOMPARE(node(WorkspaceDocument::ComputationalGridLayerId)->parentId, QStringLiteral("parameters"));
-    QCOMPARE(node(WorkspaceDocument::ComputationalGridLayerId)->fullName, QStringLiteral("maps.par / Computational grid"));
+    QCOMPARE(node(WorkspaceDocument::ComputationalGridLayerId)->fullName,
+             QStringLiteral("Calculation parameters / maps.par / Computational grid"));
     QCOMPARE(node(WorkspaceDocument::ComputationalGridLayerId)->kind, ProjectNodeKind::DerivedOverlay);
     QVERIFY(node(WorkspaceDocument::ComputationalGridLayerId)->drawable);
     QVERIFY(!node(QStringLiteral("parameters"))->drawable);   // the parameter file is not drawn itself
     QCOMPARE(node(ProjectNode::DomainId)->parentId, ProjectNode::ModelFolderId);
-    QVERIFY(!(TreeItem(tree, QStringLiteral("parameters"))->flags() & Qt::ItemIsDragEnabled));
-    QVERIFY(!tree->mimeData({TreeItem(tree, QStringLiteral("parameters"))}));
+    auto* parameters = TreeItem(tree, QStringLiteral("parameters"));
+    QVERIFY(parameters->flags() & Qt::ItemIsDragEnabled);
+    std::unique_ptr<QMimeData> parameterDrag(tree->mimeData({parameters}));
+    QVERIFY(parameterDrag);
+    QVERIFY(ProjectNodeMime::Decode(parameterDrag.get(), *project).isEmpty());
+    QCOMPARE(ProjectNodeMime::DecodeTreeNodes(parameterDrag.get(), *project), QStringList{QStringLiteral("parameters")});
 
     // Onto the map: shown there and selected. Nothing leaves the tree.
     std::unique_ptr<QMimeData> grid(tree->mimeData({TreeItem(tree, WorkspaceDocument::ComputationalGridLayerId)}));

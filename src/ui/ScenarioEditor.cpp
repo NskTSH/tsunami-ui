@@ -1,4 +1,5 @@
 #include "ScenarioEditor.h"
+#include "model/NativeFilePath.h"
 #include "ScenarioAuthoringCoordinator.h"
 #include "model/Project.h"
 #include <QUuid>
@@ -511,7 +512,7 @@ void ScenarioEditor::browseRaster(const QString& raster)
         document().value(prefix + ".asset.path").toString(), tr("Raster inputs (*.asc *.tif *.tiff);;All files (*)"));
     if (path.isEmpty()) return;
     QString error;
-    if (!editRaster(raster, path, {}, &error)) QMessageBox::warning(this, tr("Raster"), error);
+    if (!editRaster(raster, WithoutUserLinks(path), {}, &error)) QMessageBox::warning(this, tr("Raster"), error);
     else { fieldErrors_.remove(prefix + ".asset.path"); fieldErrors_.remove(prefix + ".asset.sha256"); }
     refresh();
 }

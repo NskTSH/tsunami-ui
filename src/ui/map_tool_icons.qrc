@@ -1,12 +1,15 @@
 <RCC>
   <qresource prefix="/map-tools">
     <file alias="pan.svg">map-icons/pan.svg</file>
+    <file alias="cursor.svg">map-icons/cursor.svg</file>
+    <file alias="info-cursor.svg">map-icons/info-cursor.svg</file>
     <file alias="zoom-in.svg">map-icons/zoom-in.svg</file>
     <file alias="zoom-out.svg">map-icons/zoom-out.svg</file>
     <file alias="zoom-box.svg">map-icons/zoom-box.svg</file>
     <file alias="fit.svg">map-icons/fit.svg</file>
     <file alias="profile.svg">map-icons/profile.svg</file>
     <file alias="gauge.svg">map-icons/gauge.svg</file>
+    <file alias="marigram.svg">map-icons/marigram.svg</file>
     <file alias="label.svg">map-icons/label.svg</file>
     <file alias="coast.svg">map-icons/coast.svg</file>
     <file alias="measure.svg">map-icons/measure.svg</file>

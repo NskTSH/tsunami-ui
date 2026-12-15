@@ -251,7 +251,7 @@ void VisibleGraphExportTests::coastCsvRetainsOrderCellsComponentsAndSignedValues
     for (qsizetype index = 0; index < samples.size(); ++index) {
         const auto row = CsvRow(lines.at(index + 1));
         const auto& sample = samples.at(index);
-        QCOMPARE(row.size(), 16);
+        QCOMPARE(row.size(), 18);
         QCOMPARE(row.at(0), QStringLiteral("run-a"));
         QCOMPARE(row.at(4), QStringLiteral("8.5"));
         QCOMPARE(row.at(10).toInt(), sample.displayIndex);
@@ -260,6 +260,9 @@ void VisibleGraphExportTests::coastCsvRetainsOrderCellsComponentsAndSignedValues
         QCOMPARE(row.at(13).toInt(), sample.column);
         QCOMPARE(row.at(14).toDouble(), -(sample.row * 100.0 + sample.column + 0.125));
         QCOMPARE(row.at(15).toDouble(), -sample.value);
+        // Along the coast from the start mark of the stretch (owner 15.12).
+        QCOMPARE(row.at(16).toDouble(), sample.distance);
+        QCOMPARE(row.at(17), coast.distanceInKm() ? QStringLiteral("km") : QStringLiteral("cell"));
     }
     QCOMPARE(samples.at(8).displayIndex, samples.at(7).displayIndex + 2);
     QCOMPARE(samples.at(7).componentId, 1);

@@ -573,6 +573,7 @@ void WorkspaceDocument::ensureLayerStates(const WorkspaceLayerData& layerValue)
         if (!exists) {
             WorkspaceLayerState state;
             state.layerId = layerValue.id;
+            state.visible = !layerValue.isObjectFolder();
             // Bathymetry layers show water depth (positive down): blues.
             state.palette = layerValue.kind == WorkspaceLayerKind::Bathymetry
                 ? QStringLiteral("ocean_blue") : QStringLiteral("ocean");
@@ -876,6 +877,7 @@ QString WorkspaceDocument::addView(const QString& preferredId, const QString& na
         for (const WorkspaceLayerData& layerValue : layers_) {
             WorkspaceLayerState state;
             state.layerId = layerValue.id;
+            state.visible = !layerValue.isObjectFolder();
             added.layers.push_back(state);
         }
     }

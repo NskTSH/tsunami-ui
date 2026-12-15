@@ -1,5 +1,6 @@
 #include "io/AsyncPackageLoader.h"
 #include "model/Project.h"
+#include "model/ProjectNode.h"
 #include "ProjectRetirementTestOwner.h"
 #include "model/ResultDataset.h"
 #include "model/GridDataset.h"
@@ -145,7 +146,63 @@ private slots:
     void frameWorkersRespectCombinedConcurrencyLimit();
     void manifestBindingRejectsReplacementBeforeAsyncAdmission();
     void pendingAndCachedTokensCannotWeakenBoundAdmission();
+    void packagesKeepTheirOwnPendingFolderTargets();
 };
+
+void AsyncPackageLoaderTests::packagesKeepTheirOwnPendingFolderTargets()
+{
+    QTemporaryDir directory;
+    const QString northPath = Package(directory.path(), QStringLiteral("north-run"));
+    const QString southPath = Package(directory.path(), QStringLiteral("south-run"));
+    const QString deletedPath = Package(directory.path(), QStringLiteral("deleted-folder-run"));
+    QVERIFY(!northPath.isEmpty() && !southPath.isEmpty() && !deletedPath.isEmpty());
+    auto owner = QSharedPointer<Project>::create();
+    Project& project = *owner;
+    QString error;
+    QVERIFY2(retirement_.installProject(owner, &error), qPrintable(error));
+    const auto root = ProjectNode::TypeRootId(ProjectObjectType::Results);
+    const auto north = project.createObjectFolder(root, QStringLiteral("North"));
+    const auto south = project.createObjectFolder(root, QStringLiteral("South"));
+    const auto deleted = project.createObjectFolder(south, QStringLiteral("Temporary"));
+    QVERIFY(!north.isEmpty() && !south.isEmpty() && !deleted.isEmpty());
+    QSignalSpy finished(&project, &Project::resultPackageFinished);
+    {
+        const auto target = project.targetObjectLoad(north);
+        QVERIFY(project.requestResultPackage(northPath, {}, true));
+    }
+    {
+        const auto target = project.targetObjectLoad(south);
+        QVERIFY(project.requestResultPackage(southPath, {}, true));
+    }
+    {
+        const auto target = project.targetObjectLoad(deleted);
+        QVERIFY(project.requestResultPackage(deletedPath, {}, true));
+    }
+    QVERIFY(project.renameObjectFolder(north, QStringLiteral("North shore")));
+    QVERIFY(project.deleteObjectFolder(deleted));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype{3}, 10000);
+    for (const auto& result : finished) QVERIFY(result.at(1).toBool());
+    const auto package = [&project](const QString& name) -> const WorkspaceLayerData* {
+        for (const auto& layer : project.layers())
+            if (layer.kind == WorkspaceLayerKind::Group && layer.name == name) return project.document().layer(layer.id);
+        return nullptr;
+    };
+    QVERIFY(package(QStringLiteral("north-run")));
+    QCOMPARE(package(QStringLiteral("north-run"))->parentId, north);
+    QVERIFY(package(QStringLiteral("south-run")));
+    QCOMPARE(package(QStringLiteral("south-run"))->parentId, south);
+    QVERIFY(package(QStringLiteral("deleted-folder-run")));
+    QVERIFY(package(QStringLiteral("deleted-folder-run"))->parentId.isEmpty());
+
+    // The cached path uses the same placement rules, with a single undo step.
+    {
+        const auto target = project.targetObjectLoad(south);
+        QVERIFY(project.requestResultPackage(northPath, {}, true));
+    }
+    QCOMPARE(package(QStringLiteral("north-run"))->parentId, south);
+    QVERIFY(project.undo());
+    QCOMPARE(package(QStringLiteral("north-run"))->parentId, north);
+}
 
 void AsyncPackageLoaderTests::manifestBindingRejectsReplacementBeforeAsyncAdmission()
 {

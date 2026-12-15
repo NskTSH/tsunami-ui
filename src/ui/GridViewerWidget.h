@@ -39,6 +39,7 @@ class TileProvider;
 class AnimationPlayer;
 class ProfileTool;
 class CoastHistogramTool;
+class MarigramTool;
 class Project;
 class WorkspaceMapTools;
 class BuildingMapTools;
@@ -79,6 +80,7 @@ public:
     AnimationPlayer* animationPlayer() const { return animPlayer_; }
     ProfileTool* profileTool() const { return profileTool_; }
     CoastHistogramTool* coastTool() const { return coastTool_; }
+    MarigramTool* marigramTool() const;
     WorkspaceMapTools* mapTools() const { return mapTools_; }
     BuildingMapTools* buildingMapTools() const { return buildingMapTools_; }
     DomainMapTools* domainMapTools() const { return domainMapTools_; }
@@ -148,6 +150,8 @@ public:
     QPointF viewCenter() const;
     double viewZoom() const;
     void restoreView(const QPointF& center, double zoom);
+    // Records a camera still settling after the wheel or a drag (before a save).
+    void flushCamera();
     void bindWorkspace(Project* project, const QString& viewId);
     bool selectWorkspaceResult(const QString& layerId, const QString& datasetId = {},
                                QString* error = nullptr);
@@ -208,7 +212,10 @@ signals:
     void resultsClearRequested();
     void workspacePresentationRequested();
     void resultPackageOpenRequested(const QString& path, const QString& runId);
+    // The camera of the map once it has settled (recorded in the project).
     void cameraChanged(const QPointF& center, double zoom);
+    // Every step while the map is dragged or zoomed (synchronized maps follow).
+    void cameraMoving(const QPointF& center, double zoom);
     void terrainContextChanged();
     void coastAnalysisRequested();
     void prepareBuildingInteractionChange(bool* allowed);
@@ -225,19 +232,30 @@ private:
     void setupUI();
     // Tells the scene what the map shows (OSM tiles at the matching zoom).
     void reportMapViewport();
+    // Sends the settled camera now (the movement has ended).
+    void commitCamera();
     void setupToolbar();
     void setupToolHint();
     void refreshToolHint();
     void placeToolHint();
-    enum class CanvasTool { Pan, ZoomRectangle, CoastPolygon, Measure };
+    // Pan is the plain cursor (drag moves the map); InfoCursor also labels the
+    // cell under the pointer.
+    enum class CanvasTool { Pan, InfoCursor, ZoomRectangle, CoastPolygon, Measure, Marigram };
+    void updateInfoCursor(QPointF scenePos, bool inside);
+    // A drawing tool (zoom box, polygon, measure) rather than one of the cursors.
+    bool drawingCanvasTool() const { return canvasTool_ != CanvasTool::Pan && canvasTool_ != CanvasTool::InfoCursor; }
     void activateCanvasTool(CanvasTool tool);
     void setCanvasTool(CanvasTool tool);
     void syncToolState();
+    void refreshMarigramSource();
     bool domainToolActive() const;
     bool buildingToolActive() const;
     void cancelActiveTool();
     void finishCanvasTool();
     bool handleCanvasMouse(QMouseEvent* event);
+    // Drags a vertex of the coast polygon with the cursor tools.
+    bool dragCoastVertex(QMouseEvent* event);
+    int coastVertexAt(const QPointF& viewPosition) const;
     void updateAnalysisOutlines();
     QString measurementText() const;
     QString terrainCoordinateReference() const;
@@ -270,8 +288,10 @@ private:
     GradientEditor* gradient_ = nullptr;
     MapToolBox* toolBox_ = nullptr;
     QAction* panAction_ = nullptr;
+    QAction* infoCursorAction_ = nullptr;
     QAction* zoomRectangleAction_ = nullptr;
     QAction* measureAction_ = nullptr;
+    QAction* marigramAction_ = nullptr;
     QAction* computationalMeshAction_ = nullptr;
     QAction* hybridStripsAction_ = nullptr;
     QAction* hybridMeshAction_ = nullptr;
@@ -284,10 +304,12 @@ private:
     QPushButton* toolHintRemove_ = nullptr;
     QPushButton* toolHintCancel_ = nullptr;
     QTimer* toolHintTimer_ = nullptr;
+    QTimer* cameraSettleTimer_ = nullptr;
     QString dismissedToolHint_;
     MapToolGroup toolGroup_ = MapToolGroup::Analysis;
     bool stepToolsAvailable_ = true;
     QLabel* coordLabel_ = nullptr;
+    QLabel* infoCursorLabel_ = nullptr;
     QTreeWidget* layerTree_ = nullptr;
     QPointer<LayerPropertiesWidget> layerProperties_;
     // The layer shown in the properties, and the result selection last seen.
@@ -322,6 +344,7 @@ private:
     AnimationPlayer* animPlayer_ = nullptr;
     ProfileTool* profileTool_ = nullptr;
     CoastHistogramTool* coastTool_ = nullptr;
+    QPointer<MarigramTool> marigramTool_;
     ResultDataset* results_ = nullptr;
     std::unique_ptr<ResultDataset> standaloneResults_;
     GridDataset* grid_ = nullptr;
@@ -329,6 +352,9 @@ private:
     QPointer<ParameterSet> mapParameters_;
     CanvasTool canvasTool_ = CanvasTool::Pan;
     QPolygonF gestureVertices_;
+    // The coast polygon vertex being dragged and the polygon as it moves.
+    int coastVertex_ = -1;
+    QPolygonF coastDrag_;
     std::optional<QPointF> gestureCursor_;
     std::optional<QPointF> rectangleStart_;
     bool consumeGestureRelease_ = false;
@@ -350,6 +376,9 @@ private:
     quint64 playbackRequestedGeneration_ = 0;
     QString activeResultDescription_;
     QString activeResultUnits_;
+    // The selected result as the info cursor names it.
+    QString activeProbeRun_;
+    QString activeProbeTitle_;
     std::shared_ptr<FrameData> activeFrame_;
     QLabel* resultContextLabel_ = nullptr;
     bool applyingResultPresentation_ = false;

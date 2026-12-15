@@ -4,6 +4,7 @@
 #include "model/WorkspaceDocument.h"
 
 #include <QObject>
+#include <QColor>
 #include <QPainterPath>
 #include <QPointer>
 #include <QPointF>
@@ -24,6 +25,12 @@ class QToolButton;
 class QWidget;
 class WorkspaceMapOverlay;
 
+struct MarigramMarker {
+    QPointF position;
+    QColor color;
+    int number = 0;
+};
+
 // Annotation/profile coordinates refer to grid samples (column,row), whose
 // scene-pixel centers are (column+0.5,row+0.5). Only gauges use physical CRS.
 class WorkspaceMapTools : public QObject
@@ -40,6 +47,17 @@ public:
     void setSourcesVisible(bool visible);
     void setSourcesZ(double z);
     void setAnalysisOutlines(const QPolygonF& coast, const QPainterPath& gesture);
+    // The coastal histogram on the map: the start and end of each stretch of
+    // coast (scene coordinates) and the bar under the pointer in the chart.
+    struct CoastMark
+    {
+        QPointF point;
+        QString label;
+        bool start = true;
+    };
+    void setCoastMarks(const QVector<CoastMark>& marks);
+    void setCoastHover(const std::optional<QPointF>& point);
+    void setMarigramMarkers(const QList<MarigramMarker>& markers);
     void setLayerVisibility(bool gauges, bool annotations);
     void setAnnotations(const QList<WorkspaceAnnotation>& annotations);
     void setProfilePolyline(const QVector<QPointF>& points);
@@ -112,7 +130,10 @@ private:
     QVector<QPointF> profilePolyline_;
     QVector<QPointF> pendingPolyline_;
     QPolygonF coastOutline_;
+    QVector<CoastMark> coastMarks_;
+    std::optional<QPointF> coastHover_;
     QPainterPath analysisGesture_;
+    QList<MarigramMarker> marigramMarkers_;
     double sourcesZ_ = 150.0;
     Mode mode_ = Mode::Navigate;
     bool showSources_ = true;

@@ -1,4 +1,5 @@
 #include "model/Project.h"
+#include "model/ProjectNode.h"
 #include "model/GridDataset.h"
 #include "model/ParameterSet.h"
 #include "model/ResultDataset.h"
@@ -140,7 +141,109 @@ private slots:
     void groupedTimeSourceEditIsOneUndoRedoOperation();
     void metadataChoosesPrimaryAndLabelsCoastalAndTemporalLayers();
     void buildingGeometryEditsSignalUndoAndPersistWithoutStripping();
+    void typedFoldersRoundTripAndEditInSingleUndoSteps();
+    void aFolderOnlyShowsOneHybridOverlayPerMap();
 };
+
+void WorkspaceEditingTests::typedFoldersRoundTripAndEditInSingleUndoSteps()
+{
+    QTemporaryDir root;
+    Project project;
+    const QList<WorkspaceAnnotation> notes{{QStringLiteral("label-1"), QStringLiteral("Harbor"), 2, 3}};
+    QVERIFY(project.setAnnotations(notes));
+    const auto labels = ProjectNode::TypeRootId(ProjectObjectType::Labels);
+    const auto gauges = ProjectNode::TypeRootId(ProjectObjectType::Gauges);
+    const auto snapshot = [&] { return project.document().encode(); };
+    const auto verifyOneUndo = [&project, &snapshot](const QByteArray& before) {
+        const auto after = snapshot();
+        QVERIFY(after != before);
+        QVERIFY(project.undo());
+        QCOMPARE(snapshot(), before);
+        QVERIFY(project.redo());
+        QCOMPARE(snapshot(), after);
+    };
+
+    auto before = snapshot();
+    const QString first = project.createObjectFolder(labels, QStringLiteral("Survey"));
+    QVERIFY(!first.isEmpty());
+    verifyOneUndo(before);
+    before = snapshot();
+    const QString nested = project.createObjectFolder(first, QStringLiteral("South"));
+    QVERIFY(!nested.isEmpty());
+    verifyOneUndo(before);
+    before = snapshot();
+    QVERIFY(project.renameObjectFolder(nested, QStringLiteral("South shore")));
+    verifyOneUndo(before);
+    before = snapshot();
+    QVERIFY(project.moveObjects({QStringLiteral("annotations")}, first));
+    verifyOneUndo(before);
+    before = snapshot();
+    QVERIFY(project.moveObjects({QStringLiteral("annotations")}, nested));
+    verifyOneUndo(before);
+    before = snapshot();
+    QVERIFY(!project.moveObjects({QStringLiteral("annotations")}, gauges));
+    QCOMPARE(snapshot(), before);
+    QVERIFY(project.moveObjects({QStringLiteral("annotations")}, labels));
+    verifyOneUndo(before);
+    QVERIFY(project.document().layer(QStringLiteral("annotations"))->parentId.isEmpty());
+    QVERIFY(project.moveObjects({QStringLiteral("annotations")}, nested));
+
+    before = snapshot();
+    QVERIFY(project.deleteObjectFolder(nested));
+    QVERIFY(!project.document().layer(nested));
+    QCOMPARE(project.document().layer(QStringLiteral("annotations"))->parentId, first);
+    QCOMPARE(project.document().annotations(), notes);
+    verifyOneUndo(before);
+    QVERIFY(project.undo());
+    QCOMPARE(project.document().layer(QStringLiteral("annotations"))->parentId, nested);
+
+    // Schema 7 uses ordinary group layers and keeps the view-state invariant.
+    const auto path = root.filePath(QStringLiteral("folders.tsunamiproj"));
+    QString error;
+    QVERIFY2(project.saveProject(path, &error), qPrintable(error));
+    QCOMPARE(QJsonDocument::fromJson(snapshot()).object().value(QStringLiteral("schema_version")).toInt(), 7);
+    QVERIFY(!snapshot().contains("@objects/"));
+    Project reopened;
+    QVERIFY2(reopened.loadProject(path, &error), qPrintable(error));
+    QVERIFY(reopened.document().layer(first)->isObjectFolder());
+    QCOMPARE(reopened.document().layer(nested)->parentId, first);
+    QCOMPARE(reopened.document().layer(nested)->name, QStringLiteral("South shore"));
+    QCOMPARE(reopened.document().layer(QStringLiteral("annotations"))->parentId, nested);
+    const auto* view = reopened.view(reopened.views().front().id);
+    for (const auto& state : view->layers)
+        if (state.layerId == first || state.layerId == nested) QVERIFY(!state.visible);
+}
+
+void WorkspaceEditingTests::aFolderOnlyShowsOneHybridOverlayPerMap()
+{
+    Project project;
+    QTemporaryDir root;
+    const QString folder = project.createObjectFolder(ProjectNode::TypeRootId(ProjectObjectType::Hybrid), QStringLiteral("Overlays"));
+    QVERIFY(!folder.isEmpty());
+    const auto first = root.filePath(QStringLiteral("first.json"));
+    const auto second = root.filePath(QStringLiteral("second.json"));
+    QVERIFY(Write(first, "{}") && Write(second, "{}"));
+    const auto a = project.addMapOverlayLayers(first, QStringLiteral("First"));
+    const auto b = project.addMapOverlayLayers(second, QStringLiteral("Second"));
+    QVERIFY(!a.isEmpty() && !b.isEmpty());
+    QVERIFY(project.moveObjects({a, b}, folder));
+    const QString viewId = project.views().front().id;
+    const auto shownSources = [&] {
+        QSet<QString> shown;
+        for (const auto& state : project.view(viewId)->layers) {
+            const auto* layer = project.document().layer(state.layerId);
+            if (state.visible && layer && MapOverlayRole::IsHybrid(layer->datasetId)) shown.insert(layer->sourcePath);
+        }
+        return shown;
+    };
+    QCOMPARE(shownSources().size(), 1);
+    QVERIFY(project.showObjectsInView(viewId, {folder}, false));
+    QVERIFY(shownSources().isEmpty());
+    QVERIFY(project.showObjectsInView(viewId, {folder}, true));
+    QCOMPARE(shownSources().size(), 1);
+    QVERIFY(project.undo());
+    QVERIFY(shownSources().isEmpty());
+}
 
 void WorkspaceEditingTests::buildingGeometryEditsSignalUndoAndPersistWithoutStripping()
 {
@@ -237,9 +340,14 @@ void WorkspaceEditingTests::movingTheMapIsOneUndoStepAndKeepsEdits()
     const QString view = project.views().front().id;
     const double startX = project.view(view)->camera.centerX;
     project.setName(QStringLiteral("Edited"));
+    const auto revision = project.authoringRevision();
     // Dragging the map: many small camera moves, more than the history holds.
     for (int step = 1; step <= 40; ++step) QVERIFY(project.setViewCamera(view, Camera({}, step)));
     QCOMPARE(project.view(view)->camera.centerX, 40.0);
+    // Navigation is saved but is no authoring: a terrain load or a scenario
+    // worker in flight keeps its revision (owner 15.12: a load was dropped).
+    QCOMPARE(project.authoringRevision(), revision);
+    QVERIFY(project.isDirty());
     // One Undo takes the whole drag back; the edit before it is still there.
     QVERIFY(project.undo());
     QCOMPARE(project.view(view)->camera.centerX, startX);

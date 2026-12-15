@@ -213,6 +213,7 @@ add_library(TsunamiUiRunContract STATIC
     src/model/PreparedResultGeometry.cpp
     src/model/ResultComparison.cpp
     src/model/ResultDataset.cpp
+    src/model/MarigramSeries.cpp
     src/model/RunDiagnostics.cpp
     src/model/ProjectArchive.cpp
     src/model/Hdf5ProjectArchive.cpp
@@ -395,6 +396,7 @@ add_library(TsunamiUiWorkspace STATIC
     src/ui/SimulationRunnerWidget.cpp
     src/ui/RunProfileEditor.cpp
     src/ui/GaugePanel.cpp
+    src/ui/MarigramTool.cpp
     src/ui/AsyncScenarioSave.cpp
     src/ui/ScenarioEditor.cpp
     src/ui/DomainBuilderWidget.cpp
@@ -893,6 +895,7 @@ if(BUILD_TESTING)
     add_executable(TsunamiUiProjectPersistenceTests
         tests/ProjectPersistenceTests.cpp
         src/model/Project.cpp
+        src/model/ProjectNode.cpp
         src/model/ProjectIoRuntimeBinding.cpp
         src/model/GridDataset.cpp
         src/model/ParameterSet.cpp
@@ -929,7 +932,8 @@ if(BUILD_TESTING)
         endif()
         if(_model STREQUAL "AsyncPackageLoader" OR _model STREQUAL "WorkspaceEditing")
             target_sources(${_test_target} PRIVATE src/io/AsyncPackageLoader.cpp
-                src/model/Project.cpp src/model/ProjectIoRuntimeBinding.cpp src/model/ParameterSet.cpp src/model/GridDataset.cpp)
+                src/model/Project.cpp src/model/ProjectNode.cpp src/model/ProjectIoRuntimeBinding.cpp
+                src/model/ParameterSet.cpp src/model/GridDataset.cpp)
         endif()
         target_include_directories(${_test_target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
         target_link_libraries(${_test_target} PRIVATE
@@ -1301,7 +1305,7 @@ if(BUILD_TESTING)
     if(TSUNAMI_BUILD_COASTAL_STRUCTURES_REFERENCE)
         list(APPEND _structures_workflow_tests BuildingWorkflow)
     endif()
-    foreach(_widget_test IN ITEMS ${_structures_workflow_tests} MapTileLevel TileProviderRetry Localization MapToolBox
+    foreach(_widget_test IN ITEMS ${_structures_workflow_tests} MapTileLevel TileProviderRetry Localization MapToolBox Marigram
         RasterImportWorkflow RasterSolverInput RasterPipelineWorkflow BuildingEditor BuildingMapTools BuildingMapWorkflow DataSourceInspector DomainInspectionWorkflow DomainMapWorkflow UiProductionWorkflow UiCloseDraftWorkflow DomainDraftWorkflow ModelDraftProjectWorkflow WorkspaceRenderer ResultSelection AnimationPlayback BuildingResultMap RunWorkflow ResultComparison AnalysisPanel NativeAnalysisPanel WorkspaceMapTools VisibleGraphExport WorkspaceWorkflow ScenarioEditor ScenarioSaveWorkflow DomainBuilder DomainHierarchyEditor PreparedResultGeometry VideoExport ProjectStorageWorkflow ProjectMountConsumer Hdf5Workflow SolverPluginWorkflow SolverV2Workflow SolverV3Workflow SolverRunQueue SolverDispatcher SolverDispatcherCapacity LocalDomainBuilderWorkflow SharedScenarioWorkflow GridPublication EngineeringPanel ScenarioRevisionLedger PreparedScenarioCoherence ColorScheme MapLegend RealDataView AssistantDock MapWindowsWorkflow)
     set(_widget_test_target "TsunamiUi${_widget_test}Tests")
     if(_widget_test MATCHES "^SolverDispatcher(Capacity)?$")
@@ -1509,11 +1513,17 @@ if(BUILD_TESTING)
 endif()
 
 set(_localization_targets TsunamiSimUI)
+if(TARGET TsunamiUiMarigramTests)
+    list(APPEND _localization_targets TsunamiUiMarigramTests)
+endif()
 if(TARGET TsunamiUiMapToolBoxTests)
     list(APPEND _localization_targets TsunamiUiMapToolBoxTests)
 endif()
 if(TARGET TsunamiUiLocalizationTests)
     list(APPEND _localization_targets TsunamiUiLocalizationTests)
+endif()
+if(TARGET TsunamiUiRealDataViewTests)
+    list(APPEND _localization_targets TsunamiUiRealDataViewTests)
 endif()
 
 set(_russian_catalog "${CMAKE_CURRENT_SOURCE_DIR}/translations/tsunamiui_ru.ts")

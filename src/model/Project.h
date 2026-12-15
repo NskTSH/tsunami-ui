@@ -150,6 +150,13 @@ public:
     bool redo();
     bool upsertLayer(const WorkspaceLayerData& layer, QString* error = nullptr);
     bool removeLayer(const QString& id, QString* error = nullptr);
+    QString createObjectFolder(const QString& parentId, const QString& name, QString* error = nullptr);
+    bool renameObjectFolder(const QString& id, const QString& name, QString* error = nullptr);
+    bool deleteObjectFolder(const QString& id, QString* error = nullptr);
+    bool moveObjects(const QStringList& ids, const QString& targetId, QString* error = nullptr);
+    // Loaders copy this destination at admission, while the scope is active.
+    QScopedValueRollback<QString> targetObjectLoad(const QString& containerId)
+    { return QScopedValueRollback<QString>(objectLoadTarget_, containerId); }
     QString addResultLayer(const QString& runId, const QString& packagePath,
                            const QString& datasetId = QStringLiteral("state_eta_max"));
     // A new package's first field is shown in targetViewId only (every view
@@ -157,7 +164,8 @@ public:
     QStringList addResultPackageLayers(const QString& runId,
                                        const QString& packagePath,
                                        QString* error = nullptr,
-                                       const QString& targetViewId = {});
+                                       const QString& targetViewId = {},
+                                       const QString& objectTarget = {});
     // An MC/DG overlay description (.json): a group with its lines, DG field,
     // DG mesh and MC grid layers, as one undoable change. Returns the group id.
     QString addMapOverlayLayers(const QString& overlayPath, const QString& name,
@@ -174,7 +182,7 @@ public:
     { return QScopedValueRollback<bool>(layerPresentationDeferred_, true); }
     bool layerPresentationDeferred() const { return layerPresentationDeferred_; }
     // Shared by every window. Check before publishing worker data or paths.
-    quint64 beginGridLoad() { invalidateRasterSources(); return gridLoadGenerationExhausted_ ? 0 : gridLoadGeneration_; }
+    quint64 beginGridLoad();
     bool isCurrentGridLoad(quint64 generation) const
     { return !gridLoadGenerationExhausted_ && generation != 0 && generation == gridLoadGeneration_; }
 
@@ -285,7 +293,8 @@ private:
     void setDirty(bool dirty);
     void synchronizeLegacyLayer(const QString& id, WorkspaceLayerKind kind,
                                 const QString& name, const QString& path,
-                                const QString& datasetId = {});
+                                const QString& datasetId = {}, const QString& objectTarget = {});
+    void publishObjectTreeEdit(WorkspaceDocument candidate);
     void invalidateRasterSources();
     void clearResultDatasetCache();
     void registerCurrentResultDataset(const QString& packagePath);
@@ -299,7 +308,11 @@ private:
     bool applyLegendSynchronization(WorkspaceDocument& candidate, const QString& viewId,
                                      QStringList& changedViews, QString* error);
     // False when nothing changed.
-    bool publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews, bool record = true);
+    // authoring = false: navigation only (the camera). It is saved with the
+    // project but leaves the authoring revision, so a terrain load or a
+    // scenario worker in flight is not superseded by moving the map.
+    bool publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews, bool record = true,
+                         bool authoring = true);
     // The view whose camera the last Undo step moved, while nothing else was edited since.
     QString cameraEditView_;
 
@@ -315,6 +328,7 @@ private:
         bool started = false;
         QString expectedManifestSha256;
         QString targetViewId;   // the map window the package was opened from
+        QString objectTarget;
     };
     QHash<QString, PendingResultPackage> pendingResultPackages_;
     QHash<QString, QString> resultPackageErrors_;
@@ -362,6 +376,9 @@ private:
     QString bathymetryLoadWarning_;
     int openViewWindows_ = 0;
     quint64 gridLoadGeneration_ = 0;
+    QString objectLoadTarget_;
+    QString gridObjectTarget_;
+    quint64 gridObjectTargetGeneration_ = 0;
     bool gridLoadGenerationExhausted_ = false;
     QWeakPointer<ProjectRasterRuntime> rasterRuntime_;
     QSharedPointer<QtThreadRetirementGroup> ioRetirementGroup_;

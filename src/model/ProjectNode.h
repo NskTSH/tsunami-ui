@@ -6,6 +6,7 @@
 
 class Project;
 class QMimeData;
+class WorkspaceDocument;
 struct WorkspaceLayerData;
 struct WorkspaceViewState;
 
@@ -28,9 +29,13 @@ enum class ProjectNodeKind
     HybridOverlay,   // an MC/DG overlay description: a group of parts
     HybridPart,
     Group,
+    Folder,
+    TypeRoot,
     ModelFolder,
     ModelObject,     // edited in the Properties panel, not drawn as a layer
 };
+
+enum class ProjectObjectType { None, Terrain, Parameters, Results, Hybrid, Gauges, Labels, Buildings };
 
 struct ProjectNode
 {
@@ -41,17 +46,24 @@ struct ProjectNode
     QString unit;
     QString sourcePath;
     ProjectNodeKind kind = ProjectNodeKind::Group;
+    ProjectObjectType type = ProjectObjectType::None;
     bool visible = false;    // in the map window the nodes were collected for
     bool drawable = false;   // can be shown in a map window (itself or its parts)
     bool readOnly = false;   // loaded or derived: not edited in place
     bool removable = false;  // can be removed from the project
     bool active = false;     // the selected result of that map window
 
-    bool isLayer() const { return kind != ProjectNodeKind::ModelFolder && kind != ProjectNodeKind::ModelObject; }
+    bool isLayer() const { return kind != ProjectNodeKind::TypeRoot && kind != ProjectNodeKind::ModelFolder && kind != ProjectNodeKind::ModelObject; }
     bool isResult() const { return kind == ProjectNodeKind::ResultField || kind == ProjectNodeKind::TimeFrame; }
 
     // The nodes of the project, parents before their children, in tree order.
     static QVector<ProjectNode> Collect(const Project& project, const QString& viewId);
+    static QString TypeRootId(ProjectObjectType type);
+    static QString FolderDatasetId(ProjectObjectType type);
+    static ProjectObjectType FolderType(const WorkspaceLayerData& layer);
+    static ProjectObjectType ContainerType(const WorkspaceDocument& document, const QString& id);
+    static ProjectObjectType ObjectType(const WorkspaceLayerData& layer, const WorkspaceDocument& document);
+    static bool CanMove(const WorkspaceLayerData& layer, const WorkspaceDocument& document);
     // The name of a layer everywhere in the window (generated names translated).
     static QString DisplayName(const WorkspaceLayerData& layer);
     // The caller knows whether this title was generated when the view was created.
@@ -73,8 +85,11 @@ struct ProjectNode
 namespace ProjectNodeMime
 {
 inline const QString Type = QStringLiteral("application/x-tsunamiui-project-nodes");
+inline const QString TreeType = QStringLiteral("application/x-tsunamiui-tree-nodes");
 QMimeData* Encode(const Project& project, const QStringList& nodeIds);
+void AddTreeNodes(QMimeData& data, const Project& project, const QStringList& nodeIds);
 bool Has(const QMimeData* data);
 // The node ids, or nothing when the data comes from another project or program.
 QStringList Decode(const QMimeData* data, const Project& project);
+QStringList DecodeTreeNodes(const QMimeData* data, const Project& project);
 } // namespace ProjectNodeMime

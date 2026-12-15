@@ -13,6 +13,7 @@
 #include <QAction>
 #include <QDir>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QGraphicsView>
 #include <QLabel>
 #include <QKeySequence>
@@ -23,12 +24,16 @@
 #include <QMdiSubWindow>
 #include <QPainter>
 #include <QScrollBar>
+#include <QFile>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QToolBar>
 #include <QToolButton>
+#include <QWheelEvent>
 #include <QtTest>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -119,6 +124,9 @@ private slots:
     void modelToolsFollowStepAndCancelToPan();
     void gesturesFinishUndoAndCancelPolygons();
     void concavePolygonAndLegacyRectangleSelectCoastalCentres();
+    void coastDistanceCountsFromTheMarkedStart();
+    void coastIsobathAndDraggedVerticesChangeTheCoast();
+    void wheelCameraSettlesBeforeItIsRecorded();
     void sourcesFollowTheLayerOrder();
     void captures();
 };
@@ -130,7 +138,7 @@ void MapToolBoxTests::initTestCase()
     const bool russian = qgetenv("TSUNAMI_UI_LANGUAGE") == "ru";
     QLocale::setDefault(QLocale(russian ? QStringLiteral("ru_RU") : QStringLiteral("en_US")));
     if (russian) {
-        QVERIFY(Text("GridViewerWidget", "Pan") != QStringLiteral("Pan"));
+        QVERIFY(Text("GridViewerWidget", "Cursor") != QStringLiteral("Cursor"));
     }
 }
 
@@ -409,6 +417,153 @@ void MapToolBoxTests::concavePolygonAndLegacyRectangleSelectCoastalCentres()
     coast.clearRegion();
     QVERIFY(coast.displayedSamples().isEmpty());
     QVERIFY(!coast.hasRegion());
+}
+
+// Owner 15.12: «непонятно, где начало линии гистограммы». The X axis is the
+// distance from the start of each stretch, marked on the map; it can be reversed.
+void MapToolBoxTests::coastDistanceCountsFromTheMarkedStart()
+{
+    GridDataset grid;
+    LoadGrid(grid);
+    CoastHistogramTool coast;
+    coast.setGridDataset(&grid);
+    std::vector<double> heights(Rows * Columns);
+    for (int c = 1; c < Columns - 1; ++c) heights[2 * Columns + c] = c * 0.25;
+    coast.setEtaMaxData(heights, Rows, Columns);
+    coast.setRegion(2, 2, 1, 14);
+    const auto samples = coast.displayedSamples();
+    QCOMPARE(samples.size(), 14);
+    QVERIFY(coast.distanceInKm());
+    QCOMPARE(samples.constFirst().distance, 0.0);
+    for (qsizetype index = 1; index < samples.size(); ++index)
+        QVERIFY(samples.at(index).distance >= samples.at(index - 1).distance);
+    QVERIFY(samples.constLast().distance > 0.0);
+    const auto ends = coast.coastEnds();
+    QCOMPARE(ends.size(), 1);
+    QCOMPARE(ends.constFirst().start, WorkspaceMapTools::sampleToScene(
+        QPointF(samples.constFirst().column, samples.constFirst().row)));
+    QCOMPARE(ends.constFirst().end, WorkspaceMapTools::sampleToScene(
+        QPointF(samples.constLast().column, samples.constLast().row)));
+    QCOMPARE(ends.constFirst().length, samples.constLast().distance);
+
+    // Reversed: the other end is the start, the distance counts from it.
+    QSignalSpy endsChanged(&coast, &CoastHistogramTool::coastEndsChanged);
+    auto* reverse = coast.findChild<QToolButton*>(QStringLiteral("coastReverseButton"));
+    QVERIFY(reverse);
+    reverse->click();
+    QVERIFY(coast.reversed());
+    QVERIFY(endsChanged.count() >= 1);
+    const auto reversed = coast.displayedSamples();
+    QCOMPARE(reversed.size(), samples.size());
+    QCOMPARE(reversed.constFirst().column, samples.constLast().column);
+    QCOMPARE(reversed.constLast().column, samples.constFirst().column);
+    QCOMPARE(reversed.constFirst().distance, 0.0);
+    QCOMPARE(coast.coastEnds().constFirst().start, ends.constFirst().end);
+
+    // The exported table carries the distance and its unit.
+    QTemporaryDir root;
+    QString error;
+    const QString csv = QDir(root.path()).filePath(QStringLiteral("coast.csv"));
+    QVERIFY2(coast.exportCsv(csv, &error), qPrintable(error));
+    QFile file(csv);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(file.readLine().contains("distance_from_start,distance_units"));
+    QVERIFY(file.readLine().trimmed().endsWith(",0,km"));
+}
+
+void MapToolBoxTests::coastIsobathAndDraggedVerticesChangeTheCoast()
+{
+    GridDataset grid;
+    LoadGrid(grid);
+    CoastHistogramTool coast;
+    coast.setGridDataset(&grid);
+    coast.setEtaMaxData(std::vector<double>(Rows * Columns, 0.5), Rows, Columns);
+    coast.setMinDepth(7.0);
+    coast.setRegion(2, 2, 1, 14);
+    QCOMPARE(coast.displayedSamples().size(), 14);
+    auto* isobath = coast.findChild<QDoubleSpinBox*>(QStringLiteral("coastIsobathSpin"));
+    QVERIFY(isobath);
+    QCOMPARE(isobath->value(), 7.0);
+    QVERIFY(!coast.isobathOverridden());
+
+    // Deeper than the 15 m channel of row 2: the row is land, no coast there.
+    isobath->setValue(16.0);
+    QCOMPARE(coast.isobath(), 16.0);
+    QVERIFY(coast.isobathOverridden());
+    QVERIFY(coast.displayedSamples().isEmpty());
+    // The parameters do not overwrite a typed isobath...
+    coast.setMinDepth(5.0);
+    QCOMPARE(coast.isobath(), 16.0);
+    // ...until their value is typed back.
+    isobath->setValue(5.0);
+    QVERIFY(!coast.isobathOverridden());
+    coast.setMinDepth(7.0);
+    QCOMPARE(coast.isobath(), 7.0);
+    QCOMPARE(isobath->value(), 7.0);
+    QCOMPARE(coast.displayedSamples().size(), 14);
+
+    // A vertex of the polygon is dragged on the map with the cursor tool.
+    GridViewerWidget viewer;
+    viewer.resize(960, 620);
+    viewer.setGridDataset(&grid);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    QVERIFY(view);
+    Button(viewer, "mapFitAction")->click();
+    viewer.coastTool()->setDockVisible(true);
+    viewer.coastTool()->setPolygon({{2, 1}, {9, 1}, {9, 4}, {2, 4}});
+    QSignalSpy outline(viewer.coastTool(), &CoastHistogramTool::outlineChanged);
+    const QPoint grip = view->mapFromScene(QPointF(9, 1));
+    const QPoint target = view->mapFromScene(QPointF(14, 1));
+    QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, grip);
+    QTest::mouseMove(view->viewport(), target);
+    QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, target);
+    const QPolygonF moved = viewer.coastTool()->polygon();
+    QCOMPARE(moved.size(), 4);
+    QVERIFY2(std::abs(moved.at(1).x() - 14.0) < 0.2 && std::abs(moved.at(1).y() - 1.0) < 0.2,
+             qPrintable(QStringLiteral("%1,%2").arg(moved.at(1).x()).arg(moved.at(1).y())));
+    QCOMPARE(moved.at(0), QPointF(2, 1));
+    QCOMPARE(moved.at(2), QPointF(9, 4));
+    QCOMPARE(outline.count(), 1);
+    // A press away from every vertex leaves the polygon alone.
+    const QPoint away = view->mapFromScene(QPointF(5, 8));
+    QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, away);
+    QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, away);
+    QCOMPARE(viewer.coastTool()->polygon(), moved);
+}
+
+void MapToolBoxTests::wheelCameraSettlesBeforeItIsRecorded()
+{
+    GridDataset grid;
+    LoadGrid(grid);
+    GridViewerWidget viewer;
+    viewer.resize(800, 600);
+    viewer.setGridDataset(&grid);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    QVERIFY(view);
+    Button(viewer, "mapFitAction")->click();
+    QCoreApplication::processEvents();
+    QSignalSpy moving(&viewer, &GridViewerWidget::cameraMoving);
+    QSignalSpy settled(&viewer, &GridViewerWidget::cameraChanged);
+    const QPoint centre = view->viewport()->rect().center();
+    QWheelEvent wheel(centre, view->viewport()->mapToGlobal(centre), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    for (int step = 0; step < 3; ++step) QCoreApplication::sendEvent(view->viewport(), &wheel);
+    // The map follows every step; the project hears once the wheel rests...
+    QVERIFY(moving.count() >= 3);
+    QCOMPARE(settled.count(), 0);
+    QTRY_COMPARE(settled.count(), 1);
+    QCOMPARE(settled.constLast().at(1).toDouble(), viewer.viewZoom());
+    // ...or at once before the project is saved.
+    QCoreApplication::sendEvent(view->viewport(), &wheel);
+    QCOMPARE(settled.count(), 1);
+    viewer.flushCamera();
+    QCOMPARE(settled.count(), 2);
+    viewer.flushCamera();
+    QCOMPARE(settled.count(), 2);
 }
 
 void MapToolBoxTests::sourcesFollowTheLayerOrder()

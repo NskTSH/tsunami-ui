@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QLineF>
 #include <QMouseEvent>
+#include <QFontMetricsF>
 #include <QPainter>
 #include <QMenu>
 #include <QPainterPath>
@@ -218,6 +219,24 @@ void WorkspaceMapTools::setAnalysisOutlines(const QPolygonF& coast, const QPaint
 {
     coastOutline_ = coast;
     analysisGesture_ = gesture;
+    refreshOverlay();
+}
+
+void WorkspaceMapTools::setCoastMarks(const QVector<CoastMark>& marks)
+{
+    const bool same = marks.size() == coastMarks_.size() &&
+        std::equal(marks.cbegin(), marks.cend(), coastMarks_.cbegin(), [](const CoastMark& a, const CoastMark& b) {
+            return a.point == b.point && a.label == b.label && a.start == b.start;
+        });
+    if (same) return;
+    coastMarks_ = marks;
+    refreshOverlay();
+}
+
+void WorkspaceMapTools::setCoastHover(const std::optional<QPointF>& point)
+{
+    if (point == coastHover_) return;
+    coastHover_ = point;
     refreshOverlay();
 }
 
@@ -441,6 +460,12 @@ bool WorkspaceMapTools::worldToScene(const QPointF& world, QPointF* scenePositio
     if (!FinitePoint(candidate)) return false;
     *scenePosition = candidate;
     return true;
+}
+
+void WorkspaceMapTools::setMarigramMarkers(const QList<MarigramMarker>& markers)
+{
+    marigramMarkers_ = markers;
+    refreshOverlay();
 }
 
 QVector<QPolygonF> WorkspaceMapTools::sourcePolygons() const
@@ -721,5 +746,48 @@ void WorkspaceMapTools::paintOverlay(QPainter* painter)
                 marker(sampleToScene({annotation.x, annotation.y}), annotation.text, QColor(90, 35, 5));
     }
     for (const auto& point : line) marker(sampleToScene(point), {}, QColor(160, 30, 220));
+    // Coast polygon vertices: handles that are dragged on the map.
+    painter->setPen(QPen(QColor(10, 78, 105), 1.5));
+    painter->setBrush(Qt::white);
+    for (const QPointF& vertex : coastOutline_)
+        painter->drawRect(QRectF(transform.map(vertex) - QPointF(4.0, 4.0), QSizeF(8.0, 8.0)));
+    // The coastal histogram: the start (green circle) and the end (dark red
+    // square) of each stretch, the bar under the pointer as an orange ring.
+    QFont markFont = painter->font();
+    markFont.setBold(true);
+    const QFontMetricsF markMetrics(markFont);
+    // A label that would leave the map on the right is put left of its mark.
+    const double rightEdge = transform.mapRect(scene_->sceneRect()).right();
+    for (const auto& mark : coastMarks_) {
+        const QPointF point = transform.map(mark.point);
+        const QColor color = mark.start ? QColor(0, 140, 60) : QColor(150, 20, 20);
+        painter->setPen(QPen(Qt::white, 1.5));
+        painter->setBrush(color);
+        if (mark.start) painter->drawEllipse(point, 6.0, 6.0);
+        else painter->drawRect(QRectF(point - QPointF(5.0, 5.0), QSizeF(10.0, 10.0)));
+        const double width = markMetrics.horizontalAdvance(mark.label);
+        const double left = point.x() + 9.0 + width > rightEdge ? point.x() - 9.0 - width : point.x() + 9.0;
+        QPainterPath text;
+        text.addText(QPointF(left, point.y() - 8.0), markFont, mark.label);
+        painter->setPen(QPen(QColor(255, 255, 255, 230), 3.0));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(text);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        painter->drawPath(text);
+    }
+    if (coastHover_) {
+        painter->setPen(QPen(QColor(255, 140, 0), 2.5));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(transform.map(*coastHover_), 9.0, 9.0);
+    }
+    for (const auto& point : marigramMarkers_) {
+        const QPointF center = transform.map(point.position);
+        const QRectF disc(center - QPointF(9, 9), QSizeF(18, 18));
+        painter->setPen(QPen(Qt::white, 1.5));
+        painter->setBrush(point.color);
+        painter->drawEllipse(disc);
+        painter->drawText(disc, Qt::AlignCenter, QString::number(point.number));
+    }
     painter->restore();
 }

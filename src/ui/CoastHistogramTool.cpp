@@ -12,9 +12,14 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QCursor>
+#include <QDoubleSpinBox>
+#include <QSignalBlocker>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QSaveFile>
 #include <QToolButton>
+#include <QToolTip>
 #include <algorithm>
 #include <cmath>
 #include <queue>
@@ -47,6 +52,16 @@ bool Fail(QString* error, const QString& message)
     if (error) *error = message;
     return false;
 }
+
+// A round step (1, 2 or 5 times a power of ten) not below the wanted one.
+double NiceStep(double wanted)
+{
+    if (!(wanted > 0.0) || !std::isfinite(wanted)) return 1.0;
+    const double magnitude = std::pow(10.0, std::floor(std::log10(wanted)));
+    for (const double factor : {1.0, 2.0, 5.0})
+        if (factor * magnitude >= wanted) return factor * magnitude;
+    return 10.0 * magnitude;
+}
 } // namespace
 
 CoastHistogramTool::CoastHistogramTool(QWidget* parent)
@@ -58,6 +73,30 @@ CoastHistogramTool::CoastHistogramTool(QWidget* parent)
     showCoastlineCheckBox_->setChecked(true);
     auto* controls = new QHBoxLayout;
     controls->addWidget(showCoastlineCheckBox_);
+    // Owner 15.12: where does the line start? The X axis counts from the start
+    // mark of each stretch on the map; this walks the stretches the other way.
+    reverseButton_ = new QToolButton(this);
+    reverseButton_->setObjectName(QStringLiteral("coastReverseButton"));
+    reverseButton_->setText(tr("Reverse direction"));
+    reverseButton_->setToolTip(tr("Count the distance from the other end of each stretch of coast"));
+    reverseButton_->setCheckable(true);
+    connect(reverseButton_, &QToolButton::toggled, this, &CoastHistogramTool::setReversed);
+    controls->addWidget(reverseButton_);
+    // Owner 15.12: how is the coast changed? By its isobath here and by
+    // dragging the polygon vertices on the map.
+    auto* isobathLabel = new QLabel(tr("Coast isobath:"), this);
+    controls->addWidget(isobathLabel);
+    isobathSpin_ = new QDoubleSpinBox(this);
+    isobathSpin_->setObjectName(QStringLiteral("coastIsobathSpin"));
+    isobathSpin_->setRange(0.0, 11000.0);
+    isobathSpin_->setDecimals(1);
+    isobathSpin_->setSingleStep(1.0);
+    isobathSpin_->setSuffix(tr(" m"));
+    isobathSpin_->setKeyboardTracking(false);
+    isobathSpin_->setValue(minDepth_);
+    isobathLabel->setBuddy(isobathSpin_);
+    connect(isobathSpin_, &QDoubleSpinBox::valueChanged, this, &CoastHistogramTool::setIsobath);
+    controls->addWidget(isobathSpin_);
     controls->addStretch();
     exportButton_ = new QToolButton(this);
     exportButton_->setObjectName(QStringLiteral("coastExportButton"));
@@ -78,6 +117,8 @@ CoastHistogramTool::CoastHistogramTool(QWidget* parent)
     layout->addWidget(infoLabel_);
     layout->addStretch();
     setMinimumHeight(220);
+    setMouseTracking(true);
+    updateIsobathTip();
 }
 
 void CoastHistogramTool::setGridDataset(GridDataset* grid)
@@ -129,9 +170,50 @@ QVector<CoastHistogramTool::DisplayedSample> CoastHistogramTool::displayedSample
     for (size_t index = 0; index < coastNodes_.size(); ++index) {
         const auto& node = coastNodes_.at(index);
         if (!node.isSeparator)
-            samples.append({static_cast<int>(index), node.row, node.col, node.componentId, node.etaMax});
+            samples.append({static_cast<int>(index), node.row, node.col, node.componentId, node.etaMax, node.distance});
     }
     return samples;
+}
+
+QVector<CoastHistogramTool::CoastEnd> CoastHistogramTool::coastEnds() const
+{
+    QVector<CoastEnd> ends;
+    if (!resultSupported_) return ends;
+    bool fresh = true;
+    for (const auto& node : coastNodes_) {
+        if (node.isSeparator) {
+            fresh = true;
+            continue;
+        }
+        const QPointF at = WorkspaceMapTools::sampleToScene(QPointF(node.col, node.row));
+        if (fresh || ends.isEmpty() || ends.last().componentId != node.componentId) {
+            ends.append({node.componentId, at, at, 0.0});
+            fresh = false;
+        } else if (node.distance > ends.last().length) {
+            // The farthest point along the stretch (a walk may retrace a branch).
+            ends.last().end = at;
+            ends.last().length = node.distance;
+        }
+    }
+    return ends;
+}
+
+QString CoastHistogramTool::distanceText(const double distance) const
+{
+    const QString number = locale().toString(distance, 'f', distance < 10.0 ? 2 : 1);
+    return distanceInKm_ ? tr("%1 km").arg(number) : tr("%1 cells").arg(number);
+}
+
+void CoastHistogramTool::setReversed(const bool reversed)
+{
+    if (reverseButton_->isChecked() != reversed) {
+        const QSignalBlocker blocker(reverseButton_);
+        reverseButton_->setChecked(reversed);
+    }
+    if (reversed_ == reversed) return;
+    reversed_ = reversed;
+    coastNodesComputed_ = false;
+    if (hasRegion() && grid_ && grid_->isLoaded() && !etaMaxData_.empty()) recompute();
 }
 
 QVector<AnalysisCurve> CoastHistogramTool::exportCurves() const
@@ -171,12 +253,13 @@ bool CoastHistogramTool::exportCsv(const QString& path, QString* error) const
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly)) return Fail(error, file.errorString());
-    const QByteArray header = "run_id,reference_run_id,dataset_id,field,time_seconds,value_units,horizontal_crs,vertical_datum,grid_identity,operation,display_index,component_id,row,column,value,displayed_absolute_value\r\n";
+    const QByteArray header = "run_id,reference_run_id,dataset_id,field,time_seconds,value_units,horizontal_crs,vertical_datum,grid_identity,operation,display_index,component_id,row,column,value,displayed_absolute_value,distance_from_start,distance_units\r\n";
     if (file.write(header) != header.size()) return Fail(error, file.errorString());
     for (const auto& sample : samples) {
         QStringList row = prefix;
         row.append({QString::number(sample.displayIndex), QString::number(sample.componentId),
-            QString::number(sample.row), QString::number(sample.column), Number(sample.value), Number(std::abs(sample.value))});
+            QString::number(sample.row), QString::number(sample.column), Number(sample.value), Number(std::abs(sample.value)),
+            Number(sample.distance), distanceInKm_ ? QStringLiteral("km") : QStringLiteral("cell")});
         const auto bytes = (row.join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8();
         if (file.write(bytes) != bytes.size()) return Fail(error, file.errorString());
     }
@@ -213,6 +296,8 @@ void CoastHistogramTool::updateInfoLabel()
         const QString length = coastLengthKm_ ? tr("%L1 km of coast").arg(*coastLengthKm_, 0, 'f', 2)
             : tr("%L1 grid intervals of coast").arg(coastLengthCells_, 0, 'f', 1);
         context = tr("Coastal polygon (%1 nodes, %2)").arg(displayedNodeCount_).arg(length)
+            + QLatin1Char('\n') + tr("Distance is counted from the start mark of each stretch on the map (green circle).")
+            + QLatin1Char('\n') + tr("To change the coast, drag the white vertices of the polygon on the map or change the isobath.")
             + QLatin1Char('\n') + context;
     }
     if (!resultSupported_) {
@@ -234,16 +319,46 @@ void CoastHistogramTool::updateInfoLabel()
 // threshold's coastline indefinitely.
 void CoastHistogramTool::setMinDepth(double d)
 {
-    if (d == minDepth_) {
+    const bool overridden = isobathOverridden();
+    parameterDepth_ = d;
+    if (!overridden) applyIsobath(d);
+    updateIsobathTip();
+}
+
+void CoastHistogramTool::setIsobath(double depth)
+{
+    applyIsobath(depth);
+    updateIsobathTip();
+}
+
+void CoastHistogramTool::applyIsobath(double depth)
+{
+    if (isobathSpin_ && isobathSpin_->value() != depth) {
+        const QSignalBlocker block(isobathSpin_);
+        isobathSpin_->setValue(depth);
+    }
+    if (depth == minDepth_) {
         return;
     }
 
-    minDepth_ = d;
+    minDepth_ = depth;
     coastNodesComputed_ = false;
 
     if (hasRegion() && grid_ && grid_->isLoaded() && !etaMaxData_.empty()) {
         recompute();
     }
+}
+
+void CoastHistogramTool::updateIsobathTip()
+{
+    if (!isobathSpin_) return;
+    const QString tip = tr("Depth that separates the coast from the sea: cells shallower than this are land, "
+                           "and the coast is the sea cells next to them. Default: the minimum calculation depth "
+                           "of the parameters, %1 m. The vertices of the polygon can be dragged on the map.")
+                            .arg(QLocale().toString(parameterDepth_));
+    isobathSpin_->setToolTip(isobathOverridden() ? tip + QLatin1Char('\n') + tr("Changed here: type %1 to return to the default.")
+                                                       .arg(QLocale().toString(parameterDepth_))
+                                                 : tip);
 }
 
 void CoastHistogramTool::setRegion(int rowMin, int rowMax, int colMin, int colMax)
@@ -437,10 +552,24 @@ void CoastHistogramTool::recompute()
     coastLengthCells_ = 0.0;
     coastLengthKm_ = WorkspaceMapTools::sceneDistanceKm(grid_, horizontalCrs_, spherical_, {}, {});
     std::optional<QPointF> previous;
-    for (const auto& node : coastNodes_) {
+    // Along the coast from the start of each stretch: a step counts when it
+    // first reaches a node (as the length above), retracing adds nothing.
+    std::vector<double> alongCells(coastNodes_.size(), 0.0);
+    std::vector<double> alongKm(coastNodes_.size(), 0.0);
+    double cells = 0.0;
+    double kms = 0.0;
+    int stretch = -1;
+    for (size_t nodeIndex = 0; nodeIndex < coastNodes_.size(); ++nodeIndex) {
+        const auto& node = coastNodes_[nodeIndex];
         if (node.isSeparator) {
             previous.reset();
             continue;
+        }
+        if (!previous || node.componentId != stretch) {
+            previous.reset();
+            cells = 0.0;
+            kms = 0.0;
+            stretch = node.componentId;
         }
 
         const long long cellKey =
@@ -452,17 +581,27 @@ void CoastHistogramTool::recompute()
             // Count the step that first reaches the node. Retracing a branch
             // to reach another part of the coast adds no coastline length.
             if (previous) {
-                coastLengthCells_ += QLineF(*previous, center).length();
+                const double step = QLineF(*previous, center).length();
+                coastLengthCells_ += step;
+                cells += step;
                 if (coastLengthKm_) {
-                    if (const auto km = WorkspaceMapTools::sceneDistanceKm(grid_, horizontalCrs_, spherical_, *previous, center))
+                    if (const auto km = WorkspaceMapTools::sceneDistanceKm(grid_, horizontalCrs_, spherical_, *previous, center)) {
                         *coastLengthKm_ += *km;
-                    else
+                        kms += *km;
+                    } else {
                         coastLengthKm_.reset();
+                    }
                 }
             }
         }
+        alongCells[nodeIndex] = cells;
+        alongKm[nodeIndex] = kms;
         previous = center;
     }
+    distanceInKm_ = coastLengthKm_.has_value();
+    for (size_t nodeIndex = 0; nodeIndex < coastNodes_.size(); ++nodeIndex)
+        coastNodes_[nodeIndex].distance = distanceInKm_ ? alongKm[nodeIndex] : alongCells[nodeIndex];
+    if (hoveredIndex_ >= 0) setHovered(-1);
     emit coastlineCellsCalculated(points);
 
     QMap<int, QPointF> labels;
@@ -474,6 +613,7 @@ void CoastHistogramTool::recompute()
         }
     }
     emit coastlineLabelsReady(labels);
+    emit coastEndsChanged();
 
     displayedNodeCount_ = static_cast<int>(uniqueCells.size());
     updateInfoLabel();
@@ -800,7 +940,17 @@ std::vector<CoastHistogramTool::CoastNode> CoastHistogramTool::findCoastNodes()
         }
     }
 
-    return orderCoastNodes(nodes);
+    auto ordered = orderCoastNodes(nodes);
+    if (reversed_) {
+        // Each stretch from its other end; the stretches keep their order.
+        auto begin = ordered.begin();
+        while (begin != ordered.end()) {
+            const auto end = std::find_if(begin, ordered.end(), [](const CoastNode& node) { return node.isSeparator; });
+            std::reverse(begin, end);
+            begin = end == ordered.end() ? end : end + 1;
+        }
+    }
+    return ordered;
 }
 
 void CoastHistogramTool::showEvent(QShowEvent* event)
@@ -857,6 +1007,8 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
 
     const int barCount = static_cast<int>(coastNodes_.size());
     const double barWidth = static_cast<double>(chartRect.width()) / barCount;
+    chartRect_ = chartRect;
+    barWidth_ = barWidth;
 
     p.setPen(Qt::black);
     const QString yTitle = tr("Absolute elevation (%1)").arg(resultUnits_.isEmpty() ? tr("unknown units") : resultUnits_);
@@ -910,7 +1062,7 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
 
         QRectF bar(x, chartRect.bottom() - h,
                    barWidth * 0.8, h);
-        p.fillRect(bar, QColor(0, 100, 200));
+        p.fillRect(bar, i == hoveredIndex_ ? QColor(255, 140, 0) : QColor(0, 100, 200));
         p.drawRect(bar);
 
         visualIdx++;
@@ -927,68 +1079,88 @@ void CoastHistogramTool::paintEvent(QPaintEvent*)
 
     // X-axis label
     const int xTicksTop = chartRect.bottom() + tickLen + labelGap;
+    const QString xTitle = distanceInKm_
+        ? tr("Distance along the coast from the start of each stretch, km")
+        : tr("Distance along the coast from the start of each stretch, grid cells");
     p.drawText(QRect(chartRect.left(), xTicksTop + lineHeight + labelGap, chartRect.width(), lineHeight),
-               Qt::AlignCenter, metrics.elidedText(tr("Point index (per component)"), Qt::ElideRight, chartRect.width()));
+               Qt::AlignCenter, metrics.elidedText(xTitle, Qt::ElideRight, chartRect.width()));
 
-    // X-axis tick marks
-    const int maxTicks = std::max(1, chartRect.width() / 50);
-
-    auto computeTickStep = [&](int nodeCount, double barW) -> int {
-        int minStepByWidth = static_cast<int>(std::ceil(30.0 / barW));
-        if (minStepByWidth < 1) minStepByWidth = 1;
-
-        int step = minStepByWidth;
-        if (nodeCount > 50)  step = std::max(step, 5);
-        if (nodeCount > 200) step = std::max(step, 10);
-        if (nodeCount > 500) step = std::max(step, 25);
-        if (nodeCount > 1000) step = std::max(step, 50);
-
-        if (step * maxTicks < nodeCount)
-            step = static_cast<int>(std::ceil(nodeCount / static_cast<double>(maxTicks)));
-
-        return std::max(1, step);
-    };
-
-    int tickStep = 1;
-    int localIndex = 0;
-    int xAxisVisualIdx = 0;
-    double xLabelEnd = 0.0;
-
-    for (int i = 0; i < barCount; ++i) {
-        const auto& node = coastNodes_[i];
-
-        if (node.isSeparator) {
-            localIndex = 0;
-            xAxisVisualIdx++;
+    // X-axis tick marks: the distance from the start of each stretch (the
+    // start mark on the map), at a round step about 70 pixels apart.
+    double total = 0.0;
+    double stretchLength = 0.0;
+    for (int i = 0; i <= barCount; ++i) {
+        if (i == barCount || coastNodes_[i].isSeparator) {
+            total += stretchLength;
+            stretchLength = 0.0;
             continue;
         }
-
-        if (localIndex == 0) {
-            int compNodeCount = 0;
-            for (int j = i; j < barCount; ++j) {
-                if (coastNodes_[j].isSeparator) {
-                    break;
-                }
-                compNodeCount++;
-            }
-            tickStep = computeTickStep(compNodeCount, barWidth);
-        }
-
-        if (localIndex % tickStep == 0) {
-            const double x = chartRect.left() + (xAxisVisualIdx + 0.4) * barWidth;
-            const QString label = QString::number(localIndex);
-            const int w = metrics.horizontalAdvance(label);
-            const double left = x - w / 2.0;
-            if (left >= xLabelEnd + labelGap && left + w <= width()) {
-                p.drawLine(QPointF(x, chartRect.bottom()), QPointF(x, chartRect.bottom() + tickLen));
-                p.drawText(QRectF(left, xTicksTop, w, lineHeight), Qt::AlignCenter, label);
-                xLabelEnd = left + w;
-            }
-        }
-
-        localIndex++;
-        xAxisVisualIdx++;
+        stretchLength = std::max(stretchLength, coastNodes_[i].distance);
     }
+    const double tickStep = NiceStep(total * 70.0 / std::max(1, chartRect.width()));
+    double xLabelEnd = -1e9;
+    double nextTick = 0.0;
+    bool fresh = true;
+    for (int i = 0; i < barCount; ++i) {
+        const auto& node = coastNodes_[i];
+        if (node.isSeparator) {
+            fresh = true;
+            continue;
+        }
+        if (fresh) {
+            nextTick = 0.0;
+            fresh = false;
+        }
+        if (node.distance + 1e-9 * std::max(1.0, tickStep) < nextTick) continue;
+        const double tick = std::floor(node.distance / tickStep + 1e-9) * tickStep;
+        nextTick = tick + tickStep;
+        const double x = chartRect.left() + (i + 0.4) * barWidth;
+        const QString label = locale().toString(tick, 'g', 6);
+        const int w = metrics.horizontalAdvance(label);
+        const double left = x - w / 2.0;
+        if (left >= xLabelEnd + labelGap && left + w <= width()) {
+            p.drawLine(QPointF(x, chartRect.bottom()), QPointF(x, chartRect.bottom() + tickLen));
+            p.drawText(QRectF(left, xTicksTop, w, lineHeight), Qt::AlignCenter, label);
+            xLabelEnd = left + w;
+        }
+    }
+}
+
+void CoastHistogramTool::mouseMoveEvent(QMouseEvent* event)
+{
+    QWidget::mouseMoveEvent(event);
+    int index = -1;
+    if (barWidth_ > 0.0 && chartRect_.contains(event->position())) {
+        const int at = static_cast<int>((event->position().x() - chartRect_.left()) / barWidth_);
+        if (at >= 0 && at < static_cast<int>(coastNodes_.size()) && !coastNodes_[static_cast<size_t>(at)].isSeparator)
+            index = at;
+    }
+    setHovered(index);
+}
+
+void CoastHistogramTool::leaveEvent(QEvent* event)
+{
+    QWidget::leaveEvent(event);
+    setHovered(-1);
+}
+
+void CoastHistogramTool::setHovered(const int index)
+{
+    if (index == hoveredIndex_) return;
+    hoveredIndex_ = index;
+    update();
+    if (index < 0 || index >= static_cast<int>(coastNodes_.size())) {
+        hoveredIndex_ = -1;
+        QToolTip::hideText();
+        emit sampleHovered(false, {}, {});
+        return;
+    }
+    const auto& node = coastNodes_[static_cast<size_t>(index)];
+    const QString text = tr("Stretch %1: %2 from the start, %3 %4")
+        .arg(node.componentId).arg(distanceText(node.distance))
+        .arg(locale().toString(node.etaMax, 'f', 2), resultUnits_);
+    if (underMouse()) QToolTip::showText(QCursor::pos(), text, this);
+    emit sampleHovered(true, WorkspaceMapTools::sampleToScene(QPointF(node.col, node.row)), text);
 }
 
 void CoastHistogramTool::onShowCoastlineToggled(bool state) {

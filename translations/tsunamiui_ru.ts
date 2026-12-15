@@ -2887,12 +2887,32 @@
 <context>
     <name>CoastHistogramTool</name>
     <message>
-        <location filename="../src/ui/CoastHistogramTool.cpp" line="+57"/>
+        <location filename="../src/ui/CoastHistogramTool.cpp" line="+72"/>
         <source>Show coastline</source>
         <translation>Показать береговую линию</translation>
     </message>
     <message>
+        <location line="+8"/>
+        <source>Reverse direction</source>
+        <translation>Развернуть направление</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Count the distance from the other end of each stretch of coast</source>
+        <translation>Считать расстояние от другого конца каждого участка берега</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Coast isobath:</source>
+        <translation>Изобата берега:</translation>
+    </message>
+    <message>
         <location line="+7"/>
+        <source> m</source>
+        <translation> м</translation>
+    </message>
+    <message>
+        <location line="+9"/>
         <source>Export</source>
         <translation>Экспорт</translation>
     </message>
@@ -2902,7 +2922,17 @@
         <translation>Начертите полигон на сетке, чтобы увидеть максимальные высоты волн у берега.</translation>
     </message>
     <message>
-        <location line="+75"/>
+        <location line="+90"/>
+        <source>%1 km</source>
+        <translation>%1 км</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>%1 cells</source>
+        <translation>%1 яч.</translation>
+    </message>
+    <message>
+        <location line="+28"/>
         <source>Coast component %1</source>
         <translation>Составная часть береговой линии %1</translation>
     </message>
@@ -2912,7 +2942,7 @@
         <translation>Для экспорта нужна хотя бы одна видимая точка береговой линии с конечным значением.</translation>
     </message>
     <message>
-        <location line="+27"/>
+        <location line="+28"/>
         <location line="+1"/>
         <location line="+1"/>
         <source>Display index (gaps retained)</source>
@@ -2944,7 +2974,17 @@
         <translation>Уровень воды</translation>
     </message>
     <message>
-        <location line="+8"/>
+        <location line="+5"/>
+        <source>Distance is counted from the start mark of each stretch on the map (green circle).</source>
+        <translation>Расстояние отсчитывается от метки начала каждого участка на карте (зелёный кружок).</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>To change the coast, drag the white vertices of the polygon on the map or change the isobath.</source>
+        <translation>Чтобы изменить берег, перетащите белые вершины полигона на карте или измените изобату.</translation>
+    </message>
+    <message>
+        <location line="+4"/>
         <source>%1 | Coastal elevation analysis is unavailable for this field.</source>
         <translation>%1 | Анализ уровня воды у берега для этого поля недоступен.</translation>
     </message>
@@ -2964,7 +3004,32 @@
         <translation>%1 | Исключено мелких участков — %2</translation>
     </message>
     <message>
-        <location line="-10"/>
+        <location line="+45"/>
+        <source>Depth that separates the coast from the sea: cells shallower than this are land, and the coast is the sea cells next to them. Default: the minimum calculation depth of the parameters, %1 m. The vertices of the polygon can be dragged on the map.</source>
+        <translation>Глубина, отделяющая берег от моря: ячейки мельче неё считаются сушей, а берег — соседние с ними морские ячейки. По умолчанию — минимальная глубина расчёта из параметров, %1 м. Вершины полигона можно перетаскивать на карте.</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Changed here: type %1 to return to the default.</source>
+        <translation>Изменено здесь: введите %1, чтобы вернуться к значению по умолчанию.</translation>
+    </message>
+    <message>
+        <location line="+724"/>
+        <source>Distance along the coast from the start of each stretch, km</source>
+        <translation>Расстояние вдоль берега от начала участка, км</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Distance along the coast from the start of each stretch, grid cells</source>
+        <translation>Расстояние вдоль берега от начала участка, ячейки сетки</translation>
+    </message>
+    <message>
+        <location line="+75"/>
+        <source>Stretch %1: %2 from the start, %3 %4</source>
+        <translation>Участок %1: %2 от начала, %3 %4</translation>
+    </message>
+    <message>
+        <location line="-861"/>
         <source>Coastal polygon (%1 nodes, %2)</source>
         <translation>Полигон (узлов — %1, %2)</translation>
     </message>
@@ -2979,7 +3044,7 @@
         <translation>%L1 шага сетки вдоль берега</translation>
     </message>
     <message>
-        <location line="+611"/>
+        <location line="+678"/>
         <source>No coast data</source>
         <translation>Нет данных о береговой линии</translation>
     </message>
@@ -2989,7 +3054,7 @@
         <translation>Выберите уровень воды или максимальный уровень воды</translation>
     </message>
     <message>
-        <location line="+37"/>
+        <location line="+39"/>
         <source>Absolute elevation (%1)</source>
         <translation>Абсолютная отметка (%1)</translation>
     </message>
@@ -2997,11 +3062,6 @@
         <location line="+0"/>
         <source>unknown units</source>
         <translation>единицы неизвестны</translation>
-    </message>
-    <message>
-        <location line="+69"/>
-        <source>Point index (per component)</source>
-        <translation>Номер точки на участке</translation>
     </message>
 </context>
 <context>
@@ -3050,7 +3110,7 @@
 <context>
     <name>ColorSchemeDialog</name>
     <message>
-        <location filename="../src/ui/ColorSchemeEditor.cpp" line="+1242"/>
+        <location filename="../src/ui/ColorSchemeEditor.cpp" line="+1249"/>
         <source>Palette</source>
         <translation>Палитра</translation>
     </message>
@@ -3068,7 +3128,7 @@
 <context>
     <name>ColorSchemeEditor</name>
     <message>
-        <location line="-1051"/>
+        <location line="-1058"/>
         <source>Shared scheme:</source>
         <translation>Общая схема:</translation>
     </message>
@@ -3239,13 +3299,13 @@
     </message>
     <message>
         <location line="+22"/>
-        <source>The maximum of the scale; typed when the limits are defined.</source>
-        <translation>Верхняя граница шкалы. Введите значение, если границы заданы вручную.</translation>
+        <source>The maximum of the scale. A number typed here fixes the limits.</source>
+        <translation>Максимум шкалы. Введённое число задаёт пределы шкалы.</translation>
     </message>
     <message>
         <location line="+4"/>
-        <source>The minimum of the scale; typed when the limits are defined.</source>
-        <translation>Нижняя граница шкалы. Введите значение, если границы заданы вручную.</translation>
+        <source>The minimum of the scale. A number typed here fixes the limits.</source>
+        <translation>Минимум шкалы. Введённое число задаёт пределы шкалы.</translation>
     </message>
     <message>
         <location line="+5"/>
@@ -3284,18 +3344,18 @@
     </message>
     <message>
         <location line="+11"/>
-        <location line="+693"/>
+        <location line="+698"/>
         <source>Value</source>
         <translation>Значение</translation>
     </message>
     <message>
-        <location line="-693"/>
-        <location line="+691"/>
+        <location line="-698"/>
+        <location line="+696"/>
         <source>Colour</source>
         <translation>Цвет</translation>
     </message>
     <message>
-        <location line="-691"/>
+        <location line="-696"/>
         <source>Colour above</source>
         <translation>Цвет выше</translation>
     </message>
@@ -3390,7 +3450,7 @@
         <translation>Схема «%1» доступна слоям, но сохранить её не удалось: %2</translation>
     </message>
     <message>
-        <location line="+125"/>
+        <location line="+129"/>
         <location line="+12"/>
         <source>Discrete scheme</source>
         <translation>Дискретная схема</translation>
@@ -3411,7 +3471,7 @@
         <translation>Число полос:</translation>
     </message>
     <message>
-        <location line="+73"/>
+        <location line="+74"/>
         <source>%1 is outside the scale.</source>
         <translation>Значение %1 вне границ шкалы.</translation>
     </message>
@@ -3426,7 +3486,7 @@
         <translation>Цвет ниже</translation>
     </message>
     <message>
-        <location line="+101"/>
+        <location line="+103"/>
         <source>%1 (shared)</source>
         <translation>%1 (общая)</translation>
     </message>
@@ -3632,7 +3692,7 @@
 <context>
     <name>DomainBuilderWidget</name>
     <message>
-        <location filename="../src/ui/DomainBuilderWidget.cpp" line="+411"/>
+        <location filename="../src/ui/DomainBuilderWidget.cpp" line="+412"/>
         <source>Source raster</source>
         <translation>Исходный растр</translation>
     </message>
@@ -6136,7 +6196,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
 <context>
     <name>GeometryPreview</name>
     <message>
-        <location filename="../src/ui/ScenarioEditor.cpp" line="+57"/>
+        <location filename="../src/ui/ScenarioEditor.cpp" line="+58"/>
         <source>Grid geometry preview</source>
         <translation>Предпросмотр геометрии сетки</translation>
     </message>
@@ -6172,7 +6232,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
 <context>
     <name>GridScene</name>
     <message>
-        <location filename="../src/ui/GridScene.cpp" line="+812"/>
+        <location filename="../src/ui/GridScene.cpp" line="+900"/>
         <source>© OpenStreetMap contributors</source>
         <translation>© OpenStreetMap contributors</translation>
     </message>
@@ -6187,12 +6247,12 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Иерархия расчётных сеток: контуров уровней — %1. Отображение поля: %2.</translation>
     </message>
     <message>
-        <location line="+713"/>
+        <location line="+733"/>
         <source>%1 on the native DG triangles</source>
         <translation>%1 на исходных треугольниках DG</translation>
     </message>
     <message>
-        <location line="+26"/>
+        <location line="+22"/>
         <source>DG mesh: %1 triangles</source>
         <translation>Сетка DG: треугольников — %1</translation>
     </message>
@@ -6215,13 +6275,13 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
 <context>
     <name>GridViewerWidget</name>
     <message>
-        <location filename="../src/ui/GridViewerWidget.cpp" line="+188"/>
-        <location line="+1121"/>
+        <location filename="../src/ui/GridViewerWidget.cpp" line="+268"/>
+        <location line="+1281"/>
         <source>No result selected</source>
         <translation>Результат не выбран</translation>
     </message>
     <message>
-        <location line="-1119"/>
+        <location line="-1279"/>
         <source>Building map: load registered terrain and declare its source CRS/datum.</source>
         <translation>Чтобы работать со зданиями на карте, загрузите привязанный рельеф и укажите исходную систему координат (CRS) и датум.</translation>
     </message>
@@ -6231,12 +6291,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Завершите или отмените редактирование контура здания перед сменой инструмента.</translation>
     </message>
     <message>
-        <location line="+137"/>
-        <source>Pan</source>
-        <translation>Панорамирование</translation>
-    </message>
-    <message>
-        <location line="+2"/>
+        <location line="+166"/>
         <source>Zoom in</source>
         <translation>Увеличить масштаб</translation>
     </message>
@@ -6271,7 +6326,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Измерить расстояние</translation>
     </message>
     <message>
-        <location line="+201"/>
+        <location line="+227"/>
         <source>Distance in kilometres requires a grid with a supported coordinate reference.</source>
         <translation>Для измерения в километрах нужна сетка с поддерживаемой системой координат.</translation>
     </message>
@@ -6286,18 +6341,33 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Укажите хотя бы три вершины, образующие область.</translation>
     </message>
     <message>
-        <location line="+46"/>
+        <location line="+132"/>
         <source>Load a calculation grid before picking map points.</source>
         <translation>Загрузите расчётную сетку, чтобы выбирать точки на карте.</translation>
     </message>
     <message>
-        <location line="-265"/>
-        <location line="+470"/>
+        <location line="-370"/>
+        <location line="+584"/>
         <source>Computational mesh / grid</source>
         <translation>Расчётная сетка</translation>
     </message>
     <message>
-        <location line="-467"/>
+        <location line="-640"/>
+        <source>Cursor</source>
+        <translation>Курсор</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Info cursor</source>
+        <translation>Инфо-курсор</translation>
+    </message>
+    <message>
+        <location line="+41"/>
+        <source>Marigram</source>
+        <translation>Мареограмма</translation>
+    </message>
+    <message>
+        <location line="+16"/>
         <source>Show the computed triangular mesh or nested grid outlines</source>
         <translation>Показать треугольную сетку или контуры вложенных расчётных сеток</translation>
     </message>
@@ -6313,14 +6383,14 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1394"/>
+        <location line="+1536"/>
         <location line="+6"/>
         <location line="+6"/>
         <source>Remove</source>
         <translation>Удалить</translation>
     </message>
     <message>
-        <location line="-1406"/>
+        <location line="-1548"/>
         <source>Delete</source>
         <translation>Delete</translation>
     </message>
@@ -6335,9 +6405,24 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Esc или щелчок правой кнопкой мыши по карте</translation>
     </message>
     <message>
-        <location line="+280"/>
-        <source>Drag a rectangle to zoom in. Esc returns to Pan.</source>
-        <translation>Выделите прямоугольник, чтобы приблизить его. Esc возвращает к панорамированию.</translation>
+        <location line="+136"/>
+        <source>Plot water level over time at a map point.</source>
+        <translation>Построить график уровня воды в точке карты.</translation>
+    </message>
+    <message>
+        <location line="+94"/>
+        <source>start</source>
+        <translation>начало</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>end, %1</source>
+        <translation>конец, %1</translation>
+    </message>
+    <message>
+        <location line="+153"/>
+        <source>Drag a rectangle to zoom in. Esc returns to the cursor.</source>
+        <translation>Обведите прямоугольник, чтобы приблизить. Esc возвращает курсор.</translation>
     </message>
     <message>
         <location line="+3"/>
@@ -6350,7 +6435,12 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Укажите точки маршрута. Enter или двойной щелчок завершает измерение, Backspace удаляет точку.</translation>
     </message>
     <message>
-        <location line="+27"/>
+        <location line="+8"/>
+        <source>Click a cell for its marigram. Shift+click adds a point. Esc cancels reading and returns to the cursor.</source>
+        <translation>Щёлкните по ячейке, чтобы построить мареограмму. Shift+щелчок добавляет точку. Esc прерывает чтение и возвращает курсор.</translation>
+    </message>
+    <message>
+        <location line="+23"/>
         <source>Region editing needs the verified source terrain on the map (see Data Sources).</source>
         <translation>Для редактирования области на карте нужен проверенный исходный рельеф (см. «Источники данных»).</translation>
     </message>
@@ -6360,7 +6450,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Esc отменяет действие инструмента.</translation>
     </message>
     <message>
-        <location line="+74"/>
+        <location line="+79"/>
         <source>Layers</source>
         <translation>Слои</translation>
     </message>
@@ -6405,7 +6495,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Граница воды и суши по загруженному рельефу</translation>
     </message>
     <message>
-        <location line="+72"/>
+        <location line="+73"/>
         <location line="+55"/>
         <source>Isolines</source>
         <translation>Изолинии</translation>
@@ -6428,7 +6518,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Батиметрия удалена с карты</translation>
     </message>
     <message>
-        <location line="+102"/>
+        <location line="+103"/>
         <source>Select a result layer.</source>
         <translation>Выберите слой результатов.</translation>
     </message>
@@ -6454,7 +6544,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+12"/>
-        <location line="+14"/>
+        <location line="+16"/>
         <source>unknown</source>
         <translation>неизвестно</translation>
     </message>
@@ -6484,7 +6574,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Отдельный кадр загружен (%1x%2)</translation>
     </message>
     <message>
-        <location line="+57"/>
+        <location line="+71"/>
         <source>%1%2 s</source>
         <translation>%1%2 s</translation>
     </message>
@@ -6520,6 +6610,16 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+3"/>
+        <source>Maximum water level</source>
+        <translation>Максимальный уровень воды</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Water level</source>
+        <translation>Уровень воды</translation>
+    </message>
+    <message>
+        <location line="+3"/>
         <source> | Values apply only where land and inundation-extent masks are 1; zero outside is not an observed value</source>
         <translation> | Значения действительны, только если маски суши и области затопления равны 1. Вне этой области ноль не получен при наблюдении.</translation>
     </message>
@@ -6549,12 +6649,12 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Легенда, значения под курсором и анализ относятся к выбранному слою. На карте могут быть видны и другие слои.</translation>
     </message>
     <message>
-        <location line="+46"/>
+        <location line="+34"/>
         <source>Loading %1 / %2</source>
         <translation>Загрузка %1 / %2</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="+7"/>
         <source>Reading the selected frame; cancellation is available in the status bar.</source>
         <translation>Читается выбранный кадр. Отменить загрузку можно в строке состояния.</translation>
     </message>
@@ -6571,7 +6671,7 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
 %4</translation>
     </message>
     <message>
-        <location line="+292"/>
+        <location line="+308"/>
         <source>Sources</source>
         <translation>Очаги</translation>
     </message>
@@ -6612,12 +6712,12 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
     </message>
     <message>
         <location line="+6"/>
-        <location line="+561"/>
+        <location line="+636"/>
         <source>Palette</source>
         <translation>Палитра</translation>
     </message>
     <message>
-        <location line="-560"/>
+        <location line="-635"/>
         <source>Palette window...</source>
         <translation>Окно палитры...</translation>
     </message>
@@ -6668,12 +6768,12 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>Убрать слой MC/DG</translation>
     </message>
     <message>
-        <location line="+171"/>
+        <location line="+181"/>
         <source>Results cleared</source>
         <translation>Результаты удалены с карты</translation>
     </message>
     <message>
-        <location line="+48"/>
+        <location line="+49"/>
         <source>(%1, %2)</source>
         <translation>(%1, %2)</translation>
     </message>
@@ -6698,12 +6798,55 @@ Unapplied rows for this plan are discarded on success. Other valid pending views
         <translation>  |  %1, %2</translation>
     </message>
     <message>
-        <location line="+154"/>
+        <location line="+21"/>
+        <source>%1: %2</source>
+        <translation>%1: %2</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>%1 %2</source>
+        <translation>%1 %2</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>no value</source>
+        <translation>нет значения</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Depth: %1 m</source>
+        <translation>Глубина: %1 м</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Land elevation: %1 m</source>
+        <translation>Высота суши: %1 м</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Longitude %1°, latitude %2°</source>
+        <translation>Долгота %1°, широта %2°</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Cell: row %1, column %2</source>
+        <translation>Ячейка: строка %1, столбец %2</translation>
+    </message>
+    <message>
+        <location line="+178"/>
+        <location line="+5"/>
         <source>Open Result Package</source>
         <translation>Открыть пакет результатов</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+1"/>
+        <source>No calculation results in %1.
+Choose the calculation folder that contains run_manifest.json, or the folder above several such folders to open them all.</source>
+        <translation>В папке %1 нет результатов расчёта.
+Выберите папку расчёта, в которой лежит run_manifest.json, или папку над несколькими такими папками, чтобы открыть их все.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
         <source>Scanning %1...</source>
         <translation>Проверка %1...</translation>
     </message>
@@ -6951,7 +7094,8 @@ Right-click to remove the overlay.</source>
 <context>
     <name>HybridOverlay</name>
     <message>
-        <location filename="../src/ui/HybridOverlay.cpp" line="+34"/>
+        <location filename="../src/ui/HybridOverlay.cpp" line="+48"/>
+        <location line="+7"/>
         <source>Cannot open %1.</source>
         <translation>Не удалось открыть %1.</translation>
     </message>
@@ -6961,7 +7105,7 @@ Right-click to remove the overlay.</source>
         <translation>Размер %1 превышает лимит для наложения.</translation>
     </message>
     <message>
-        <location line="+15"/>
+        <location line="+24"/>
         <source>%1: a line has %2 numbers, expected %3.</source>
         <translation>%1: в строке %2 чисел, требуется %3.</translation>
     </message>
@@ -6981,7 +7125,7 @@ Right-click to remove the overlay.</source>
         <translation>В %1 неполные строки.</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+138"/>
         <location line="+3"/>
         <source>Cannot read the overlay description %1.</source>
         <translation>Не удалось прочитать описание наложения %1.</translation>
@@ -6997,7 +7141,7 @@ Right-click to remove the overlay.</source>
         <translation>%1 не соответствует формату nsktsh-hybrid-overlay версии 1.</translation>
     </message>
     <message>
-        <location filename="../src/ui/HybridOverlay.cpp" line="+14"/>
+        <location filename="../src/ui/HybridOverlay.cpp" line="-119"/>
         <source>The overlay grid (rows, columns, dx_m, dy_m) is invalid.</source>
         <translation>Недопустимые параметры сетки наложения (rows, columns, dx_m, dy_m).</translation>
     </message>
@@ -7359,9 +7503,9 @@ Right-click to remove the overlay.</source>
         <translation>Собственная цветовая схема слоя (изменяется в окне палитры)</translation>
     </message>
     <message>
-        <location line="+17"/>
-        <source>Automatic: choose &quot;Defined limits&quot; to set it</source>
-        <translation>Автоматически. Чтобы задать вручную, выберите «Заданные пределы».</translation>
+        <location line="+15"/>
+        <source>Automatic now: a number typed here fixes the limits</source>
+        <translation>Сейчас автоматически; введённое число задаёт пределы</translation>
     </message>
     <message>
         <location line="+2"/>
@@ -7377,7 +7521,7 @@ Right-click to remove the overlay.</source>
 <context>
     <name>MainWindow</name>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="+170"/>
+        <location filename="../src/ui/MainWindow.cpp" line="+174"/>
         <source>Tsunami Simulator UI</source>
         <translation>Tsunami Simulator UI</translation>
     </message>
@@ -7398,12 +7542,12 @@ Right-click to remove the overlay.</source>
         <translation>Карта, для которой открывались результаты, закрыта; они в дереве объектов — перетащите их на карту.</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location line="+22"/>
         <source>Result loading stopped: %1</source>
         <translation>Загрузка результатов остановлена: %1</translation>
     </message>
     <message>
-        <location line="+112"/>
+        <location line="+96"/>
         <source>Ready</source>
         <translation>Готово</translation>
     </message>
@@ -7429,12 +7573,12 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1458"/>
+        <location line="+1527"/>
         <source>Tsunami Project (*.tsunamiproj);;All Files (*)</source>
         <translation>Проект Tsunami (*.tsunamiproj);;Все файлы (*)</translation>
     </message>
     <message>
-        <location line="-1452"/>
+        <location line="-1521"/>
         <source>Open &amp;Recent</source>
         <translation>Н&amp;едавние проекты</translation>
     </message>
@@ -7475,29 +7619,32 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+5"/>
+        <location line="+2310"/>
         <source>Open Parameter File</source>
         <translation>Открыть файл параметров</translation>
     </message>
     <message>
-        <location line="+2"/>
-        <location line="+27"/>
+        <location line="-2308"/>
+        <location line="+28"/>
+        <location line="+2281"/>
         <source>Parameter Files (*.par);;All Files (*)</source>
         <translation>Файлы параметров (*.par);;Все файлы (*)</translation>
     </message>
     <message>
-        <location line="-23"/>
+        <location line="-2304"/>
         <source>Open Parameter File Failed</source>
         <translation>Ошибка открытия файла параметров</translation>
     </message>
     <message>
         <location line="+1"/>
+        <location line="+2388"/>
         <source>Could not load %1:
 %2</source>
         <translation>Не удалось загрузить %1:
 %2</translation>
     </message>
     <message>
-        <location line="+17"/>
+        <location line="-2371"/>
         <source>Sa&amp;ve .par file...</source>
         <translation>Со&amp;хранить файл .par...</translation>
     </message>
@@ -7513,24 +7660,25 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1387"/>
+        <location line="+1459"/>
         <source>Could not save %1:
 %2</source>
         <translation>Не удалось сохранить %1:
 %2</translation>
     </message>
     <message>
-        <location line="-1377"/>
+        <location line="-1449"/>
         <source>Open &amp;Bathymetry...</source>
         <translation>Открыть &amp;батиметрию...</translation>
     </message>
     <message>
         <location line="+5"/>
+        <location line="+2253"/>
         <source>Open Bathymetry</source>
         <translation>Открыть батиметрию</translation>
     </message>
     <message>
-        <location line="+2"/>
+        <location line="-2251"/>
         <source>Grid Files (*.asc *.z *.h5 *.hdf5);;HDF5 Raster (*.h5 *.hdf5);;ASC Files (*.asc);;Z Files (*.z);;All Files (*)</source>
         <translation>Файлы сеток (*.asc *.z *.h5 *.hdf5);;Растр HDF5 (*.h5 *.hdf5);;Файлы ASC (*.asc);;Файлы Z (*.z);;Все файлы (*)</translation>
     </message>
@@ -7566,12 +7714,12 @@ Right-click to remove the overlay.</source>
     </message>
     <message>
         <location line="+4"/>
-        <location line="+2036"/>
+        <location line="+2126"/>
         <source>Load a bathymetry grid before exporting HDF5.</source>
         <translation>Перед экспортом в HDF5 загрузите сетку батиметрии.</translation>
     </message>
     <message>
-        <location line="-2033"/>
+        <location line="-2123"/>
         <source>Export Bathymetry as HDF5</source>
         <translation>Экспортировать батиметрию в HDF5</translation>
     </message>
@@ -7679,12 +7827,12 @@ Qt %2
     </message>
     <message>
         <location line="+15"/>
-        <location line="+531"/>
+        <location line="+554"/>
         <source>Properties</source>
         <translation>Свойства</translation>
     </message>
     <message>
-        <location line="-528"/>
+        <location line="-551"/>
         <source>Profile</source>
         <translation>Профиль</translation>
     </message>
@@ -7705,17 +7853,22 @@ Qt %2
     </message>
     <message>
         <location line="+2"/>
-        <location line="+1067"/>
+        <location line="+1135"/>
         <source>Compare and Export: %1</source>
         <translation>Сравнение и экспорт: %1</translation>
     </message>
     <message>
-        <location line="-1049"/>
+        <location line="-1117"/>
         <source>Assistant</source>
         <translation>Помощник</translation>
     </message>
     <message>
-        <location line="+41"/>
+        <location line="+7"/>
+        <source>Marigram</source>
+        <translation>Мареограмма</translation>
+    </message>
+    <message>
+        <location line="+37"/>
         <source>Not removed: %1</source>
         <translation>Не удалось удалить: %1</translation>
     </message>
@@ -7725,19 +7878,19 @@ Qt %2
         <translation>Удалено из проекта. Чтобы восстановить, выберите «Правка → Отменить».</translation>
     </message>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="+164"/>
-        <location filename="../src/ui/MainWindow.cpp" line="-723"/>
-        <location line="+1048"/>
+        <location filename="../src/model/ProjectNode.cpp" line="+220"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-709"/>
+        <location line="+1054"/>
         <source>Map %1</source>
         <translation>Карта %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/MainWindow.cpp" line="-179"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-184"/>
         <source>Not shown in the map: %1</source>
         <translation>Не отображается на карте: %1</translation>
     </message>
     <message>
-        <location line="+181"/>
+        <location line="+186"/>
         <source>No more map windows can be added to this project.</source>
         <translation>Достигнут предел числа окон карты в проекте.</translation>
     </message>
@@ -7927,7 +8080,7 @@ Qt %2
         <translation>&amp;Сбросить расположение</translation>
     </message>
     <message>
-        <location line="+205"/>
+        <location line="+246"/>
         <source>m</source>
         <translation>m</translation>
     </message>
@@ -7942,12 +8095,12 @@ Qt %2
         <translation>%1: опорная геометрия %2 отсутствует или неоднозначна</translation>
     </message>
     <message>
-        <location line="+77"/>
+        <location line="+78"/>
         <source>MC/DG overlay: %1</source>
         <translation>Слой MC/DG: %1</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="+8"/>
         <source>Some workspace layers were not rendered: %1</source>
         <translation>Не удалось отобразить некоторые слои: %1</translation>
     </message>
@@ -7963,7 +8116,7 @@ Qt %2
     </message>
     <message>
         <location line="+12"/>
-        <location line="+20"/>
+        <location line="+24"/>
         <source>Save Project</source>
         <translation>Сохранить проект</translation>
     </message>
@@ -8036,19 +8189,19 @@ Copy them with the project file, or save with input data, to open it on another 
         <translation>Не удалось записать снимок сценария: %1</translation>
     </message>
     <message>
-        <location line="+14"/>
+        <location line="+15"/>
         <source>Opening project…</source>
         <translation>Открытие проекта…</translation>
     </message>
     <message>
         <location line="+2"/>
         <location line="+7"/>
-        <location line="+567"/>
+        <location line="+584"/>
         <source>Error</source>
         <translation>Ошибка</translation>
     </message>
     <message>
-        <location line="-573"/>
+        <location line="-590"/>
         <source>Failed to open project: %1
 %2</source>
         <translation>Не удалось открыть проект: %1
@@ -8151,27 +8304,78 @@ Discard these pending edits and close?</source>
         <translation>Не удалось открыть созданный сценарий: %1</translation>
     </message>
     <message>
-        <location line="+42"/>
+        <location line="+40"/>
         <source>Cannot restore run inputs: %1</source>
         <translation>Не удалось восстановить входные данные расчёта: %1</translation>
     </message>
     <message>
-        <location line="+331"/>
+        <location line="+351"/>
         <source>The map the results were meant for is closed; nothing was opened.</source>
         <translation>Карта, для которой предназначались результаты, закрыта; ничего не открыто.</translation>
     </message>
     <message>
-        <location line="+31"/>
+        <location line="+34"/>
+        <source>Grid Files (*.asc *.grd *.z *.h5 *.hdf5);;All Files (*)</source>
+        <translation>Файлы сеток (*.asc *.grd *.z *.h5 *.hdf5);;Все файлы (*)</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>Open Result Package</source>
+        <translation>Открыть пакет результатов</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Open MC/DG Overlay</source>
+        <translation>Открыть слой MC/DG</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>MC/DG overlay (*.json);;All Files (*)</source>
+        <translation>Слой MC/DG (*.json);;Все файлы (*)</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>This node does not load files.</source>
+        <translation>В этот узел нельзя загрузить файлы.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Open one terrain or parameter file at a time.</source>
+        <translation>Открывайте по одному файлу рельефа или параметров.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>The terrain loader does not support GeoTIFF. Open an ASC, Z or HDF5 raster.</source>
+        <translation>Загрузка рельефа из GeoTIFF не поддерживается. Откройте растр ASC, Z или HDF5.</translation>
+    </message>
+    <message>
+        <location line="+20"/>
+        <source>%1 cannot be opened in this data type.</source>
+        <translation>Файл или папка «%1» не подходит для этого типа данных.</translation>
+    </message>
+    <message>
+        <location line="+16"/>
+        <location line="+5"/>
+        <source>Cannot load MC/DG overlay: %1</source>
+        <translation>Не удалось загрузить слой MC/DG: %1</translation>
+    </message>
+    <message>
+        <location line="-1"/>
+        <source>MC/DG: %1</source>
+        <translation>MC/DG: %1</translation>
+    </message>
+    <message>
+        <location line="+65"/>
         <source>Could not restore run inputs: %1</source>
         <translation>Не удалось восстановить входные данные расчёта: %1</translation>
     </message>
     <message>
-        <location line="-278"/>
+        <location line="-435"/>
         <source>Terrain loading is unavailable while this workspace closes.</source>
         <translation>Загрузка рельефа недоступна, пока проект закрывается.</translation>
     </message>
     <message>
-        <location line="-1534"/>
+        <location line="-1616"/>
         <source>Same scale not applied: %1</source>
         <translation>Общая шкала не применена: %1</translation>
     </message>
@@ -8181,7 +8385,7 @@ Discard these pending edits and close?</source>
         <translation>Одна шкала %1 … %2 для полей в окнах карт: %3. «Правка &gt; Отменить» вернёт прежнюю.</translation>
     </message>
     <message>
-        <location line="+1535"/>
+        <location line="+1617"/>
         <source>Terrain replacement blocked: %1</source>
         <translation>Не удалось заменить рельеф: %1</translation>
     </message>
@@ -8211,7 +8415,7 @@ Discard these pending edits and close?</source>
         <translation>Загрузка батиметрии: %1...</translation>
     </message>
     <message>
-        <location line="+27"/>
+        <location line="+28"/>
         <source>Terrain repair cancelled because its source binding changed.</source>
         <translation>Восстановление рельефа отменено: привязка к источнику изменилась.</translation>
     </message>
@@ -8258,12 +8462,12 @@ Discard these pending edits and close?</source>
         <translation>Батиметрия экспортирована в HDF5: %1</translation>
     </message>
     <message>
-        <location line="+20"/>
+        <location line="+21"/>
         <source>Cannot load results: %1</source>
         <translation>Не удалось загрузить результаты: %1</translation>
     </message>
     <message>
-        <location line="+46"/>
+        <location line="+201"/>
         <source>Run profile not restored: %1</source>
         <translation>Профиль запуска не восстановлен: %1</translation>
     </message>
@@ -8286,14 +8490,257 @@ Discard these pending edits and close?</source>
 <context>
     <name>MapToolBox</name>
     <message>
-        <location filename="../src/ui/MapToolBox.cpp" line="+68"/>
+        <location filename="../src/ui/MapToolBox.cpp" line="+69"/>
         <source>Map tools</source>
         <translation>Инструменты карты</translation>
     </message>
     <message>
-        <location line="+55"/>
+        <location line="+85"/>
         <source>%1 (%2)</source>
         <translation>%1 (%2)</translation>
+    </message>
+</context>
+<context>
+    <name>MarigramSeries</name>
+    <message>
+        <location filename="../src/model/MarigramSeries.cpp" line="+230"/>
+        <source>Choose a cell inside the result grid.</source>
+        <translation>Выберите ячейку внутри расчётной сетки результата.</translation>
+    </message>
+    <message>
+        <location line="+19"/>
+        <source>The result package changed or can no longer be verified.</source>
+        <translation>Пакет результатов изменился или его не удалось проверить.</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <source>Could not read native DG samples: %1</source>
+        <translation>Не удалось прочитать отсчёты нативного DG: %1</translation>
+    </message>
+    <message>
+        <location line="+19"/>
+        <source>Recorded gauge unavailable: %1</source>
+        <translation>Запись мареографа недоступна: %1</translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>Could not read wet/dry field %1.</source>
+        <translation>Не удалось прочитать поле затопления %1.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Could not read frame %1.</source>
+        <translation>Не удалось прочитать кадр %1.</translation>
+    </message>
+</context>
+<context>
+    <name>MarigramTool</name>
+    <message>
+        <location filename="../src/ui/MarigramTool.cpp" line="+165"/>
+        <source>%1 m</source>
+        <translation>%1 м</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Gap</source>
+        <translation>Пропуск</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>%1 min</source>
+        <translation>%1 мин</translation>
+    </message>
+    <message>
+        <location line="+35"/>
+        <source>Click a cell on the map.</source>
+        <translation>Щёлкните по ячейке на карте.</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>Water level η (m)</source>
+        <translation>Уровень воды η (м)</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Time (hh:mm)</source>
+        <translation>Время (чч:мм)</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Time (min)</source>
+        <translation>Время (мин)</translation>
+    </message>
+    <message>
+        <location line="+47"/>
+        <source>All samples are gaps.</source>
+        <translation>Все отсчёты пропущены.</translation>
+    </message>
+    <message>
+        <location line="+19"/>
+        <source>Marigram points</source>
+        <translation>Точки мареограмм</translation>
+    </message>
+    <message>
+        <location line="+13"/>
+        <source>Marigram reading progress</source>
+        <translation>Ход чтения кадров мареограммы</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Remove point</source>
+        <translation>Удалить точку</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Save as gauge</source>
+        <translation>Сохранить как мареограф</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Gauge added to the project.</source>
+        <translation>Мареограф добавлен в проект.</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Export CSV</source>
+        <translation>Экспорт CSV</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Export PNG</source>
+        <translation>Экспорт PNG</translation>
+    </message>
+    <message>
+        <location line="+40"/>
+        <source>Select a result package with water-level frames.</source>
+        <translation>Выберите пакет результатов с кадрами уровня воды.</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>The package has no time frames — only maxima.</source>
+        <translation>В пакете нет кадров по времени — только максимумы.</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>The package has no water-level time frames.</source>
+        <translation>В пакете нет кадров уровня воды по времени.</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Wait for the selected result to load.</source>
+        <translation>Дождитесь загрузки выбранного результата.</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Select a water-level field with time frames.</source>
+        <translation>Выберите поле уровня воды с кадрами по времени.</translation>
+    </message>
+    <message>
+        <location line="+30"/>
+        <source>Choose a cell inside the result grid.</source>
+        <translation>Выберите ячейку внутри расчётной сетки результата.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Remove a point before adding another (limit %1).</source>
+        <translation>Удалите точку, прежде чем добавить новую. Предел — %1.</translation>
+    </message>
+    <message>
+        <location line="+31"/>
+        <source>Reading water-level frames…</source>
+        <translation>Чтение кадров уровня воды…</translation>
+    </message>
+    <message>
+        <location line="+40"/>
+        <source>The marigram could not be calculated.</source>
+        <translation>Не удалось построить мареограмму.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Marigram reading cancelled.</source>
+        <translation>Чтение кадров мареограммы отменено.</translation>
+    </message>
+    <message>
+        <location line="+31"/>
+        <source>lon %1, lat %2</source>
+        <translation>долгота %1, широта %2</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>x %1, y %2</source>
+        <translation>x %1, y %2</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>grid x %1, y %2</source>
+        <translation>сетка x %1, y %2</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>row %1, column %2</source>
+        <translation>строка %1, столбец %2</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Recorded gauge %1</source>
+        <translation>Запись мареографа %1</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Native DG</source>
+        <translation>Нативный DG</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Native DG and raster</source>
+        <translation>Нативный DG и растр</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Raster</source>
+        <translation>Растр</translation>
+    </message>
+    <message>
+        <location line="+51"/>
+        <location line="+29"/>
+        <source>Select a point registered to the project grid.</source>
+        <translation>Выберите точку с координатами в расчётной сетке проекта.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>A gauge already exists at this point.</source>
+        <translation>В этой точке уже есть мареограф.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <location line="+35"/>
+        <source>Select a point on the map before exporting.</source>
+        <translation>Перед экспортом выберите точку на карте.</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Could not write the marigram PNG.</source>
+        <translation>Не удалось записать PNG мареограммы.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Export marigram PNG</source>
+        <translation>Экспорт мареограммы в PNG</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Export marigram CSV</source>
+        <translation>Экспорт мареограммы в CSV</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>PNG images (*.png)</source>
+        <translation>Изображения PNG (*.png)</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>CSV files (*.csv)</source>
+        <translation>Файлы CSV (*.csv)</translation>
     </message>
 </context>
 <context>
@@ -8762,13 +9209,14 @@ Horizontal range: %4 to %5 %6</source>
 <context>
     <name>ObjectTreeWidget</name>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="-17"/>
-        <location line="+81"/>
+        <location filename="../src/model/ProjectNode.cpp" line="-124"/>
+        <location line="+107"/>
+        <location line="+92"/>
         <source>Gauges</source>
         <translation>Мареографы</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+167"/>
+        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+188"/>
         <source>Preview: %1</source>
         <translation>Просмотр: %1</translation>
     </message>
@@ -8783,7 +9231,7 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Источники данных</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="-22"/>
+        <location filename="../src/ui/ObjectTreeWidget.cpp" line="-11"/>
         <source>Units, registration, missing data and links of the input files</source>
         <translation>Единицы измерения, привязка, пропуски и ссылки на входные файлы</translation>
     </message>
@@ -8798,7 +9246,8 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Расчётные области, вложенные сетки и сетка наката</translation>
     </message>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="+1"/>
+        <location filename="../src/model/ProjectNode.cpp" line="-195"/>
+        <location line="+196"/>
         <source>Buildings</source>
         <translation>Здания</translation>
     </message>
@@ -8818,17 +9267,67 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Сценарий</translation>
     </message>
     <message>
-        <location filename="../src/ui/ObjectTreeWidget.cpp" line="+1"/>
+        <location filename="../src/ui/ObjectTreeWidget.cpp" line="-137"/>
+        <source>Open Bathymetry...</source>
+        <translation>Открыть батиметрию...</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Open .par file...</source>
+        <translation>Открыть файл .par...</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Open Result Package...</source>
+        <translation>Открыть пакет результатов...</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Open MC/DG Overlay...</source>
+        <translation>Открыть слой MC/DG...</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Place Gauge</source>
+        <translation>Поставить мареограф</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Add Label</source>
+        <translation>Добавить метку</translation>
+    </message>
+    <message>
+        <location line="+133"/>
         <source>The canonical scenario of the calculation</source>
         <translation>Канонический сценарий расчёта</translation>
     </message>
     <message>
-        <location line="+187"/>
+        <location line="+21"/>
+        <source>%1 (empty)</source>
+        <translation>%1 (пусто)</translation>
+    </message>
+    <message>
+        <location line="+166"/>
         <source>Close Preview</source>
         <translation>Закрыть просмотр</translation>
     </message>
     <message>
-        <location line="+14"/>
+        <location line="+10"/>
+        <source>New Folder...</source>
+        <translation>Новая папка...</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Rename Folder...</source>
+        <translation>Переименовать папку...</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Delete Folder</source>
+        <translation>Удалить папку</translation>
+    </message>
+    <message>
+        <location line="+11"/>
         <source>Hide in This Window</source>
         <translation>Скрыть в этом окне</translation>
     </message>
@@ -8843,7 +9342,32 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Удалить из проекта</translation>
     </message>
     <message>
-        <location filename="../src/model/ProjectNode.cpp" line="-195"/>
+        <location line="+12"/>
+        <source>New Folder</source>
+        <translation>Новая папка</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Rename Folder</source>
+        <translation>Переименовать папку</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Folder name:</source>
+        <translation>Имя папки:</translation>
+    </message>
+    <message>
+        <location line="+52"/>
+        <source>Drop local files or folders from Explorer.</source>
+        <translation>Перетащите локальные файлы или папки из Проводника.</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>These objects belong to another project.</source>
+        <translation>Эти объекты находятся в другом проекте.</translation>
+    </message>
+    <message>
+        <location filename="../src/model/ProjectNode.cpp" line="-262"/>
         <source>Water surface elevation</source>
         <translation>Уровень поверхности воды</translation>
     </message>
@@ -8923,7 +9447,27 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Маска области недостоверных результатов</translation>
     </message>
     <message>
-        <location line="+76"/>
+        <location line="+43"/>
+        <source>Terrain (bathymetry)</source>
+        <translation>Рельеф (батиметрия)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Calculation parameters</source>
+        <translation>Параметры расчёта</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Calculation results</source>
+        <translation>Результаты расчётов</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>MC/DG layers</source>
+        <translation>Слои MC/DG</translation>
+    </message>
+    <message>
+        <location line="+86"/>
         <source>Bathymetry</source>
         <translation>Батиметрия</translation>
     </message>
@@ -8973,9 +9517,10 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Расчётная сетка MC</translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="-102"/>
+        <location line="+108"/>
         <source>Labels</source>
-        <translation>Подписи</translation>
+        <translation>Метки</translation>
     </message>
     <message>
         <location line="+3"/>
@@ -8993,7 +9538,7 @@ Horizontal range: %4 to %5 %6</source>
         <translation>Без названия</translation>
     </message>
     <message>
-        <location line="+51"/>
+        <location line="+62"/>
         <source>Model</source>
         <translation>Модель</translation>
     </message>
@@ -10067,7 +10612,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
 <context>
     <name>Project</name>
     <message>
-        <location filename="../src/model/Project.cpp" line="+176"/>
+        <location filename="../src/model/Project.cpp" line="+188"/>
         <source>Parameters could not be loaded from %1: %2. Repair the parameter file before saving or running this project.</source>
         <translation>Не удалось загрузить параметры из %1: %2. Исправьте файл параметров перед сохранением проекта или запуском расчёта.</translation>
     </message>
@@ -10082,7 +10627,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Загрузка батиметрии ещё не завершена: %1.</translation>
     </message>
     <message>
-        <location line="+216"/>
+        <location line="+222"/>
         <source>Shared scenario sources require a retained compound authoring transaction.</source>
         <translation>Для изменения общих источников сценария требуется составная операция с сохранением доступа к файлам.</translation>
     </message>
@@ -10102,7 +10647,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Рельеф изменился при закреплении источника.</translation>
     </message>
     <message>
-        <location line="+7"/>
+        <location line="+9"/>
         <source>The terrain publication counter is exhausted. Reopen the project.</source>
         <translation>Счётчик обновлений рельефа исчерпан. Откройте проект заново.</translation>
     </message>
@@ -10117,7 +10662,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Обновление рельефа прервано обработчиком истории.</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+13"/>
         <source>Terrain publication was superseded by a layer receiver.</source>
         <translation>Обновление рельефа прервано обработчиком слоя.</translation>
     </message>
@@ -10127,7 +10672,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Обновление рельефа прервано обработчиком несохранённых изменений.</translation>
     </message>
     <message>
-        <location line="+216"/>
+        <location line="+233"/>
         <source>The layer or the map window does not exist.</source>
         <translation>Слой или окно карты не существует.</translation>
     </message>
@@ -10159,7 +10704,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Окно карты не существует.</translation>
     </message>
     <message>
-        <location line="+119"/>
+        <location line="+125"/>
         <source>Terrain authoring changed; asynchronous source admission is required.</source>
         <translation>Рельеф изменился. Требуется асинхронно проверить источник.</translation>
     </message>
@@ -10169,12 +10714,32 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>История рельефа изменилась. Требуется асинхронно проверить источник.</translation>
     </message>
     <message>
-        <location line="+214"/>
+        <location line="+81"/>
+        <source>Choose a data type and enter a folder name.</source>
+        <translation>Выберите тип данных и введите имя папки.</translation>
+    </message>
+    <message>
+        <location line="+20"/>
+        <source>Enter a name for an existing folder.</source>
+        <translation>Введите имя существующей папки.</translation>
+    </message>
+    <message>
+        <location line="+16"/>
+        <source>The folder no longer exists.</source>
+        <translation>Папки больше нет.</translation>
+    </message>
+    <message>
+        <location line="+24"/>
+        <source>Objects can only be moved between folders of their own data type.</source>
+        <translation>Объекты можно перемещать только внутри раздела их типа.</translation>
+    </message>
+    <message>
+        <location line="+166"/>
         <source>The overlay description has no path.</source>
         <translation>В описании наложения отсутствует путь к файлу.</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+13"/>
         <source>Lines (MC / DG)</source>
         <translation>Линии (MC / DG)</translation>
     </message>
@@ -10199,29 +10764,29 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Загрузка пакета результатов отменена.</translation>
     </message>
     <message>
-        <location line="+18"/>
-        <location line="+191"/>
+        <location line="+28"/>
+        <location line="+195"/>
         <source>Install the Project runtime owner before asynchronous loading; closing Projects refuse new I/O.</source>
         <translation>Перед асинхронной загрузкой зарегистрируйте владельца операций проекта. При закрытии проекта новые операции ввода-вывода недоступны.</translation>
     </message>
     <message>
-        <location line="-177"/>
+        <location line="-181"/>
         <source>Expected result manifest checksum is invalid.</source>
         <translation>Ожидаемая контрольная сумма манифеста результатов недействительна.</translation>
     </message>
     <message>
         <location line="+3"/>
-        <location line="+57"/>
+        <location line="+60"/>
         <source>Result package run id does not match the requested run.</source>
         <translation>Идентификатор расчёта в пакете результатов не совпадает с запрошенным.</translation>
     </message>
     <message>
-        <location line="-55"/>
+        <location line="-58"/>
         <source>Cached result package differs from the recorded solver result.</source>
         <translation>Пакет результатов в кэше отличается от сохранённого результата решателя.</translation>
     </message>
     <message>
-        <location line="+12"/>
+        <location line="+14"/>
         <source>This package is already loading without the required solver-result checksum or for another manifest.</source>
         <translation>Этот пакет уже загружается без нужной контрольной суммы результата решателя или по другому манифесту.</translation>
     </message>
@@ -10231,12 +10796,12 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
         <translation>Этот пакет уже загружается для другого расчёта.</translation>
     </message>
     <message>
-        <location line="+59"/>
+        <location line="+60"/>
         <source>Admitted result package differs from the requested run or recorded solver manifest.</source>
         <translation>Проверенный пакет результатов не соответствует запрошенному расчёту или сохранённому манифесту решателя.</translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="+11"/>
         <source>Result package loading failed.</source>
         <translation>Не удалось загрузить пакет результатов.</translation>
     </message>
@@ -11510,7 +12075,7 @@ Adaptation: %1 passes; %2 marked elements; %3 split edges; requested targets sat
     </message>
     <message>
         <location line="+22"/>
-        <location filename="../src/ui/MainWindow.cpp" line="-2675"/>
+        <location filename="../src/ui/MainWindow.cpp" line="-2904"/>
         <source>Cancel</source>
         <translation>Отмена</translation>
     </message>
@@ -14869,7 +15434,7 @@ Folders the user attached (use their reference):</translation>
 <context>
     <name>WorkspaceMapTools</name>
     <message>
-        <location filename="../src/ui/WorkspaceMapTools.cpp" line="+92"/>
+        <location filename="../src/ui/WorkspaceMapTools.cpp" line="+93"/>
         <source>Analysis tools</source>
         <translation>Инструменты анализа</translation>
     </message>
@@ -14915,12 +15480,12 @@ Folders the user attached (use their reference):</translation>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+442"/>
+        <location line="+466"/>
         <source>Remove label</source>
         <translation>Удалить метку</translation>
     </message>
     <message>
-        <location line="-439"/>
+        <location line="-463"/>
         <source>Finish</source>
         <translation>Завершить</translation>
     </message>
@@ -14935,7 +15500,7 @@ Folders the user attached (use their reference):</translation>
         <translation>Очаги</translation>
     </message>
     <message>
-        <location line="+111"/>
+        <location line="+129"/>
         <source>A label needs 1–4096 characters and a point inside the displayed grid.</source>
         <translation>Текст метки должен содержать от 1 до 4096 символов, а точка должна находиться внутри показанной сетки.</translation>
     </message>
@@ -14995,7 +15560,7 @@ Folders the user attached (use their reference):</translation>
         <translation>Координаты мареографа выходят за пределы числового диапазона.</translation>
     </message>
     <message>
-        <location line="+81"/>
+        <location line="+87"/>
         <source>Choose a point inside the displayed grid.</source>
         <translation>Выберите точку внутри показанной сетки.</translation>
     </message>

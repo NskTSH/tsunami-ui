@@ -53,6 +53,7 @@ private slots:
     void discreteBandsAndLogarithmicScale();
     void sharedSchemesPersistInTheCatalogue();
     void editorWorkflowWithUndoLimitsAndSharing();
+    void editorTypesNumbersOfASharedAutomaticScale();
     void editorRendersOffscreen();
     void sceneUsesInlinePaletteAndUndefinedColour();
     void hybridOverlayLoadsAndToggles();
@@ -99,7 +100,10 @@ void ColorSchemeTests::layerPropertiesEditTheLayerState()
     QCOMPARE(palette->currentText(), QStringLiteral("ocean_blue"));
     QCOMPARE(scale->currentIndex(), 0);
     QCOMPARE(minimum->text(), QStringLiteral("0"));
-    QVERIFY(minimum->isReadOnly());
+    // The automatic limits are shown in boxes that take a number at once.
+    QVERIFY(!minimum->isReadOnly() && !maximum->isReadOnly());
+    emit minimum->editingFinished(); // left as shown: nothing changes
+    QVERIFY(!state().rangeMinimum && !state().rangeMaximum);
 
     emit palette->activated(palette->findData(QStringLiteral("hot_r")));
     QCOMPARE(state().palette, QStringLiteral("hot_r"));
@@ -110,7 +114,7 @@ void ColorSchemeTests::layerPropertiesEditTheLayerState()
     emit scale->activated(1);
     QCOMPARE(state().rangeMinimum, std::optional<double>(0.0));
     QCOMPARE(state().rangeMaximum, std::optional<double>(120.0));
-    QTRY_VERIFY(!minimum->isReadOnly());
+    QTRY_COMPARE(scale->currentIndex(), 1);
     minimum->setText(QStringLiteral("5,5"));
     emit minimum->editingFinished();
     QCOMPARE(state().rangeMinimum, std::optional<double>(5.5));
@@ -121,6 +125,15 @@ void ColorSchemeTests::layerPropertiesEditTheLayerState()
     QCOMPARE(maximum->text(), QStringLiteral("120"));
     emit scale->activated(0);
     QVERIFY(!state().rangeMinimum && !state().rangeMaximum);
+    // A number typed over an automatic limit fixes the scale from what is shown.
+    QTRY_COMPARE(scale->currentIndex(), 0);
+    QCOMPARE(minimum->text(), QStringLiteral("0"));
+    QCOMPARE(maximum->text(), QStringLiteral("120"));
+    maximum->setText(QStringLiteral("80"));
+    emit maximum->editingFinished();
+    QCOMPARE(state().rangeMinimum, std::optional<double>(0.0));
+    QCOMPARE(state().rangeMaximum, std::optional<double>(80.0));
+    QTRY_COMPARE(scale->currentIndex(), 1);
 
     QSignalSpy requested(&properties, &LayerPropertiesWidget::paletteWindowRequested);
     window->click();
@@ -373,6 +386,54 @@ void ColorSchemeTests::editorWorkflowWithUndoLimitsAndSharing()
     QCOMPARE(applied.front().sharedName, QStringLiteral("Demo palette"));
     editor.resetToInitial();
     QCOMPARE(editor.choice().reference, QStringLiteral("diverging"));
+}
+
+// Owner 15.12: «Шкалу в палитре непонятно как изменить… цифры не даёт менять в
+// таблице». A shared scheme on an automatic scale: every number is typed in place.
+void ColorSchemeTests::editorTypesNumbersOfASharedAutomaticScale()
+{
+    QTemporaryDir root;
+    ColorSchemeCatalog catalogue(QDir(root.path()).filePath(QStringLiteral("schemes.json")));
+    ColorSchemeEditContext context;
+    context.unit = QStringLiteral("m");
+    context.dataLow = 0.0;
+    context.dataHigh = 4.0;
+    context.paletteReference = QStringLiteral("hot_r");
+    context.catalog = &catalogue;
+    ColorSchemeEditor editor(context);
+    QVERIFY(!editor.isOwn() && !editor.choice().limits);
+    auto* maxEdit = editor.findChild<QLineEdit*>(QStringLiteral("colorScaleMax"));
+    QVERIFY(maxEdit && !maxEdit->isReadOnly());
+
+    // Every value of the table can be typed, the ends included.
+    QTableWidget* table = editor.table();
+    const int rows = table->rowCount();
+    QVERIFY(rows >= 3);
+    for (int row = 0; row < rows; ++row)
+        QVERIFY2(table->item(row, 0)->flags().testFlag(Qt::ItemIsEditable), qPrintable(QString::number(row)));
+
+    // The top end (first row) typed: the limits are fixed at 0 .. 6.
+    table->item(0, 0)->setText(QStringLiteral("6"));
+    QTRY_VERIFY(editor.choice().limits.has_value());
+    QCOMPARE(editor.choice().limits->first, 0.0);
+    QCOMPARE(editor.choice().limits->second, 6.0);
+    QVERIFY(!editor.isOwn()); // the colours are still the shared scheme's
+
+    // An inner level typed: the layer gets its own copy of the scheme.
+    const int inner = rows / 2;
+    table->item(inner, 0)->setText(QStringLiteral("2,5"));
+    QTRY_VERIFY(editor.isOwn());
+    QVERIFY(PaletteReference::IsInline(editor.choice().reference));
+
+    // The maximum box on an automatic scale fixes the limits as well.
+    ColorSchemeEditor automatic(context);
+    auto* box = automatic.findChild<QLineEdit*>(QStringLiteral("colorScaleMax"));
+    QVERIFY(box && !box->isReadOnly());
+    box->setText(QStringLiteral("5"));
+    emit box->editingFinished();
+    QVERIFY(automatic.choice().limits.has_value());
+    QCOMPARE(automatic.choice().limits->second, 5.0);
+    QCOMPARE(automatic.choice().limits->first, 0.0);
 }
 
 void ColorSchemeTests::editorRendersOffscreen()

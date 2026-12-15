@@ -21,6 +21,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QFont>
+#include <QMap>
 #include <QSet>
 #include <QString>
 #include <algorithm>
@@ -54,6 +55,47 @@ bool ChangeWidth(QPen& pen, double width)
     pen.setWidthF(width);
     return true;
 }
+
+// Long line sets (the shoreline, the DG mesh) are kept in squares of the grid,
+// each square one path of a bounded number of edges. The view strokes and
+// hit-tests only the squares it shows. One path across the whole grid is
+// stroked edge by edge on every repaint, however little of it is in view.
+class LineTiles final
+{
+public:
+    LineTiles(const double side, const int batchSize) : side_(side), batch_(batchSize) {}
+
+    void add(const QPointF& a, const QPointF& b)
+    {
+        const QPointF middle = (a + b) / 2.0;
+        Tile& tile = open_[{static_cast<int>(std::floor(middle.y() / side_)),
+                            static_cast<int>(std::floor(middle.x() / side_))}];
+        tile.path.moveTo(a);
+        tile.path.lineTo(b);
+        if (++tile.edges < batch_) return;
+        done_.append(std::exchange(tile.path, QPainterPath()));
+        tile.edges = 0;
+    }
+
+    QVector<QPainterPath> take()
+    {
+        for (auto& tile : open_)
+            if (tile.edges > 0) done_.append(std::move(tile.path));
+        open_.clear();
+        return std::move(done_);
+    }
+
+private:
+    struct Tile
+    {
+        QPainterPath path;
+        int edges = 0;
+    };
+    double side_;
+    int batch_;
+    QMap<QPair<int, int>, Tile> open_;
+    QVector<QPainterPath> done_;
+};
 
 void ApplyPen(const QList<QGraphicsPathItem*>& items, const QPen& pen)
 {
@@ -1542,37 +1584,21 @@ QVector<QPainterPath> GridScene::buildShorelinePaths() const
     const auto land = [this](int row, int column) {
         return grid_->isValidCell(row, column) && grid_->value(row, column) <= 0.0;
     };
-    constexpr int BatchSize = 8192;
-    QVector<QPainterPath> paths;
-    QPainterPath path;
-    int inBatch = 0;
-    const auto flush = [&] {
-        if (inBatch == 0) return;
-        paths.append(path);
-        path = QPainterPath();
-        inBatch = 0;
-    };
+    // In squares of 128 cells (see LineTiles): only the shown part is stroked.
+    LineTiles tiles(128.0, 8192);
     // The cell edges between a water cell and a land cell, as the solver sees them.
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
             const bool wet = water(r, c);
             const bool dry = !wet && land(r, c);
             if (!wet && !dry) continue;
-            if (c + 1 < cols && (wet ? land(r, c + 1) : water(r, c + 1))) {
-                path.moveTo(c + 1, r);
-                path.lineTo(c + 1, r + 1);
-                ++inBatch;
-            }
-            if (r + 1 < rows && (wet ? land(r + 1, c) : water(r + 1, c))) {
-                path.moveTo(c, r + 1);
-                path.lineTo(c + 1, r + 1);
-                ++inBatch;
-            }
-            if (inBatch >= BatchSize) flush();
+            if (c + 1 < cols && (wet ? land(r, c + 1) : water(r, c + 1)))
+                tiles.add(QPointF(c + 1, r), QPointF(c + 1, r + 1));
+            if (r + 1 < rows && (wet ? land(r + 1, c) : water(r + 1, c)))
+                tiles.add(QPointF(c, r + 1), QPointF(c + 1, r + 1));
         }
     }
-    flush();
-    return paths;
+    return tiles.take();
 }
 
 void GridScene::setBathymetryPalette(const QString& palette, const std::optional<double> minimum,
@@ -1742,17 +1768,12 @@ void GridScene::renderHybridOverlay()
         keep(cellGridItem_, top + 3.0);
     }
 
-    // DG mesh edges in bounded batches.
+    // DG mesh edges in squares of 64 cells, bounded batches (see LineTiles).
     if (showDgMesh_) {
         buildHybridMeshEdges();
-        constexpr qsizetype BatchSize = 4096;
-        for (qsizetype start = 0; start < hybridMeshEdges_.size(); start += BatchSize) {
-            QPainterPath path;
-            const qsizetype end = std::min(start + BatchSize, hybridMeshEdges_.size());
-            for (qsizetype i = start; i < end; ++i) {
-                path.moveTo(hybridMeshEdges_.at(i).p1());
-                path.lineTo(hybridMeshEdges_.at(i).p2());
-            }
+        LineTiles tiles(64.0, 4096);
+        for (const QLineF& edge : std::as_const(hybridMeshEdges_)) tiles.add(edge.p1(), edge.p2());
+        for (const QPainterPath& path : tiles.take()) {
             auto* item = addPath(path, dgMeshPen_);
             item->setToolTip(tr("DG mesh: %1 triangles").arg(overlay->triangles.size()));
             dgMeshItems_.append(item);

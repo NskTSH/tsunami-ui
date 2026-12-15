@@ -43,7 +43,7 @@ public:
     static QString displayName(const WorkspaceLayerData& layer);
     static ModelObject modelObjectOf(const QString& nodeId);
 
-    // Drag: the drawable objects among the items, for this project only.
+    // Drawables travel to maps; movable objects also travel within the tree.
     QStringList mimeTypes() const override;
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override;
 
@@ -53,6 +53,14 @@ signals:
     // A result package, MC/DG overlay or other removable object.
     void removeRequested(const QString& layerId);
     void closePreviewRequested();
+    void loadRequested(const QString& targetId, const QStringList& paths);
+    void statusMessage(const QString& message);
+
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void rebuild();
@@ -60,6 +68,7 @@ private:
     void onItemChanged(QTreeWidgetItem* item, int column);
     void showContextMenu(const QPoint& position);
     void setVisibility(const QStringList& layerIds, bool visible);
+    void editFolderName(const QString& id, bool create);
     QTreeWidgetItem* itemOf(const QString& nodeId) const;
 
     QPointer<Project> project_;

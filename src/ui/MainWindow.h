@@ -162,6 +162,10 @@ private:
     void installMapDropTargets();
     // Per map window: its coast chart and its "same scale in all maps" command.
     void connectCoastAnalysis(GridViewerWidget* viewer);
+    void connectMarigram(GridViewerWidget* viewer);
+    // Synchronized maps follow a moving map at once; the project records the
+    // camera only when the movement settles.
+    void followMovingCamera(const QString& viewId, const QPointF& center, double zoom);
     void applyCommonScale(const QString& layerId);
     bool dropObjectsOnMap(const QString& viewId, const QStringList& ids);
     bool dropObjectsOnNewMap(const QStringList& ids);
@@ -181,6 +185,9 @@ private:
     // Shown in targetViewId (the active map window when empty).
     void openResultPackage(const QString& path, const QString& runId = {},
                            const QString& expectedManifestSha256 = {}, const QString& targetViewId = {});
+    void loadTreeObjects(const QString& targetId, const QStringList& paths);
+    void placeTreeMapObject(const QString& targetId, bool gauge);
+    QPointer<QObject> treeMapPlacement_;
     // Repeat with changes of a run with a parameter file: its inputs first;
     // its profile and gauges only when they loaded (finishRunRestore).
     void restoreRunInputs(const QString& par, const QString& bath);
@@ -233,6 +240,8 @@ private:
     QDockWidget* propertiesDock_ = nullptr;
     QDockWidget* profileDock_ = nullptr;
     QDockWidget* coastDock_ = nullptr;
+    QDockWidget* marigramDock_ = nullptr;
+    QStackedWidget* marigramPages_ = nullptr;
     QDockWidget* simulationDock_ = nullptr;
     QDockWidget* analysisDock_ = nullptr;
     QDockWidget* assistantDock_ = nullptr;

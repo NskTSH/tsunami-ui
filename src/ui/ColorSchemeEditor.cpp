@@ -363,11 +363,11 @@ QWidget* ColorSchemeEditor::createTabs()
     maxEdit_ = new QLineEdit(scale_);
     maxEdit_->setObjectName(QStringLiteral("colorScaleMax"));
     maxEdit_->setFixedWidth(96);
-    maxEdit_->setToolTip(tr("The maximum of the scale; typed when the limits are defined."));
+    maxEdit_->setToolTip(tr("The maximum of the scale. A number typed here fixes the limits."));
     minEdit_ = new QLineEdit(scale_);
     minEdit_->setObjectName(QStringLiteral("colorScaleMin"));
     minEdit_->setFixedWidth(96);
-    minEdit_->setToolTip(tr("The minimum of the scale; typed when the limits are defined."));
+    minEdit_->setToolTip(tr("The minimum of the scale. A number typed here fixes the limits."));
     for (QLineEdit* edit : {maxEdit_, minEdit_}) {
         edit->setFocusPolicy(Qt::ClickFocus);
         connect(edit, &QLineEdit::editingFinished, this, &ColorSchemeEditor::endEditDone);
@@ -804,15 +804,19 @@ void ColorSchemeEditor::remapLevels(const ValueRange before, const ValueRange af
 
 void ColorSchemeEditor::endEditDone()
 {
-    if (loading_ || !context_.canDefineLimits || !limitsDefined_) return;
+    if (loading_ || !context_.canDefineLimits) return;
+    // Typing an end fixes the limits; on an automatic scale the shown data
+    // range is where they start.
+    const ValueRange shown = range();
     double high = 0, low = 0;
     bool maxTyped = false, minTyped = false;
-    if (!typedValue(maxEdit_, limits_.second, &high, &maxTyped) ||
-        !typedValue(minEdit_, limits_.first, &low, &minTyped) || !(high > low)) {
+    if (!typedValue(maxEdit_, shown.second, &high, &maxTyped) ||
+        !typedValue(minEdit_, shown.first, &low, &minTyped) || !(high > low)) {
         refreshAll();
         return;
     }
-    if ((maxTyped || minTyped) && (high != limits_.second || low != limits_.first)) setLimits(low, high);
+    if ((maxTyped || minTyped) && (!limitsDefined_ || high != limits_.second || low != limits_.first))
+        setLimits(low, high);
 }
 
 bool ColorSchemeEditor::typedValue(QLineEdit* edit, const double limit, double* value, bool* typed) const
@@ -911,8 +915,9 @@ void ColorSchemeEditor::setLevelValue(const int index, const double value)
     const int last = static_cast<int>(scheme_.levels.size()) - 1;
     if (index < 0 || index > last) return;
     if (index == 0 || index == last) {
+        // An end typed on an automatic scale fixes the limits from what is shown.
         const auto [low, high] = range();
-        if (context_.canDefineLimits && limitsDefined_ && (index == 0 ? value < high : value > low))
+        if (context_.canDefineLimits && (index == 0 ? value < high : value > low))
             setLimits(index == 0 ? value : low, index == 0 ? high : value);
         else refreshAll();
         return;
@@ -1068,8 +1073,8 @@ void ColorSchemeEditor::refreshAll()
     minEdit_->setVisible(endBoxes);
     maxLabel_->setVisible(endBoxes);
     minLabel_->setVisible(endBoxes);
-    maxEdit_->setReadOnly(!(canDefine && limitsDefined_));
-    minEdit_->setReadOnly(!(canDefine && limitsDefined_));
+    maxEdit_->setReadOnly(!canDefine);
+    minEdit_->setReadOnly(!canDefine);
     maxEdit_->setText(IsFinite(current.second) ? format(current.second) : QString());
     minEdit_->setText(IsFinite(current.first) ? format(current.first) : QString());
     placeEndEdits();
@@ -1093,7 +1098,9 @@ void ColorSchemeEditor::refreshTable()
     table_->setRowCount(count);
     const bool valid = rangeValid();
     const PaletteValueScale scale(range().first, range().second, logScale());
-    const bool endsEditable = context_.canDefineLimits && limitsDefined_ && valid;
+    // Every value is typed in place: a level of a shared scheme makes the layer's
+    // own copy, an end fixes the limits of the scale (see setLevelValue).
+    const bool endsEditable = context_.canDefineLimits && valid;
     for (int row = 0; row < count; ++row) {
         const int index = count - 1 - row;
         const ColorSchemeLevel& level = scheme_.levels[static_cast<std::size_t>(index)];
@@ -1101,7 +1108,7 @@ void ColorSchemeEditor::refreshTable()
                                                  : QLocale().toString(level.position, 'g', 6));
         const bool end = index == 0 || index == count - 1;
         Qt::ItemFlags flags = Qt::ItemIsSelectable | Qt::ItemIsEnabled;
-        if (own_ && (!end || endsEditable)) flags |= Qt::ItemIsEditable;
+        if (!end || endsEditable) flags |= Qt::ItemIsEditable;
         value->setFlags(flags);
         table_->setItem(row, 0, value);
         for (int side = 1; side <= 2; ++side) {

@@ -4,14 +4,17 @@
 #include "model/ProjectNode.h"
 
 #include <QDir>
-#include <QHeaderView>
+#include <QDragMoveEvent>
+#include <QInputDialog>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
-#include <QSet>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QUrl>
 
 #include <functional>
+#include <optional>
 
 namespace {
 
@@ -19,8 +22,34 @@ constexpr int LayerRole = Qt::UserRole;      // the layer id of a layer node
 constexpr int ModelRole = Qt::UserRole + 1;  // ModelObject of a model node
 constexpr int KeyRole = Qt::UserRole + 2;    // the node id ("preview" for the preview)
 constexpr int KindRole = Qt::UserRole + 3;   // ProjectNodeKind
+constexpr int CheckRole = Qt::UserRole + 4;  // last applied aggregate state
+constexpr int RemovableRole = Qt::UserRole + 5;
 
 const QString PreviewKey = QStringLiteral("preview");
+
+ProjectNodeKind Kind(const QTreeWidgetItem* item)
+{
+    return static_cast<ProjectNodeKind>(item->data(0, KindRole).toInt());
+}
+
+bool IsGroup(const ProjectNodeKind kind)
+{
+    return kind == ProjectNodeKind::Group || kind == ProjectNodeKind::Folder ||
+        kind == ProjectNodeKind::ResultPackage || kind == ProjectNodeKind::HybridOverlay;
+}
+
+const char* LoadCommand(const ProjectObjectType type)
+{
+    switch (type) {
+    case ProjectObjectType::Terrain: return QT_TRANSLATE_NOOP("ObjectTreeWidget", "Open Bathymetry...");
+    case ProjectObjectType::Parameters: return QT_TRANSLATE_NOOP("ObjectTreeWidget", "Open .par file...");
+    case ProjectObjectType::Results: return QT_TRANSLATE_NOOP("ObjectTreeWidget", "Open Result Package...");
+    case ProjectObjectType::Hybrid: return QT_TRANSLATE_NOOP("ObjectTreeWidget", "Open MC/DG Overlay...");
+    case ProjectObjectType::Gauges: return QT_TRANSLATE_NOOP("ObjectTreeWidget", "Place Gauge");
+    case ProjectObjectType::Labels: return QT_TRANSLATE_NOOP("ObjectTreeWidget", "Add Label");
+    default: return nullptr;
+    }
+}
 
 } // namespace
 
@@ -36,18 +65,18 @@ ObjectTreeWidget::ObjectTreeWidget(QWidget* parent)
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setContextMenuPolicy(Qt::CustomContextMenu);
     setMinimumWidth(160);
-    // Objects are dragged out (to a map window, a map tab, the layer list);
-    // nothing is dropped into the tree, and a drop never moves an object.
     setDragEnabled(true);
-    setDragDropMode(QAbstractItemView::DragOnly);
+    setDragDropMode(QAbstractItemView::DragDrop);
+    setDropIndicatorShown(false);
     setDefaultDropAction(Qt::CopyAction);
     connect(this, &QTreeWidget::itemChanged, this, &ObjectTreeWidget::onItemChanged);
     connect(this, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
         if (syncing_ || !current) return;
         const QString layer = current->data(0, LayerRole).toString();
         const auto model = static_cast<ModelObject>(current->data(0, ModelRole).toInt());
-        if (!layer.isEmpty()) emit layerSelected(layer);
-        else if (model != ModelObject::None) emit modelObjectSelected(model);
+        if (!layer.isEmpty() && Kind(current) != ProjectNodeKind::Folder) emit layerSelected(layer);
+        else if (model != ModelObject::None || Kind(current) == ProjectNodeKind::TypeRoot ||
+                 Kind(current) == ProjectNodeKind::Folder) emit modelObjectSelected(model);
     });
     connect(this, &QTreeWidget::customContextMenuRequested, this, &ObjectTreeWidget::showContextMenu);
 }
@@ -62,7 +91,9 @@ void ObjectTreeWidget::bind(Project* project, const QString& viewId)
             const auto queue = [this] {
                 if (rebuildQueued_) return;
                 rebuildQueued_ = true;
-                QTimer::singleShot(0, this, &ObjectTreeWidget::rebuild);
+                QTimer::singleShot(0, this, [this] {
+                    if (rebuildQueued_) rebuild();
+                });
             };
             connect(project_, &Project::layersChanged, this, queue);
             connect(project_, &Project::viewChanged, this, [this](const QString& changed) {
@@ -93,12 +124,12 @@ void ObjectTreeWidget::rebuild()
 {
     rebuildQueued_ = false;
     // Keep what the user collapsed and selected across the rebuild.
-    QSet<QString> collapsed;
+    QHash<QString, bool> expanded;
     const QString current = currentItem() ? currentItem()->data(0, KeyRole).toString() : QString();
     std::function<void(QTreeWidgetItem*)> remember = [&](QTreeWidgetItem* item) {
         for (int index = 0; index < item->childCount(); ++index) {
             QTreeWidgetItem* child = item->child(index);
-            if (child->childCount() > 0 && !child->isExpanded()) collapsed.insert(child->data(0, KeyRole).toString());
+            if (child->childCount() > 0) expanded.insert(child->data(0, KeyRole).toString(), child->isExpanded());
             remember(child);
         }
     };
@@ -113,12 +144,12 @@ void ObjectTreeWidget::rebuild()
     }
     // The nodes come parents first: each one goes under its parent's item.
     QHash<QString, QTreeWidgetItem*> items;
-    QTreeWidgetItem* modelFolder = nullptr;
     for (const ProjectNode& node : ProjectNode::Collect(*project_, viewId_)) {
         auto* item = new QTreeWidgetItem;
         item->setText(0, node.name);
         item->setData(0, KeyRole, node.id);
         item->setData(0, KindRole, static_cast<int>(node.kind));
+        item->setData(0, RemovableRole, node.removable);
         Qt::ItemFlags flags = Qt::ItemIsEnabled;
         if (node.isLayer()) {
             QString tip = node.fullName;
@@ -127,12 +158,13 @@ void ObjectTreeWidget::rebuild()
             item->setData(0, LayerRole, node.id);
             item->setCheckState(0, node.visible ? Qt::Checked : Qt::Unchecked);
             flags |= Qt::ItemIsSelectable | Qt::ItemIsUserCheckable;
-            if (node.drawable) flags |= Qt::ItemIsDragEnabled;
-        } else if (node.kind == ProjectNodeKind::ModelFolder) {
+            if (node.drawable || node.kind == ProjectNodeKind::Parameters) flags |= Qt::ItemIsDragEnabled;
+            if (node.kind == ProjectNodeKind::Folder) flags |= Qt::ItemIsDropEnabled;
+        } else if (node.kind == ProjectNodeKind::ModelFolder || node.kind == ProjectNodeKind::TypeRoot) {
             QFont bold = item->font(0);
             bold.setBold(true);
             item->setFont(0, bold);
-            modelFolder = item;
+            if (node.kind == ProjectNodeKind::TypeRoot) flags |= Qt::ItemIsSelectable | Qt::ItemIsDropEnabled;
         } else {
             item->setData(0, ModelRole, static_cast<int>(modelObjectOf(node.id)));
             flags |= Qt::ItemIsSelectable;
@@ -151,79 +183,71 @@ void ObjectTreeWidget::rebuild()
     };
     for (const auto& tip : tips)
         if (QTreeWidgetItem* item = items.value(*tip.id)) item->setToolTip(0, tr(tip.tip));
-    // A group is shown when any of its layers is: its box is partly checked.
-    for (QTreeWidgetItem* item : std::as_const(items)) {
-        const auto kind = static_cast<ProjectNodeKind>(item->data(0, KindRole).toInt());
-        if (item->childCount() == 0 || (kind != ProjectNodeKind::Group && kind != ProjectNodeKind::ResultPackage &&
-                                        kind != ProjectNodeKind::HybridOverlay)) continue;
-        int shown = 0;
-        for (int index = 0; index < item->childCount(); ++index)
-            shown += item->child(index)->checkState(0) == Qt::Checked ? 1 : 0;
-        item->setCheckState(0, shown == 0 ? Qt::Unchecked : shown == item->childCount() ? Qt::Checked : Qt::PartiallyChecked);
-    }
-
     if (!preview_.isEmpty()) {
         auto* item = new QTreeWidgetItem;
         item->setText(0, tr("Preview: %1").arg(preview_));
         item->setToolTip(0, tr("A result file shown in this map window only; it is not part of the project."));
         item->setData(0, KeyRole, PreviewKey);
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        // Above the model, below the project's objects.
-        const int at = modelFolder ? indexOfTopLevelItem(modelFolder) : topLevelItemCount();
-        insertTopLevelItem(at, item);
+        items.value(ProjectNode::TypeRootId(ProjectObjectType::Results))->addChild(item);
     }
 
     std::function<void(QTreeWidgetItem*)> restore = [&](QTreeWidgetItem* item) {
         for (int index = 0; index < item->childCount(); ++index) {
             QTreeWidgetItem* child = item->child(index);
-            if (child->childCount() > 0) child->setExpanded(!collapsed.contains(child->data(0, KeyRole).toString()));
+            if (child->childCount() > 0) {
+                const bool openByDefault = Kind(child) != ProjectNodeKind::ResultPackage &&
+                    Kind(child) != ProjectNodeKind::HybridOverlay;
+                child->setExpanded(expanded.value(child->data(0, KeyRole).toString(), openByDefault));
+            } else if (Kind(child) == ProjectNodeKind::TypeRoot) {
+                child->setText(0, tr("%1 (empty)").arg(child->text(0)));
+                child->setForeground(0, palette().brush(QPalette::PlaceholderText));
+            }
+            if (Kind(child) == ProjectNodeKind::TypeRoot) child->setToolTip(0, child->text(0));
             if (!current.isEmpty() && child->data(0, KeyRole).toString() == current) setCurrentItem(child);
             restore(child);
         }
     };
     restore(invisibleRootItem());
+    refreshChecks();
     syncing_ = false;
 }
 
 void ObjectTreeWidget::refreshChecks()
 {
     if (!project_) return;
-    const WorkspaceViewState* view = project_->view(viewId_);
-    if (!view) return;
-    // A new layer or a removed one changes the structure: rebuild.
-    int layerItems = 0;
-    std::function<void(QTreeWidgetItem*)> count = [&](QTreeWidgetItem* item) {
-        for (int index = 0; index < item->childCount(); ++index) {
-            if (!item->child(index)->data(0, LayerRole).toString().isEmpty()) ++layerItems;
-            count(item->child(index));
-        }
-    };
-    count(invisibleRootItem());
-    if (layerItems != project_->document().layers().size()) {
+    // A view change can arrive before the queued structural update has run.
+    // Apply it first so new objects can already be selected in this map.
+    if (rebuildQueued_) {
         rebuild();
         return;
     }
+    const WorkspaceViewState* view = project_->view(viewId_);
+    if (!view) return;
     const bool wasSyncing = syncing_;
     syncing_ = true;
     const QSignalBlocker blocker(this);
-    const auto isGroup = [](const QTreeWidgetItem* item) {
-        const auto kind = static_cast<ProjectNodeKind>(item->data(0, KindRole).toInt());
-        return kind == ProjectNodeKind::Group || kind == ProjectNodeKind::ResultPackage ||
-               kind == ProjectNodeKind::HybridOverlay;
-    };
-    // Objects with children (terrain, parameters) keep their own state; groups follow their parts.
+    QHash<QString, bool> visibility;
     for (const WorkspaceLayerState& state : view->layers)
-        if (QTreeWidgetItem* item = itemOf(state.layerId); item && !isGroup(item))
-            item->setCheckState(0, state.visible ? Qt::Checked : Qt::Unchecked);
-    std::function<void(QTreeWidgetItem*)> groups = [&](QTreeWidgetItem* item) {
-        for (int index = 0; index < item->childCount(); ++index) groups(item->child(index));
-        if (item == invisibleRootItem() || !isGroup(item) || item->childCount() == 0) return;
-        int shown = 0;
-        for (int index = 0; index < item->childCount(); ++index)
-            shown += item->child(index)->checkState(0) == Qt::Checked ? 1 : 0;
-        item->setCheckState(0, shown == 0 ? Qt::Unchecked : shown == item->childCount() ? Qt::Checked : Qt::PartiallyChecked);
+        visibility.insert(state.layerId, state.visible);
+    std::function<std::optional<Qt::CheckState>(QTreeWidgetItem*)> update =
+        [&](QTreeWidgetItem* item) -> std::optional<Qt::CheckState> {
+        std::optional<Qt::CheckState> combined;
+        const auto add = [&combined](const std::optional<Qt::CheckState> state) {
+            if (state) combined = combined && combined != state ? Qt::PartiallyChecked : *state;
+        };
+        for (int index = 0; index < item->childCount(); ++index) add(update(item->child(index)));
+        const QString layerId = item->data(0, LayerRole).toString();
+        if (layerId.isEmpty()) return std::nullopt;
+        const bool group = IsGroup(Kind(item));
+        const Qt::CheckState state = group ? combined.value_or(Qt::Unchecked)
+            : visibility.value(layerId) ? Qt::Checked : Qt::Unchecked;
+        item->setCheckState(0, state);
+        item->setData(0, CheckRole, static_cast<int>(state));
+        if (!group) add(state);
+        return combined;
     };
-    groups(invisibleRootItem());
+    update(invisibleRootItem());
     syncing_ = wasSyncing;
 }
 
@@ -246,7 +270,9 @@ void ObjectTreeWidget::onItemChanged(QTreeWidgetItem* item, int)
     if (syncing_ || !project_ || !item) return;
     const QString id = item->data(0, LayerRole).toString();
     if (id.isEmpty() || !project_->document().layer(id)) return;
-    setVisibility({id}, item->checkState(0) != Qt::Unchecked);
+    const bool partlyShownFolder = Kind(item) == ProjectNodeKind::Folder &&
+        item->data(0, CheckRole).toInt() == Qt::PartiallyChecked;
+    setVisibility({id}, item->checkState(0) != Qt::Unchecked && !partlyShownFolder);
 }
 
 void ObjectTreeWidget::setVisibility(const QStringList& layerIds, bool visible)
@@ -261,25 +287,31 @@ void ObjectTreeWidget::setVisibility(const QStringList& layerIds, bool visible)
 
 QStringList ObjectTreeWidget::mimeTypes() const
 {
-    return {ProjectNodeMime::Type};
+    return {ProjectNodeMime::Type, ProjectNodeMime::TreeType, QStringLiteral("text/uri-list")};
 }
 
 QMimeData* ObjectTreeWidget::mimeData(const QList<QTreeWidgetItem*>& items) const
 {
     if (!project_) return nullptr;
     QStringList ids;
+    QStringList treeIds;
     for (const QTreeWidgetItem* item : items) {
         if (!item || !(item->flags() & Qt::ItemIsDragEnabled)) continue;
         const QString id = item->data(0, LayerRole).toString();
-        if (!id.isEmpty() && !ids.contains(id)) ids.push_back(id);
+        if (id.isEmpty()) continue;
+        if (Kind(item) != ProjectNodeKind::Parameters && !ids.contains(id)) ids.push_back(id);
+        if (!treeIds.contains(id)) treeIds.push_back(id);
     }
-    if (ids.isEmpty()) return nullptr;
-    return ProjectNodeMime::Encode(*project_, ids);
+    if (treeIds.isEmpty()) return nullptr;
+    auto* mime = ids.isEmpty() ? new QMimeData : ProjectNodeMime::Encode(*project_, ids);
+    if (ids != treeIds) ProjectNodeMime::AddTreeNodes(*mime, *project_, treeIds);
+    return mime;
 }
 
 QString ObjectTreeWidget::currentLayerId() const
 {
-    return currentItem() ? currentItem()->data(0, LayerRole).toString() : QString();
+    return currentItem() && Kind(currentItem()) != ProjectNodeKind::Folder
+        ? currentItem()->data(0, LayerRole).toString() : QString();
 }
 
 QString ObjectTreeWidget::currentNodeId() const
@@ -338,11 +370,21 @@ void ObjectTreeWidget::showContextMenu(const QPoint& position)
         menu.exec(viewport()->mapToGlobal(position));
         return;
     }
-    const QString id = item->data(0, LayerRole).toString();
-    if (!project_->document().layer(id)) return;
-    const auto nodes = ProjectNode::Collect(*project_, viewId_);
-    const auto node = std::find_if(nodes.cbegin(), nodes.cend(), [&id](const ProjectNode& value) { return value.id == id; });
-    if (node == nodes.cend()) return;
+    const QString id = item->data(0, KeyRole).toString();
+    const auto type = ProjectNode::ContainerType(project_->document(), id);
+    const auto kind = Kind(item);
+    if (type != ProjectObjectType::None) {
+        if (const char* command = LoadCommand(type))
+            menu.addAction(tr(command), this, [this, id] { emit loadRequested(id, {}); });
+        menu.addAction(tr("New Folder..."), this, [this, id] { editFolderName(id, true); });
+        if (kind == ProjectNodeKind::Folder) {
+            menu.addAction(tr("Rename Folder..."), this, [this, id] { editFolderName(id, false); });
+            menu.addAction(tr("Delete Folder"), this, [this, id] {
+                QString error;
+                if (project_ && !project_->deleteObjectFolder(id, &error)) emit statusMessage(error);
+            });
+        }
+    }
     if (item->flags() & Qt::ItemIsUserCheckable) {
         // The menu runs its own event loop: the tree may be rebuilt meanwhile,
         // so the action finds the layer again by its id and map window.
@@ -353,9 +395,89 @@ void ObjectTreeWidget::showContextMenu(const QPoint& position)
             setVisibility({id}, !shown);
         });
     }
-    if (node->removable) {
+    if (item->data(0, RemovableRole).toBool() && project_->document().layer(id)) {
         menu.addSeparator();
         menu.addAction(tr("Remove from Project"), this, [this, id] { emit removeRequested(id); });
     }
     if (!menu.isEmpty()) menu.exec(viewport()->mapToGlobal(position));
+}
+
+void ObjectTreeWidget::editFolderName(const QString& id, const bool create)
+{
+    const QPointer<Project> project = project_;
+    if (!project) return;
+    const auto* folder = project->document().layer(id);
+    if (!create && (!folder || !folder->isObjectFolder())) return;
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, create ? tr("New Folder") : tr("Rename Folder"),
+        tr("Folder name:"), QLineEdit::Normal, create ? QString{} : folder->name, &accepted).trimmed();
+    if (!accepted || project != project_ || !project) return;
+    QString error;
+    const QString selected = create ? project->createObjectFolder(id, name, &error)
+        : project->renameObjectFolder(id, name, &error) ? id : QString{};
+    if (selected.isEmpty()) {
+        emit statusMessage(error);
+        return;
+    }
+    rebuild();
+    if (auto* item = itemOf(selected)) {
+        setCurrentItem(item);
+        scrollToItem(item);
+    }
+}
+
+void ObjectTreeWidget::keyPressEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_F2 && currentItem() && Kind(currentItem()) == ProjectNodeKind::Folder) {
+        editFolderName(currentNodeId(), false);
+        event->accept();
+        return;
+    }
+    QTreeWidget::keyPressEvent(event);
+}
+
+void ObjectTreeWidget::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (event->mimeData()->hasUrls() || ProjectNodeMime::Has(event->mimeData()) ||
+        event->mimeData()->hasFormat(ProjectNodeMime::TreeType))
+        event->acceptProposedAction();
+}
+
+void ObjectTreeWidget::dragMoveEvent(QDragMoveEvent* event)
+{
+    const auto* item = itemAt(event->position().toPoint());
+    if (item && (item->flags() & Qt::ItemIsDropEnabled)) event->acceptProposedAction();
+    else event->ignore();
+}
+
+void ObjectTreeWidget::dropEvent(QDropEvent* event)
+{
+    const auto* item = itemAt(event->position().toPoint());
+    if (!project_ || !item || !(item->flags() & Qt::ItemIsDropEnabled)) {
+        event->ignore();
+        return;
+    }
+    const QString target = item->data(0, KeyRole).toString();
+    if (event->mimeData()->hasUrls()) {
+        QStringList paths;
+        for (const QUrl& url : event->mimeData()->urls()) {
+            if (!url.isLocalFile()) {
+                emit statusMessage(tr("Drop local files or folders from Explorer."));
+                event->ignore();
+                return;
+            }
+            paths.push_back(url.toLocalFile());
+        }
+        if (!paths.isEmpty()) emit loadRequested(target, paths);
+    } else {
+        const QStringList ids = ProjectNodeMime::DecodeTreeNodes(event->mimeData(), *project_);
+        QString error;
+        if (ids.isEmpty() || !project_->moveObjects(ids, target, &error)) {
+            emit statusMessage(ids.isEmpty() ? tr("These objects belong to another project.") : error);
+            event->ignore();
+            return;
+        }
+    }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
 }

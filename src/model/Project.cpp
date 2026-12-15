@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "ProjectNode.h"
 #include "QtThreadRetirementGroup.h"
 #include "ParameterSet.h"
 #include "GridDataset.h"
@@ -71,6 +72,16 @@ QString CanonicalDataSourcePath(const QString& path)
 QString FrameRequestKey(const QString& canonicalPath, const QString& datasetId)
 {
     return canonicalPath + QChar(0) + datasetId;
+}
+
+void ApplyObjectLoadTarget(WorkspaceLayerData& layer, const WorkspaceDocument& document,
+                           const QString& targetId, const ProjectObjectType type)
+{
+    if (const auto* existing = document.layer(layer.id)) layer.parentId = existing->parentId;
+    if (targetId.isNull()) return;
+    // The destination may have been deleted while a worker was reading.
+    layer.parentId = document.layer(targetId) && ProjectNode::ContainerType(document, targetId) == type
+        ? targetId : QString{};
 }
 
 bool RetainProjectSources(const QStringList& paths, ProjectMountLeaseSet& retained, QString* error = nullptr)
@@ -371,7 +382,7 @@ void Project::setName(const QString& value)
 
 void Project::synchronizeLegacyLayer(const QString& id, const WorkspaceLayerKind kind,
                                      const QString& name, const QString& path,
-                                     const QString& datasetId)
+                                     const QString& datasetId, const QString& objectTarget)
 {
     if (path.isEmpty()) {
         if (document_.layer(id)) document_.removeLayer(id);
@@ -383,6 +394,7 @@ void Project::synchronizeLegacyLayer(const QString& id, const WorkspaceLayerKind
     layer.name = name;
     layer.sourcePath = path;
     layer.datasetId = datasetId;
+    ApplyObjectLoadTarget(layer, document_, objectTarget, ProjectNode::ObjectType(layer, document_));
     document_.upsertLayer(layer);
 }
 
@@ -397,12 +409,16 @@ void Project::setParFilePath(const QString& path)
     const bool repaired = !parametersAvailable_ || !parameterLoadWarning_.isEmpty();
     parametersAvailable_ = true;
     parameterLoadWarning_.clear();
-    if (document_.execution().parameterFile == path && !repaired) return;
+    if (document_.execution().parameterFile == path && !repaired) {
+        if (!objectLoadTarget_.isNull())
+            moveObjects({QStringLiteral("parameters")}, objectLoadTarget_);
+        return;
+    }
     clearHistory();
     document_.execution().parameterFile = path;
     synchronizeLegacyLayer(
         QStringLiteral("parameters"), WorkspaceLayerKind::Parameters,
-        QStringLiteral("Parameters"), path);
+        QStringLiteral("Parameters"), path, {}, objectLoadTarget_);
     emit layersChanged();
     markDirty();
 }
@@ -483,6 +499,8 @@ Project::GridPublicationToken Project::commitGridSourcePath(const QString& path,
     if (!RetainProjectSources({path}, retained, error)) return {};
     if (!isCurrentGridPublication(token)) return reject(tr("Terrain publication changed during source retention."));
     auto expected = token;
+    const QString objectTarget = gridObjectTargetGeneration_ == token.gridGeneration_
+        ? std::exchange(gridObjectTarget_, QString{}) : QString{};
     const bool changed = document_.execution().bathymetryFile != path;
     const bool repaired = !bathymetryLoadWarning_.isEmpty();
     if (changed) {
@@ -499,12 +517,13 @@ Project::GridPublicationToken Project::commitGridSourcePath(const QString& path,
     sourceLifetime_ = std::move(retained);
     bathymetryLoadWarning_.clear();
     if (!changed) {
+        if (!objectTarget.isNull()) moveObjects({QStringLiteral("bathymetry")}, objectTarget);
         if (repaired) emit projectChanged();
         return isCurrentGridPublication(expected) ? expected : GridPublicationToken{};
     }
     document_.execution().bathymetryFile = path;
     synchronizeLegacyLayer(QStringLiteral("bathymetry"), WorkspaceLayerKind::Bathymetry,
-        QStringLiteral("Bathymetry"), path);
+        QStringLiteral("Bathymetry"), path, {}, objectTarget);
     emit layersChanged();
     if (!isCurrentGridPublication(expected)) return reject(tr("Terrain publication was superseded by a layer receiver."));
     advanceAuthoringRevision();
@@ -513,6 +532,14 @@ Project::GridPublicationToken Project::commitGridSourcePath(const QString& path,
     if (!isCurrentGridPublication(expected)) return reject(tr("Terrain publication was superseded by a dirty-state receiver."));
     emit projectChanged();
     return isCurrentGridPublication(expected) ? expected : GridPublicationToken{};
+}
+
+quint64 Project::beginGridLoad()
+{
+    invalidateRasterSources();
+    gridObjectTarget_ = objectLoadTarget_;
+    gridObjectTargetGeneration_ = gridLoadGeneration_;
+    return gridLoadGenerationExhausted_ ? 0 : gridLoadGeneration_;
 }
 
 void Project::setResultDirectory(const QString& path)
@@ -629,54 +656,63 @@ bool Project::showObjectsInView(const QString& viewId, const QStringList& ids, c
         return std::any_of(view->layers.cbegin(), view->layers.cend(),
             [&id](const WorkspaceLayerState& state) { return state.layerId == id && state.visible; });
     };
-    // A group stands for its parts.
+    // A folder stands for its objects, while a package stands for its fields.
     QStringList targets;
-    std::function<void(const QString&)> collect = [&](const QString& parent) {
-        for (const WorkspaceLayerData& child : document_.layers()) {
-            if (child.parentId != parent) continue;
-            if (child.kind == WorkspaceLayerKind::Group) collect(child.id);
-            else targets.push_back(child.id);
-        }
-    };
-    for (const QString& id : ids) {
-        const WorkspaceLayerData* layer = document_.layer(id);
-        if (!layer) continue;
-        if (layer->kind != WorkspaceLayerKind::Group) {
-            if (!targets.contains(id)) targets.push_back(id);
-            continue;
+    std::function<QStringList(const WorkspaceLayerData&, bool)> collect =
+        [&](const WorkspaceLayerData& layer, const bool insideFolder) -> QStringList {
+        if (layer.kind != WorkspaceLayerKind::Group) {
+            QStringList parts{layer.id};
+            if (insideFolder && layer.kind == WorkspaceLayerKind::Bathymetry &&
+                document_.layer(WorkspaceDocument::ShorelineLayerId))
+                parts.append(WorkspaceDocument::ShorelineLayerId);
+            if (insideFolder && layer.kind == WorkspaceLayerKind::Parameters)
+                for (const auto& derived : {WorkspaceDocument::SourcesLayerId, WorkspaceDocument::ComputationMaskLayerId,
+                                            WorkspaceDocument::ComputationalGridLayerId})
+                    if (document_.layer(derived)) parts.append(derived);
+            return parts;
         }
         QStringList parts;
-        std::swap(parts, targets);
-        collect(id);
-        std::swap(parts, targets);
+        const bool folder = layer.isObjectFolder();
+        for (const WorkspaceLayerData& child : document_.layers())
+            if (child.parentId == layer.id) parts.append(collect(child, folder || insideFolder));
         // A result package switched on shows its first field when none is shown.
-        if (visible && !parts.isEmpty() &&
+        if (visible && !folder && !parts.isEmpty() &&
             std::all_of(parts.cbegin(), parts.cend(), [&](const QString& part) { return isResult(document_.layer(part)); }) &&
             std::none_of(parts.cbegin(), parts.cend(), shownNow))
-            parts = QStringList{parts.front()};
-        for (const QString& part : std::as_const(parts))
-            if (!targets.contains(part)) targets.push_back(part);
-    }
+            return {parts.front()};
+        return parts;
+    };
+    for (const QString& id : ids)
+        if (const auto* layer = document_.layer(id)) targets.append(collect(*layer, false));
+    targets.removeDuplicates();
     if (targets.isEmpty()) return true;
     // A map shows one MC/DG overlay: showing a part of one hides the parts of the others.
-    QSet<QString> shownOverlays;
+    const auto overlayKey = [this](const QString& id) {
+        const auto* layer = document_.layer(id);
+        return layer && layer->kind == WorkspaceLayerKind::MapOverlay && MapOverlayRole::IsHybrid(layer->datasetId)
+            ? QFileInfo(layer->sourcePath).absoluteFilePath() : QString{};
+    };
+    QString shownOverlay;
     if (visible) {
         for (const QString& id : std::as_const(targets)) {
-            const WorkspaceLayerData* layer = document_.layer(id);
-            if (layer && layer->kind == WorkspaceLayerKind::MapOverlay && MapOverlayRole::IsHybrid(layer->datasetId))
-                shownOverlays.insert(QFileInfo(layer->sourcePath).absoluteFilePath());
+            const QString key = overlayKey(id);
+            if (key.isEmpty()) continue;
+            if (shownOverlay.isEmpty() || shownNow(id)) shownOverlay = key;
+            if (shownNow(id)) break;
         }
+        targets.removeIf([&](const QString& id) {
+            const QString key = overlayKey(id);
+            return !key.isEmpty() && key != shownOverlay;
+        });
     }
     WorkspaceDocument candidate = document_;
     QStringList changedViews{viewId};
     for (const WorkspaceLayerState& state : view->layers) {
         bool wanted = state.visible;
         if (targets.contains(state.layerId)) wanted = visible;
-        else if (!shownOverlays.isEmpty() && state.visible) {
-            const WorkspaceLayerData* layer = document_.layer(state.layerId);
-            if (layer && layer->kind == WorkspaceLayerKind::MapOverlay && MapOverlayRole::IsHybrid(layer->datasetId) &&
-                !shownOverlays.contains(QFileInfo(layer->sourcePath).absoluteFilePath()))
-                wanted = false;
+        else if (!shownOverlay.isEmpty() && state.visible) {
+            const QString key = overlayKey(state.layerId);
+            if (!key.isEmpty() && key != shownOverlay) wanted = false;
         }
         if (wanted == state.visible) continue;
         WorkspaceLayerState value = state;
@@ -990,7 +1026,7 @@ bool Project::setViewCamera(const QString& viewId, const WorkspaceCameraState& c
     // Moving the map step by step (dragging, wheel zoom) is one Undo step until
     // anything else is edited: navigation never pushes real edits out of the history.
     const bool continues = !cameraEditView_.isEmpty() && cameraEditView_ == viewId && canUndo();
-    if (publishViewEdit(std::move(candidate), changedViews, !continues)) cameraEditView_ = viewId;
+    if (publishViewEdit(std::move(candidate), changedViews, !continues, false)) cameraEditView_ = viewId;
     return true;
 }
 
@@ -1114,7 +1150,8 @@ bool Project::applyLegendSynchronization(
     return true;
 }
 
-bool Project::publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews, const bool record)
+bool Project::publishViewEdit(WorkspaceDocument candidate, const QStringList& changedViews, const bool record,
+                              const bool authoring)
 {
     if (candidate.encode() == document_.encode()) return false;
     // The source edit and all group propagation form one history operation.
@@ -1124,7 +1161,12 @@ bool Project::publishViewEdit(WorkspaceDocument candidate, const QStringList& ch
     const WorkspaceDocument previous = document_;
     document_ = std::move(candidate);
     if (record) recordUndo(previous);
-    markDirty();
+    if (authoring) {
+        markDirty();
+    } else {
+        setDirty(true);
+        emit projectChanged();
+    }
     QSet<QString> emitted;
     for (const auto& id : changedViews) {
         if (emitted.contains(id)) continue;
@@ -1313,11 +1355,101 @@ bool Project::upsertLayer(const WorkspaceLayerData& layer, QString* error)
 
 bool Project::removeLayer(const QString& id, QString* error)
 {
+    const auto* layer = document_.layer(id);
+    if (layer && layer->isObjectFolder()) return deleteObjectFolder(id, error);
     const WorkspaceDocument previous = document_;
     if (!document_.removeLayer(id, error)) return false;
     recordUndo(previous);
     markDirty();
     emit layersChanged();
+    return true;
+}
+
+void Project::publishObjectTreeEdit(WorkspaceDocument candidate)
+{
+    const WorkspaceDocument previous = document_;
+    document_ = std::move(candidate);
+    recordUndo(previous);
+    // Folder organisation does not change sources or cancel a running read.
+    setDirty(true);
+    emit projectChanged();
+    emit layersChanged();
+}
+
+QString Project::createObjectFolder(const QString& parentId, const QString& name, QString* error)
+{
+    const auto type = ProjectNode::ContainerType(document_, parentId);
+    if (type == ProjectObjectType::None || name.trimmed().isEmpty()) {
+        if (error) *error = tr("Choose a data type and enter a folder name.");
+        return {};
+    }
+    WorkspaceLayerData folder;
+    folder.id = QStringLiteral("object-folder-") + QUuid::createUuid().toString(QUuid::Id128);
+    folder.kind = WorkspaceLayerKind::Group;
+    folder.name = name.trimmed();
+    folder.datasetId = ProjectNode::FolderDatasetId(type);
+    if (document_.layer(parentId)) folder.parentId = parentId;
+    WorkspaceDocument candidate = document_;
+    if (!candidate.upsertLayer(folder, error)) return {};
+    publishObjectTreeEdit(std::move(candidate));
+    return folder.id;
+}
+
+bool Project::renameObjectFolder(const QString& id, const QString& name, QString* error)
+{
+    const auto* folder = document_.layer(id);
+    const QString title = name.trimmed();
+    if (!folder || !folder->isObjectFolder() || title.isEmpty()) {
+        if (error) *error = tr("Enter a name for an existing folder.");
+        return false;
+    }
+    if (folder->name == title) return true;
+    WorkspaceLayerData renamed = *folder;
+    renamed.name = title;
+    WorkspaceDocument candidate = document_;
+    if (!candidate.upsertLayer(renamed, error)) return false;
+    publishObjectTreeEdit(std::move(candidate));
+    return true;
+}
+
+bool Project::deleteObjectFolder(const QString& id, QString* error)
+{
+    const auto* folder = document_.layer(id);
+    if (!folder || !folder->isObjectFolder()) {
+        if (error) *error = tr("The folder no longer exists.");
+        return false;
+    }
+    WorkspaceDocument candidate = document_;
+    for (auto child : document_.layers()) {
+        if (child.parentId != id) continue;
+        child.parentId = folder->parentId;
+        if (!candidate.upsertLayer(child, error)) return false;
+    }
+    if (!candidate.removeLayer(id, error)) return false;
+    publishObjectTreeEdit(std::move(candidate));
+    return true;
+}
+
+bool Project::moveObjects(const QStringList& ids, const QString& targetId, QString* error)
+{
+    const auto type = ProjectNode::ContainerType(document_, targetId);
+    const QString parentId = document_.layer(targetId) ? targetId : QString{};
+    WorkspaceDocument candidate = document_;
+    bool changed = false;
+    for (const QString& id : ids) {
+        const auto* layer = document_.layer(id);
+        if (!layer || type == ProjectObjectType::None ||
+            ProjectNode::ObjectType(*layer, document_) != type || !ProjectNode::CanMove(*layer, document_)) {
+            if (error) *error = tr("Objects can only be moved between folders of their own data type.");
+            return false;
+        }
+        if (layer->parentId == parentId) continue;
+        WorkspaceLayerData moved = *layer;
+        moved.parentId = parentId;
+        if (!candidate.upsertLayer(moved, error)) return false;
+        changed = true;
+    }
+    if (changed) publishObjectTreeEdit(std::move(candidate));
     return true;
 }
 
@@ -1333,6 +1465,7 @@ QString Project::addResultLayer(const QString& runId, const QString& packagePath
     layer.name = runId.isEmpty() ? QStringLiteral("Result") : runId;
     layer.sourcePath = packagePath;
     layer.datasetId = datasetId;
+    ApplyObjectLoadTarget(layer, document_, {}, ProjectObjectType::Results);
     if (!upsertLayer(layer)) return {};
     if (id != QStringLiteral("result-current") &&
         document_.layer(QStringLiteral("result-current"))) {
@@ -1345,7 +1478,8 @@ QString Project::addResultLayer(const QString& runId, const QString& packagePath
 QStringList Project::addResultPackageLayers(const QString& runId,
                                             const QString& packagePath,
                                             QString* error,
-                                            const QString& targetViewId)
+                                            const QString& targetViewId,
+                                            const QString& objectTarget)
 {
     ResultDataset* dataset = resultDatasetForPath(packagePath, error);
     if (!dataset) return {};
@@ -1375,6 +1509,7 @@ QStringList Project::addResultPackageLayers(const QString& runId,
     group.id = groupId;
     group.kind = WorkspaceLayerKind::Group;
     group.name = stableRunId;
+    ApplyObjectLoadTarget(group, candidate, objectTarget, ProjectObjectType::Results);
     const WorkspaceLayerData* existingGroup = candidate.layer(groupId);
     bool changed = existingGroup == nullptr || !layersEqual(*existingGroup, group);
     if (!candidate.upsertLayer(group, error)) return {};
@@ -1481,6 +1616,7 @@ QString Project::addMapOverlayLayers(const QString& overlayPath, const QString& 
     group.id = StableLayerId(QStringLiteral("mcdg-group-"), path);
     group.kind = WorkspaceLayerKind::Group;
     group.name = (name.trimmed().isEmpty() ? QFileInfo(path).completeBaseName() : name.trimmed()).left(256);
+    ApplyObjectLoadTarget(group, candidate, objectLoadTarget_, ProjectObjectType::Hybrid);
     if (!candidate.upsertLayer(group, error)) return {};
     const struct { const QString& role; const char* name; } parts[] = {
         {MapOverlayRole::HybridLines, QT_TR_NOOP("Lines (MC / DG)")},
@@ -1659,7 +1795,7 @@ bool Project::requestResultPackage(const QString& packagePath,
             return reject(tr("Cached result package differs from the recorded solver result."));
         if (addLayers) {
             const auto presentation = deferLayerPresentation();
-            if (addResultPackageLayers(cached->runId(), key, error, targetViewId).isEmpty()) return false;
+            if (addResultPackageLayers(cached->runId(), key, error, targetViewId, objectLoadTarget_).isEmpty()) return false;
         }
         const quint64 epoch = resultPackageEpoch_;
         QTimer::singleShot(0, this, [this, key, epoch]() {
@@ -1678,6 +1814,7 @@ bool Project::requestResultPackage(const QString& packagePath,
         existing->addLayers = existing->addLayers || addLayers;
         // Requested again from another map: shown where it was asked for first.
         if (existing->targetViewId.isEmpty()) existing->targetViewId = targetViewId;
+        if (addLayers && !objectLoadTarget_.isNull()) existing->objectTarget = objectLoadTarget_;
         return true;
     }
     const QString previousError = resultPackageErrors_.value(key);
@@ -1689,7 +1826,7 @@ bool Project::requestResultPackage(const QString& packagePath,
     if (!ioRetirementGroup_->adoptBeforeStart(loader, QtThreadRetirementGroup::Kind::Package,
             [loader] { loader->cancel(); }, error)) { loader->deleteLater(); return false; }
     const quint64 epoch = resultPackageEpoch_;
-    pendingResultPackages_.insert(key, {loader, expectedRunId, addLayers, epoch, false, expectedManifestSha256, targetViewId});
+    pendingResultPackages_.insert(key, {loader, expectedRunId, addLayers, epoch, false, expectedManifestSha256, targetViewId, objectLoadTarget_});
     connect(loader, &AsyncPackageLoader::loadProgress, this,
         [this, key, epoch](const QString& phase, const quint64 bytesCompleted,
                          const quint64 bytesTotal, const quint64 datasetsCompleted,
@@ -1739,7 +1876,7 @@ bool Project::requestResultPackage(const QString& packagePath,
                     const auto presentation = deferLayerPresentation();
                     ResultDataset* admitted = cachedResultDatasetForPath(key);
                     success = admitted && !addResultPackageLayers(
-                        admitted->runId(), key, &error, pending.targetViewId).isEmpty();
+                        admitted->runId(), key, &error, pending.targetViewId, pending.objectTarget).isEmpty();
                 }
                 if (epoch != resultPackageEpoch_) { io->releaseAfterExit(loader); return; }
                 if (!success) {

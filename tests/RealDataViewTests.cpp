@@ -8,6 +8,7 @@
 //   NSKTSH_VIEW_OVERLAY     optional MC/DG overlay description (.json)
 //   NSKTSH_VIEW_SHOTS       optional folder for the captures
 //   NSKTSH_VIEW_OFFLINE     disable OSM downloads during the automated view
+//   NSKTSH_VIEW_TREE        parent of result-package folders to open into the typed tree
 //   NSKTSH_VIEW_RELOCATE    save embedded data and reopen the relocated project
 //   NSKTSH_VIEW_MEASURE     1 runs the latency benchmark instead of the capture flow
 //   NSKTSH_VIEW_MEASURE_MAPS     1 or 2 starting maps (default 1)
@@ -21,6 +22,7 @@
 #include "model/ApplicationRetirementCoordinator.h"
 #include "model/GridDataset.h"
 #include "model/Project.h"
+#include "model/ProjectNode.h"
 #include "model/ProjectStorage.h"
 #include "ui/ColorScheme.h"
 #include "ui/GradientEditor.h"
@@ -31,6 +33,7 @@
 #include "ui/MainWindow.h"
 #include "ui/MapLegend.h"
 #include "ui/MapToolBox.h"
+#include "ui/ObjectTreeWidget.h"
 #include "ui/ParameterEditorWidget.h"
 
 #include <QAction>
@@ -188,6 +191,12 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
     const QStringList packages = qEnvironmentVariable("NSKTSH_VIEW_PACKAGES").split(';', Qt::SkipEmptyParts);
     const QString overlay = qEnvironmentVariable("NSKTSH_VIEW_OVERLAY");
     const QString shots = qEnvironmentVariable("NSKTSH_VIEW_SHOTS");
+    const QString treePackageParent = qEnvironmentVariable("NSKTSH_VIEW_TREE");
+    QTranslator treeTranslator;
+    if (!treePackageParent.isEmpty() && qgetenv("TSUNAMI_UI_LANGUAGE") == "ru") {
+        QVERIFY(treeTranslator.load(QStringLiteral(":/i18n/tsunamiui_ru.qm")));
+        QVERIFY(qApp->installTranslator(&treeTranslator));
+    }
     const auto capture = [&shots](QWidget& widget, const QString& name) {
         QTest::qWait(300);
         if (!shots.isEmpty()) QVERIFY(widget.grab().save(QDir(shots).filePath(name)));
@@ -265,11 +274,27 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
         viewer->setParameterSet(editor->parameterSet(), QFileInfo(parameters).fileName());
     }
 
-    // File > Open Result Package... for each result package.
-    for (const QString& package : packages) {
-        emit viewer->resultPackageOpenRequested(package, {});
-        const QString message = window->statusBar()->currentMessage();
-        QVERIFY2(!message.startsWith(QStringLiteral("Cannot load results")), qPrintable(message));
+    auto* tree = window->findChild<ObjectTreeWidget*>();
+    QString resultFolder;
+    if (!treePackageParent.isEmpty()) {
+        QVERIFY(tree);
+        const auto terrain = project->createObjectFolder(ProjectNode::TypeRootId(ProjectObjectType::Terrain),
+                                                         QStringLiteral("Japan Sea"));
+        QVERIFY(!terrain.isEmpty());
+        QVERIFY(project->moveObjects({QStringLiteral("bathymetry")}, terrain));
+        const auto area = project->createObjectFolder(ProjectNode::TypeRootId(ProjectObjectType::Results),
+                                                       QStringLiteral("Japan Sea"));
+        QVERIFY(!area.isEmpty());
+        resultFolder = project->createObjectFolder(area, QStringLiteral("S7"));
+        QVERIFY(!resultFolder.isEmpty());
+        emit tree->loadRequested(resultFolder, {treePackageParent});
+    } else {
+        // File > Open Result Package... for each result package.
+        for (const QString& package : packages) {
+            emit viewer->resultPackageOpenRequested(package, {});
+            const QString message = window->statusBar()->currentMessage();
+            QVERIFY2(!message.startsWith(QStringLiteral("Cannot load results")), qPrintable(message));
+        }
     }
     const auto layersOf = [&project](const QString& package) {
         QStringList ids;
@@ -279,8 +304,15 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
                 ids.append(layer.id);
         return ids;
     };
-    for (const QString& package : packages)
+    for (const QString& package : packages) {
         QTRY_VERIFY_WITH_TIMEOUT(!layersOf(package).isEmpty(), 240000);
+        if (!resultFolder.isEmpty()) {
+            const auto* field = project->document().layer(layersOf(package).front());
+            const auto* group = project->document().layer(field->parentId);
+            QVERIFY(group);
+            QCOMPARE(group->parentId, resultFolder);
+        }
+    }
     qInfo("%lld result packages after %lld ms", static_cast<long long>(packages.size()), clock.elapsed());
 
     // The layer tree: only the last package checked, and selected.
@@ -337,6 +369,27 @@ void RealDataViewTests::realDataOpensThroughTheMenuEntryPoints()
         QTRY_COMPARE(palette->currentText(), QStringLiteral("water_cmap"));
     }
     capture(*window, QStringLiteral("02_loaded_default_palette.png"));
+    if (!treePackageParent.isEmpty()) {
+        tree->scrollToTop();
+        QCOMPARE(tree->topLevelItemCount(), 8);
+        for (int index = 0; index < tree->topLevelItemCount(); ++index) {
+            const auto* root = tree->topLevelItem(index);
+            const QRect rect = tree->visualItemRect(root);
+            QVERIFY(tree->viewport()->rect().contains(rect.center()));
+            QVERIFY2(QFontMetrics(root->font(0)).horizontalAdvance(root->text(0)) + 8 <=
+                         rect.intersected(tree->viewport()->rect()).width(),
+                     qPrintable(root->text(0)));
+        }
+        capture(*tree, QStringLiteral("09_object_tree.png"));
+        capture(*window, QStringLiteral("10_object_tree_in_window.png"));
+        window.reset();
+        owner.requestApplicationRetirement();
+        QElapsedTimer stop;
+        stop.start();
+        while (!owner.isStopped() && stop.elapsed() < 10000) QTest::qWait(5);
+        QVERIFY(owner.isStopped());
+        return;
+    }
     // Analysis remains in the left toolbox during model editing, below navigation.
     // Only the model section follows the workflow step.
     auto* profile = viewer->findChild<QAction*>(QStringLiteral("drawMapProfileAction"));
@@ -633,6 +686,27 @@ bool DragMap(GridViewerWidget& viewer, bool right)
     mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
     mouse(QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
     mouse(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+    return viewer.viewCenter() != before;
+}
+
+// A drag as a hand makes it: many small steps, each painted before the next
+// (a zigzag of one pixel moves both scroll bars).
+bool DragMapSteps(GridViewerWidget& viewer, bool right)
+{
+    auto* viewport = viewer.findChild<QGraphicsView*>()->viewport();
+    QPoint at = viewport->rect().center();
+    const QPointF before = viewer.viewCenter();
+    const auto mouse = [viewport](QEvent::Type type, QPoint point, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(point), QPointF(viewport->mapToGlobal(point)), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &event);
+    };
+    mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+    for (int step = 0; step < 30; ++step) {
+        at += QPoint(right ? 4 : -4, step % 2 == 0 ? 1 : -1);
+        mouse(QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
+        viewport->repaint();
+    }
+    mouse(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
     return viewer.viewCenter() != before;
 }
 
@@ -944,6 +1018,10 @@ void RealDataViewTests::measureRealDataResponsiveness()
         QVERIFY(probe.run(QStringLiteral("zoom_out"), maps, phase, i, [&] { return zoomAction("mapZoomOutAction"); }));
         for (int zoom = 0; zoom < 4; ++zoom) QVERIFY(mapAction("mapZoomInAction"));
         QVERIFY(probe.run(QStringLiteral("pan"), maps, phase, i, [&] { return DragMap(*first, i % 2 == 0); }));
+        QVERIFY(probe.run(QStringLiteral("pan_steps"), maps, phase, i, [&] { return DragMapSteps(*first, i % 2 == 0); }));
+        first->scene()->setShowDgMesh(true);
+        QVERIFY(probe.run(QStringLiteral("pan_steps_dg_mesh"), maps, phase, i, [&] { return DragMapSteps(*first, i % 2 != 0); }));
+        first->scene()->setShowDgMesh(false);
         QVERIFY(probe.run(QStringLiteral("fit"), maps, phase, i, [&] { return zoomAction("mapFitAction"); }));
     }
 

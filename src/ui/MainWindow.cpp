@@ -5,10 +5,12 @@
 #include "SimulationRunnerWidget.h"
 #include "ProfileTool.h"
 #include "CoastHistogramTool.h"
+#include "MarigramTool.h"
 #include "AnimationPlayer.h"
 #include "GaugePanel.h"
 #include "ScenarioEditor.h"
 #include "ScenarioAuthoringCoordinator.h"
+#include "model/NativeFilePath.h"
 #include "model/ProjectRasterRuntime.h"
 #include "model/QtThreadRetirementGroup.h"
 #include "AnalysisPanel.h"
@@ -23,11 +25,13 @@
 #include "GradientEditor.h"
 #include "LayerListWidget.h"
 #include "ObjectTreeWidget.h"
+#include "HybridOverlay.h"
 #include "ProjectStorageDialog.h"
 #include "assistant/AssistantDock.h"
 #include "assistant/WorkspaceAssistantHost.h"
 #include "model/GaugeSeries.h"
 #include "model/Project.h"
+#include "model/ProjectNode.h"
 #include "model/ParameterSet.h"
 #include "model/GridDataset.h"
 #include "model/ResultDataset.h"
@@ -494,6 +498,7 @@ void MainWindow::setupMenuBar()
             this, tr("Open Parameter File"),
             state.lastDirectory(PersistentDialogDirectory::Parameters),
             tr("Parameter Files (*.par);;All Files (*)"));
+        path = WithoutUserLinks(path);
         if (!path.isEmpty() && paramEditor_) {
             QString error;
             if (!paramEditor_->loadFromFile(path, &error)) {
@@ -801,7 +806,9 @@ void MainWindow::setupDocks()
     splitDockWidget(objectsDock_, layersDock_, Qt::Vertical);
     addDockWidget(Qt::RightDockWidgetArea, propertiesDock_);
     addDockWidget(Qt::RightDockWidgetArea, assistantDock_);
-    for (QDockWidget* dock : {profileDock_, coastDock_, simulationDock_, analysisDock_})
+    marigramPages_ = new QStackedWidget(this);
+    marigramDock_ = makeDock(tr("Marigram"), "marigramDock", marigramPages_);
+    for (QDockWidget* dock : {profileDock_, coastDock_, marigramDock_, simulationDock_, analysisDock_})
         addDockWidget(Qt::BottomDockWidgetArea, dock);
     // The polygon of the coast tool is drawn while its chart is shown; the
     // chart of the active map window is the one in the dock.
@@ -809,6 +816,7 @@ void MainWindow::setupDocks()
         if (auto* tool = qobject_cast<CoastHistogramTool*>(coastDock_->widget())) tool->setDockVisible(visible);
     });
     connectCoastAnalysis(gridViewer_);
+    connectMarigram(gridViewer_);
 
     // Side docks keep full height; the bottom row serves the central map.
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
@@ -838,6 +846,10 @@ void MainWindow::setupDocks()
         QString error;
         if (!project_->removeLayer(id, &error)) statusBar()->showMessage(tr("Not removed: %1").arg(error), 15000);
         else statusBar()->showMessage(tr("Removed from the project. Edit > Undo brings it back."), 8000);
+    });
+    connect(objectTree_, &ObjectTreeWidget::loadRequested, this, &MainWindow::loadTreeObjects);
+    connect(objectTree_, &ObjectTreeWidget::statusMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 15000);
     });
     connect(objectTree_, &ObjectTreeWidget::closePreviewRequested, this, [this] {
         // Back to the project's own layers of the map.
@@ -894,6 +906,17 @@ void MainWindow::applyCommonScale(const QString& layerId)
     statusBar()->showMessage(tr("One scale %1 … %2 for %3 fields in the map windows. Edit > Undo reverts it.")
                                  .arg(QLocale().toString(range.first, 'g', 6), QLocale().toString(range.second, 'g', 6))
                                  .arg(changed), 10000);
+}
+
+void MainWindow::connectMarigram(GridViewerWidget* viewer)
+{
+    auto* tool = viewer->marigramTool();
+    marigramPages_->addWidget(tool);
+    connect(tool, &MarigramTool::openRequested, this, [this, tool] {
+        marigramPages_->setCurrentWidget(tool);
+        marigramDock_->show();
+        marigramDock_->raise();
+    });
 }
 
 void MainWindow::connectCoastAnalysis(GridViewerWidget* viewer)
@@ -1066,6 +1089,7 @@ void MainWindow::activateMap(QMdiSubWindow* window)
     QWidget* previousCoast = coastDock_ ? coastDock_->widget() : nullptr;
     follow(profileDock_, viewer->profileTool());
     follow(coastDock_, viewer->coastTool());
+    marigramPages_->setCurrentWidget(viewer->marigramTool());
     if (coastDock_ && previousCoast != coastDock_->widget()) {
         if (auto* tool = qobject_cast<CoastHistogramTool*>(previousCoast)) tool->setDockVisible(false);
         viewer->coastTool()->setDockVisible(coastDock_->isVisible());
@@ -1121,6 +1145,9 @@ void MainWindow::openMapWindow(const QString& viewId)
             project_->setViewCamera(viewId, camera);
         }
     });
+    connect(viewer, &GridViewerWidget::cameraMoving, this, [this, viewId](const QPointF& center, double zoom) {
+        followMovingCamera(viewId, center, zoom);
+    });
     // Its playback settings belong to its view, like those of the main map.
     {
         auto* player = viewer->animationPlayer();
@@ -1146,6 +1173,7 @@ void MainWindow::openMapWindow(const QString& viewId)
         layerList_->selectLayer(id);
     });
     connectCoastAnalysis(viewer);
+    connectMarigram(viewer);
     // Its profile line is kept with its view (the viewer stores what its tools draw).
     viewer->mapTools()->setProfilePolyline(view->profilePolyline);
     QMdiSubWindow* window = addMapSubWindow(viewer, viewId);
@@ -1353,7 +1381,7 @@ void MainWindow::setupWorkflowNavigation()
     steps->setExclusive(true);
     using Tools = GridViewerWidget::MapToolGroup;
     using Model = ObjectTreeWidget::ModelObject;
-    const QList<QDockWidget*> managed{profileDock_, coastDock_, simulationDock_, analysisDock_};
+    const QList<QDockWidget*> managed{profileDock_, coastDock_, marigramDock_, simulationDock_, analysisDock_};
     const auto addStep = [this, toolbar, menu, steps, managed](const QString& title, const QString& name,
             const QString& shortcut, Model object, std::optional<PropertiesPage> properties, QList<QDockWidget*> docks,
             Tools tools, const QString& detail) {
@@ -1415,7 +1443,7 @@ void MainWindow::setupViewMenu()
 
     auto* panels = viewMenu_->addMenu(tr("&Panels"));
     for (QDockWidget* dock : {objectsDock_, layersDock_, propertiesDock_, profileDock_,
-                              coastDock_, simulationDock_, analysisDock_, assistantDock_}) {
+                              coastDock_, marigramDock_, simulationDock_, analysisDock_, assistantDock_}) {
         panels->addAction(dock->toggleViewAction());
     }
     // The assistant is one shortcut away from anywhere in the window.
@@ -1458,13 +1486,13 @@ void MainWindow::setupViewMenu()
     auto* resetAction = viewMenu_->addAction(tr("&Reset Layout"));
     connect(resetAction, &QAction::triggered, this, [this]() {
         for (QDockWidget* dock : {objectsDock_, layersDock_, propertiesDock_, profileDock_,
-                                  coastDock_, simulationDock_, analysisDock_, assistantDock_})
+                                  coastDock_, marigramDock_, simulationDock_, analysisDock_, assistantDock_})
             dock->setFloating(false);
         addDockWidget(Qt::LeftDockWidgetArea, objectsDock_);
         splitDockWidget(objectsDock_, layersDock_, Qt::Vertical);
         addDockWidget(Qt::RightDockWidgetArea, propertiesDock_);
         addDockWidget(Qt::RightDockWidgetArea, assistantDock_);
-        for (QDockWidget* dock : {profileDock_, coastDock_, simulationDock_, analysisDock_})
+        for (QDockWidget* dock : {profileDock_, coastDock_, marigramDock_, simulationDock_, analysisDock_})
             addDockWidget(Qt::BottomDockWidgetArea, dock);
         setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
         setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
@@ -1480,7 +1508,8 @@ void MainWindow::applyDefaultLayout()
     tabifyDockWidget(simulationDock_, analysisDock_);
     tabifyDockWidget(analysisDock_, profileDock_);
     tabifyDockWidget(profileDock_, coastDock_);
-    for (QDockWidget* dock : {profileDock_, coastDock_, simulationDock_, analysisDock_, assistantDock_}) dock->hide();
+    tabifyDockWidget(coastDock_, marigramDock_);
+    for (QDockWidget* dock : {profileDock_, coastDock_, marigramDock_, simulationDock_, analysisDock_, assistantDock_}) dock->hide();
     stepDocks_.clear();
     resizeDocks({objectsDock_, propertiesDock_}, {300, 380}, Qt::Horizontal);
     resizeDocks({objectsDock_, layersDock_}, {420, 300}, Qt::Vertical);
@@ -1928,6 +1957,10 @@ bool MainWindow::saveCurrentProject(const bool saveAs)
         if (storage.exec() != QDialog::Accepted) return false;
         mode = storage.selectedMode();
     }
+    // The camera of a map moved just now is saved with it.
+    if (gridViewer_) gridViewer_->flushCamera();
+    for (const auto& map : extraMaps_)
+        if (map.viewer) map.viewer->flushCamera();
     QString error;
     WorkspaceDocument snapshot;
     bool cancelled = false;
@@ -2043,8 +2076,9 @@ bool MainWindow::stageScenarioSnapshot(const std::shared_ptr<const ProjectAuthor
     return true;
 }
 
-bool MainWindow::openProjectPath(const QString& path)
+bool MainWindow::openProjectPath(const QString& requestedPath)
 {
+    const QString path = WithoutUserLinks(requestedPath);
     if (projectFileWork_) return false;
     const QScopedValueRollback<bool> working(projectFileWork_, true);
     AsyncProjectStorage worker(path);
@@ -2431,6 +2465,8 @@ void MainWindow::connectModules()
             project_->setViewCamera(viewId_, camera);
         }
     });
+    connect(gridViewer_, &GridViewerWidget::cameraMoving, this,
+            [this](const QPointF& center, double zoom) { followMovingCamera(viewId_, center, zoom); });
     connect(scenarioEditor_,&ScenarioEditor::exportRequested,this,[this] {
         QString error;
         if (!settleAuthoring(true,&error)) { statusBar()->showMessage(error,20000); return; }
@@ -2459,9 +2495,25 @@ void MainWindow::connectModules()
     });
 }
 
-void MainWindow::loadBathymetry(const QString& path, bool restoreParameters,
+void MainWindow::followMovingCamera(const QString& viewId, const QPointF& center, const double zoom)
+{
+    const auto* source = project_->view(viewId);
+    if (!source || !source->camera.synchronized || source->camera.synchronizationGroup.isEmpty()) return;
+    const auto follow = [&](const QString& targetId, GridViewerWidget* viewer) {
+        if (targetId == viewId || !viewer) return;
+        const auto* target = project_->view(targetId);
+        if (!target || !target->camera.synchronized ||
+            target->camera.synchronizationGroup != source->camera.synchronizationGroup) return;
+        viewer->restoreView(center, zoom);
+    };
+    follow(viewId_, gridViewer_);
+    for (const MapWindow& map : extraMaps_) follow(map.viewId, map.viewer);
+}
+
+void MainWindow::loadBathymetry(const QString& requestedPath, bool restoreParameters,
     const std::optional<RasterImportOptions>& overrideOptions, const bool repairSourceBinding)
 {
+    const QString path = WithoutUserLinks(requestedPath);
     const auto io = project_ ? project_->ioRetirementGroup() : QSharedPointer<QtThreadRetirementGroup>{};
     if (!io || !io->isAdmissionOpen()) {
         statusBar()->showMessage(tr("Terrain loading is unavailable while this workspace closes."), 15000); return;
@@ -2707,9 +2759,10 @@ bool MainWindow::exportBathymetryHdf5(const QString& path, QString* error, bool*
     return success;
 }
 
-void MainWindow::openResultPackage(const QString& path, const QString& runId,
+void MainWindow::openResultPackage(const QString& requestedPath, const QString& runId,
                                   const QString& expectedManifestSha256, const QString& targetViewId)
 {
+    const QString path = WithoutUserLinks(requestedPath);
     // Shown and selected in the map window it is opened from, not in the others.
     if (!targetViewId.isEmpty() && !project_->view(targetViewId)) {
         statusBar()->showMessage(tr("The map the results were meant for is closed; nothing was opened."), 15000);
@@ -2726,6 +2779,161 @@ void MainWindow::openResultPackage(const QString& path, const QString& runId,
         statusBar()->showMessage(tr("Cannot load results: %1").arg(error), 15000);
         return;
     }
+}
+
+void MainWindow::loadTreeObjects(const QString& targetId, const QStringList& paths)
+{
+    const auto type = ProjectNode::ContainerType(project_->document(), targetId);
+    const auto report = [this](const QString& message) { statusBar()->showMessage(message, 15000); };
+    if (paths.isEmpty() && (type == ProjectObjectType::Gauges || type == ProjectObjectType::Labels)) {
+        placeTreeMapObject(targetId, type == ProjectObjectType::Gauges);
+        return;
+    }
+
+    ApplicationStateRepository state;
+    auto directory = PersistentDialogDirectory::ResultDirectory;
+    QString title;
+    QString filter;
+    QStringList extensions;
+    switch (type) {
+    case ProjectObjectType::Terrain:
+        directory = PersistentDialogDirectory::Bathymetry;
+        title = tr("Open Bathymetry");
+        filter = tr("Grid Files (*.asc *.grd *.z *.h5 *.hdf5);;All Files (*)");
+        extensions = {QStringLiteral("asc"), QStringLiteral("grd"), QStringLiteral("z"),
+                      QStringLiteral("h5"), QStringLiteral("hdf5")};
+        break;
+    case ProjectObjectType::Parameters:
+        directory = PersistentDialogDirectory::Parameters;
+        title = tr("Open Parameter File");
+        filter = tr("Parameter Files (*.par);;All Files (*)");
+        extensions = {QStringLiteral("par")};
+        break;
+    case ProjectObjectType::Results:
+        title = tr("Open Result Package");
+        break;
+    case ProjectObjectType::Hybrid:
+        title = tr("Open MC/DG Overlay");
+        filter = tr("MC/DG overlay (*.json);;All Files (*)");
+        extensions = {QStringLiteral("json")};
+        break;
+    default:
+        report(tr("This node does not load files."));
+        return;
+    }
+    const auto project = project_;
+    const bool dialog = paths.isEmpty();
+    QStringList selected = paths;
+    if (dialog) {
+        const QString path = type == ProjectObjectType::Results
+            ? QFileDialog::getExistingDirectory(this, title, state.lastDirectory(directory))
+            : QFileDialog::getOpenFileName(this, title, state.lastDirectory(directory), filter);
+        if (path.isEmpty() || project_ != project) return;
+        selected = {path};
+    }
+    if (selected.size() > 1 && (type == ProjectObjectType::Terrain || type == ProjectObjectType::Parameters)) {
+        report(tr("Open one terrain or parameter file at a time."));
+        return;
+    }
+
+    QStringList admitted;
+    const auto hasManifest = [](const QString& folder) {
+        return QFileInfo(QDir(folder).filePath(QStringLiteral("run_manifest.json"))).isFile();
+    };
+    for (QString& path : selected) {
+        path = WithoutUserLinks(path);
+        const QFileInfo info(path);
+        const QString suffix = info.suffix().toLower();
+        if (type == ProjectObjectType::Terrain &&
+            (suffix == QLatin1String("tif") || suffix == QLatin1String("tiff"))) {
+            report(tr("The terrain loader does not support GeoTIFF. Open an ASC, Z or HDF5 raster."));
+            return;
+        }
+        if (type == ProjectObjectType::Results && info.isDir()) {
+            QStringList packages;
+            const QDir folder(path);
+            if (hasManifest(path)) packages.append(info.absoluteFilePath());
+            else if (info.fileName().compare(QStringLiteral("results"), Qt::CaseInsensitive) == 0 &&
+                     hasManifest(info.absolutePath())) packages.append(info.absolutePath());
+            else
+                for (const QFileInfo& entry : folder.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase))
+                    if (hasManifest(entry.absoluteFilePath())) packages.append(WithoutUserLinks(entry.absoluteFilePath()));
+            if (!packages.isEmpty()) {
+                admitted.append(packages);
+                continue;
+            }
+        } else if (type != ProjectObjectType::Results && info.isFile() && (dialog || extensions.contains(suffix))) {
+            admitted.append(info.absoluteFilePath());
+            continue;
+        }
+        report(tr("%1 cannot be opened in this data type.").arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    admitted.removeDuplicates();
+    if (dialog) state.setLastDirectory(directory, type == ProjectObjectType::Results
+        ? selected.front() : QFileInfo(selected.front()).absolutePath());
+    const auto destination = project_->targetObjectLoad(targetId);
+    for (const QString& path : std::as_const(admitted)) {
+        if (type == ProjectObjectType::Terrain) {
+            loadBathymetry(path);
+        } else if (type == ProjectObjectType::Results) {
+            openResultPackage(path);
+        } else if (type == ProjectObjectType::Hybrid) {
+            QString error;
+            auto overlay = LoadHybridOverlay(path, &error);
+            if (!overlay) {
+                report(tr("Cannot load MC/DG overlay: %1").arg(error));
+                continue;
+            }
+            const QString name = overlay->title.isEmpty() ? QFileInfo(path).completeBaseName() : overlay->title;
+            if (project_->addMapOverlayLayers(path, tr("MC/DG: %1").arg(name), &error).isEmpty())
+                report(tr("Cannot load MC/DG overlay: %1").arg(error));
+        } else if (paramEditor_) {
+            QString error;
+            if (!paramEditor_->loadFromFile(path, &error)) {
+                report(tr("Could not load %1:\n%2").arg(path, error));
+                continue;
+            }
+            project_->setParFilePath(path);
+            auto* params = paramEditor_->parameterSet();
+            gridViewer_->setParameterSet(params, QFileInfo(path).fileName());
+            simRunner_->setParameterSet(params);
+            simRunner_->setInputPaths(project_->parFilePath(), project_->bathymetryPath());
+            if (project_->gridDataset()->isLoaded()) gridViewer_->scene()->rebuildRaster();
+        }
+    }
+}
+
+void MainWindow::placeTreeMapObject(const QString& targetId, const bool gauge)
+{
+    if (treeMapPlacement_) {
+        delete treeMapPlacement_.data();
+        treeMapPlacement_.clear();
+    }
+    WorkspaceMapTools* tools = activeViewer()->mapTools();
+    if (gauge) tools->startGaugePlacement();
+    else tools->startAnnotationPlacement();
+    if (!tools->toolActive()) return;
+
+    // The existing map tools create the shared layer on the first successful click.
+    // Leaving the tool (including Esc) releases this placement after its current event.
+    auto* placement = new QObject(tools);
+    treeMapPlacement_ = placement;
+    const QString id = gauge ? QStringLiteral("gauges") : QStringLiteral("annotations");
+    const auto project = project_;
+    const qsizetype previousCount = gauge ? project->document().gauges().size() : project->document().annotations().size();
+    const auto move = [this, project, targetId, id, gauge, previousCount, placement] {
+        placement->deleteLater();
+        const qsizetype count = gauge ? project->document().gauges().size() : project->document().annotations().size();
+        if (project_ != project || count <= previousCount) return;
+        QString error;
+        if (!project->moveObjects({id}, targetId, &error)) statusBar()->showMessage(error, 15000);
+    };
+    if (gauge) connect(tools, &WorkspaceMapTools::gaugePlaced, placement, move);
+    else connect(tools, &WorkspaceMapTools::annotationsChanged, placement, move);
+    connect(tools, &WorkspaceMapTools::toolStateChanged, placement, [tools, placement] {
+        if (!tools->toolActive()) placement->deleteLater();
+    });
 }
 
 void MainWindow::restoreRunInputs(const QString& par, const QString& bath)

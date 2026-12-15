@@ -8,6 +8,7 @@
 #include <QPolygonF>
 #include <optional>
 
+class QDoubleSpinBox;
 class QLabel;
 class QToolButton;
 class GridDataset;
@@ -21,7 +22,14 @@ public:
     explicit CoastHistogramTool(QWidget* parent = nullptr);
 
     void setGridDataset(GridDataset* grid);
+    // The isobath that separates the coast from the sea: cells shallower than
+    // this are land. setMinDepth gives the default (the calculation's minimum
+    // depth); a value typed into the panel (setIsobath) wins over it until the
+    // user types the default back.
     void setMinDepth(double d);
+    void setIsobath(double depth);
+    double isobath() const { return minDepth_; }
+    bool isobathOverridden() const { return minDepth_ != parameterDepth_; }
     void setResultContext(const QString& label, const QString& units, bool supported);
     QString resultContext() const { return resultContext_; }
     void setAnalysisContext(const AnalysisContext& context);
@@ -32,8 +40,25 @@ public:
         int column = 0;
         int componentId = 0;
         double value = 0.0;
+        // Along the coast from the start of its stretch (km, or grid cells
+        // when the reference has no metric distance: see distanceInKm).
+        double distance = 0.0;
     };
     QVector<DisplayedSample> displayedSamples() const;
+    // Where each stretch of coast starts and ends (scene coordinates) and its
+    // length: the marks on the map that the X axis counts from.
+    struct CoastEnd {
+        int componentId = 0;
+        QPointF start;
+        QPointF end;
+        double length = 0.0;
+    };
+    QVector<CoastEnd> coastEnds() const;
+    bool distanceInKm() const { return distanceInKm_; }
+    QString distanceText(double distance) const;
+    // Every stretch is walked from its other end.
+    void setReversed(bool reversed);
+    bool reversed() const { return reversed_; }
     QVector<AnalysisCurve> exportCurves() const;
     bool exportCsv(const QString& path, QString* error = nullptr) const;
     bool exportGraph(const QString& path, QString* error = nullptr) const;
@@ -72,12 +97,19 @@ signals:
     void showCoastlineChanged(bool visible);
     void coastlineLabelsReady(const QMap<int, QPointF>& labels);
     void outlineChanged();
+    // The stretches were walked anew (their ends moved).
+    void coastEndsChanged();
+    // The bar under the pointer (valid = false: none), its cell centre in
+    // scene coordinates and a description.
+    void sampleHovered(bool valid, const QPointF& scenePoint, const QString& text);
 
 private slots:
     void onShowCoastlineToggled(bool state);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
 
@@ -87,17 +119,29 @@ private:
         double etaMax;
         int componentId = -1;
         bool isSeparator = false;
+        double distance = 0.0;
     };
 
     std::vector<CoastNode> findCoastNodes();
     std::vector<CoastNode> orderCoastNodes(const std::vector<CoastNode> &nodes);
     void updateInfoLabel();
     void chooseExport(const QString& format);
+    void setHovered(int index);
+    void applyIsobath(double depth);
+    void updateIsobathTip();
 
     int droppedComponentCount_ = 0;
     int displayedNodeCount_ = 0;
     double coastLengthCells_ = 0.0;
     std::optional<double> coastLengthKm_;
+    bool distanceInKm_ = false;
+    bool reversed_ = false;
+    int hoveredIndex_ = -1;
+    QRectF chartRect_;
+    double barWidth_ = 0.0;
+    QToolButton* reverseButton_ = nullptr;
+    QDoubleSpinBox* isobathSpin_ = nullptr;
+    double parameterDepth_ = 7.0;
     QString horizontalCrs_;
     bool spherical_ = false;
     std::optional<bool> dockVisible_;

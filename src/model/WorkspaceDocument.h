@@ -48,6 +48,7 @@ bool IsHybrid(const QString& role);
 
 struct WorkspaceLayerData
 {
+    static constexpr QLatin1StringView ObjectFolderMarker{"object-folder:"};
     QString id;
     QString parentId;
     WorkspaceLayerKind kind = WorkspaceLayerKind::Group;
@@ -55,6 +56,12 @@ struct WorkspaceLayerData
     QString sourcePath;
     QString datasetId;
     std::optional<WorkspaceSourceBinding> rasterSource;
+
+    bool isObjectFolder() const
+    {
+        return kind == WorkspaceLayerKind::Group && id.startsWith(QLatin1String("object-folder-")) &&
+            datasetId.startsWith(ObjectFolderMarker);
+    }
 };
 
 struct WorkspaceLayerState

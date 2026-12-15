@@ -78,6 +78,7 @@ ProjectNodeKind KindOf(const WorkspaceLayerData& layer, const WorkspaceDocument&
     case WorkspaceLayerKind::MapOverlay:
         return MapOverlayRole::IsHybrid(layer.datasetId) ? ProjectNodeKind::HybridPart : ProjectNodeKind::DerivedOverlay;
     case WorkspaceLayerKind::Group:
+        if (ProjectNode::FolderType(layer) != ProjectObjectType::None) return ProjectNodeKind::Folder;
         if (HasChild(document, layer.id, WorkspaceLayerKind::MapOverlay)) return ProjectNodeKind::HybridOverlay;
         if (HasChild(document, layer.id, WorkspaceLayerKind::ResultField) ||
             HasChild(document, layer.id, WorkspaceLayerKind::TimeFrame)) return ProjectNodeKind::ResultPackage;
@@ -86,27 +87,22 @@ ProjectNodeKind KindOf(const WorkspaceLayerData& layer, const WorkspaceDocument&
     return ProjectNodeKind::Group;
 }
 
-// Where a top-level object goes: terrain first, results and overlays last.
-int Rank(const ProjectNodeKind kind)
+constexpr QLatin1StringView TypeRootPrefix("@objects/");
+constexpr struct { ProjectObjectType type; const char* key; const char* name; } Types[] = {
+    {ProjectObjectType::Terrain, "terrain", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Terrain (bathymetry)")},
+    {ProjectObjectType::Parameters, "parameters", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Calculation parameters")},
+    {ProjectObjectType::Results, "results", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Calculation results")},
+    {ProjectObjectType::Hybrid, "hybrid", QT_TRANSLATE_NOOP("ObjectTreeWidget", "MC/DG layers")},
+    {ProjectObjectType::Gauges, "gauges", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Gauges")},
+    {ProjectObjectType::Labels, "labels", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Labels")},
+    {ProjectObjectType::Buildings, "buildings", QT_TRANSLATE_NOOP("ObjectTreeWidget", "Buildings")},
+};
+
+ProjectObjectType TypeForKey(const QStringView key)
 {
-    switch (kind) {
-    case ProjectNodeKind::Terrain: return 0;
-    case ProjectNodeKind::InputRaster: return 1;
-    case ProjectNodeKind::Parameters: return 2;
-    case ProjectNodeKind::Gauges: return 3;
-    case ProjectNodeKind::Labels: return 4;
-    case ProjectNodeKind::Structures: return 5;
-    case ProjectNodeKind::ResultField:
-    case ProjectNodeKind::TimeFrame:
-    case ProjectNodeKind::ResultPackage:
-    case ProjectNodeKind::Group: return 6;
-    case ProjectNodeKind::HybridOverlay: return 7;
-    case ProjectNodeKind::HybridPart:
-    case ProjectNodeKind::DerivedOverlay: return 8;
-    case ProjectNodeKind::ModelFolder:
-    case ProjectNodeKind::ModelObject: return 10;
-    }
-    return 9;
+    for (const auto& entry : Types)
+        if (key == QLatin1String(entry.key)) return entry.type;
+    return ProjectObjectType::None;
 }
 
 QString ProjectKey(const Project& project)
@@ -117,6 +113,66 @@ QString ProjectKey(const Project& project)
 }
 
 } // namespace
+
+QString ProjectNode::TypeRootId(const ProjectObjectType type)
+{
+    for (const auto& entry : Types)
+        if (entry.type == type) return QString(TypeRootPrefix).append(QLatin1String(entry.key));
+    return {};
+}
+
+QString ProjectNode::FolderDatasetId(const ProjectObjectType type)
+{
+    for (const auto& entry : Types)
+        if (entry.type == type) return QString(WorkspaceLayerData::ObjectFolderMarker).append(QLatin1String(entry.key));
+    return {};
+}
+
+ProjectObjectType ProjectNode::FolderType(const WorkspaceLayerData& layer)
+{
+    // Schema 7 already stores a dataset identity for each layer. For an
+    // organisational group it identifies its type, including when empty.
+    return layer.isObjectFolder()
+        ? TypeForKey(QStringView(layer.datasetId).sliced(WorkspaceLayerData::ObjectFolderMarker.size()))
+        : ProjectObjectType::None;
+}
+
+ProjectObjectType ProjectNode::ContainerType(const WorkspaceDocument& document, const QString& id)
+{
+    if (id.startsWith(TypeRootPrefix)) return TypeForKey(QStringView(id).sliced(TypeRootPrefix.size()));
+    const auto* layer = document.layer(id);
+    return layer ? FolderType(*layer) : ProjectObjectType::None;
+}
+
+ProjectObjectType ProjectNode::ObjectType(const WorkspaceLayerData& layer, const WorkspaceDocument& document)
+{
+    switch (KindOf(layer, document)) {
+    case ProjectNodeKind::Terrain:
+    case ProjectNodeKind::InputRaster: return ProjectObjectType::Terrain;
+    case ProjectNodeKind::Parameters: return ProjectObjectType::Parameters;
+    case ProjectNodeKind::Gauges: return ProjectObjectType::Gauges;
+    case ProjectNodeKind::Labels: return ProjectObjectType::Labels;
+    case ProjectNodeKind::Structures: return ProjectObjectType::Buildings;
+    case ProjectNodeKind::ResultPackage:
+    case ProjectNodeKind::ResultField:
+    case ProjectNodeKind::TimeFrame:
+    case ProjectNodeKind::Group: return ProjectObjectType::Results;
+    case ProjectNodeKind::HybridOverlay:
+    case ProjectNodeKind::HybridPart: return ProjectObjectType::Hybrid;
+    case ProjectNodeKind::DerivedOverlay:
+        return layer.datasetId == MapOverlayRole::Shoreline ? ProjectObjectType::Terrain : ProjectObjectType::Parameters;
+    case ProjectNodeKind::Folder: return FolderType(layer);
+    default: return ProjectObjectType::None;
+    }
+}
+
+bool ProjectNode::CanMove(const WorkspaceLayerData& layer, const WorkspaceDocument& document)
+{
+    const auto kind = KindOf(layer, document);
+    if (kind == ProjectNodeKind::Folder || kind == ProjectNodeKind::DerivedOverlay || kind == ProjectNodeKind::HybridPart)
+        return false;
+    return layer.parentId.isEmpty() || ContainerType(document, layer.parentId) != ProjectObjectType::None;
+}
 
 QString ProjectNode::DisplayName(const WorkspaceLayerData& layer)
 {
@@ -180,7 +236,15 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         for (const WorkspaceLayerState& state : view->layers) visible.insert(state.layerId, state.visible);
 
     QVector<ProjectNode> nodes;
-    QHash<QString, qsizetype> index;
+    QHash<QString, ProjectObjectType> types;
+    for (const auto& entry : Types) {
+        ProjectNode root;
+        root.id = TypeRootId(entry.type);
+        root.name = Tr(entry.name);
+        root.kind = ProjectNodeKind::TypeRoot;
+        root.type = entry.type;
+        nodes.push_back(root);
+    }
     QString terrain, parameters;
     for (const WorkspaceLayerData& layer : document.layers()) {
         ProjectNode node;
@@ -189,20 +253,21 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         node.name = DisplayName(layer);
         node.sourcePath = layer.sourcePath;
         node.kind = KindOf(layer, document);
+        node.type = ObjectType(layer, document);
         node.visible = visible.value(layer.id);
-        node.drawable = node.kind != ProjectNodeKind::Parameters;
+        node.drawable = node.kind != ProjectNodeKind::Parameters && node.kind != ProjectNodeKind::Folder;
         node.readOnly = node.isResult() || node.kind == ProjectNodeKind::DerivedOverlay ||
             node.kind == ProjectNodeKind::HybridPart || node.kind == ProjectNodeKind::HybridOverlay ||
             node.kind == ProjectNodeKind::ResultPackage;
         // Result packages, MC/DG overlays and fields outside a package can be removed;
         // terrain, parameters and their overlays are replaced through the File menu.
-        node.removable = layer.parentId.isEmpty() &&
+        node.removable = CanMove(layer, document) &&
             (layer.kind == WorkspaceLayerKind::Group || node.isResult());
         node.active = view && view->resultSelection.layerId == layer.id;
         if (node.kind == ProjectNodeKind::Terrain) node.unit = QStringLiteral("m");
         if (node.kind == ProjectNodeKind::Terrain && terrain.isEmpty()) terrain = layer.id;
         if (node.kind == ProjectNodeKind::Parameters && parameters.isEmpty()) parameters = layer.id;
-        index.insert(node.id, nodes.size());
+        types.insert(node.id, node.type);
         nodes.push_back(node);
     }
     // Derived overlays are shown under the object they come from.
@@ -211,9 +276,11 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         const WorkspaceLayerData* layer = document.layer(node.id);
         node.parentId = layer && layer->datasetId == MapOverlayRole::Shoreline ? terrain : parameters;
     }
-    // A parent that is not there: the node goes to the top.
-    for (ProjectNode& node : nodes)
-        if (!node.parentId.isEmpty() && !index.contains(node.parentId)) node.parentId.clear();
+    for (ProjectNode& node : nodes) {
+        if (node.kind == ProjectNodeKind::TypeRoot) continue;
+        if (node.parentId.isEmpty() || types.value(node.parentId) != node.type)
+            node.parentId = TypeRootId(node.type);
+    }
 
     // The model: edited in the Properties panel, drawn by its own tools.
     ProjectNode model;
@@ -237,16 +304,13 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
         nodes.push_back(node);
     }
 
-    // Tree order: top-level objects by rank (stable), each followed by its subtree.
+    // The fixed roots are already in order. Within each root retain document order.
     QHash<QString, QVector<const ProjectNode*>> children;
     QVector<const ProjectNode*> top;
     for (const ProjectNode& node : nodes) {
         if (node.parentId.isEmpty()) top.push_back(&node);
         else children[node.parentId].push_back(&node);
     }
-    std::stable_sort(top.begin(), top.end(), [](const ProjectNode* left, const ProjectNode* right) {
-        return Rank(left->kind) < Rank(right->kind);
-    });
     QVector<ProjectNode> ordered;
     ordered.reserve(nodes.size());
     std::function<void(const ProjectNode*, const QString&)> visit = [&](const ProjectNode* node, const QString& path) {
@@ -260,14 +324,24 @@ QVector<ProjectNode> ProjectNode::Collect(const Project& project, const QString&
     return ordered;
 }
 
-QMimeData* ProjectNodeMime::Encode(const Project& project, const QStringList& nodeIds)
+static QByteArray EncodeNodes(const Project& project, const QStringList& nodeIds)
 {
     QJsonObject root;
     root.insert(QStringLiteral("project"), ProjectKey(project));
     root.insert(QStringLiteral("nodes"), QJsonArray::fromStringList(nodeIds));
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+QMimeData* ProjectNodeMime::Encode(const Project& project, const QStringList& nodeIds)
+{
     auto* data = new QMimeData;
-    data->setData(Type, QJsonDocument(root).toJson(QJsonDocument::Compact));
+    data->setData(Type, EncodeNodes(project, nodeIds));
     return data;
+}
+
+void ProjectNodeMime::AddTreeNodes(QMimeData& data, const Project& project, const QStringList& nodeIds)
+{
+    data.setData(TreeType, EncodeNodes(project, nodeIds));
 }
 
 bool ProjectNodeMime::Has(const QMimeData* data)
@@ -275,13 +349,22 @@ bool ProjectNodeMime::Has(const QMimeData* data)
     return data && data->hasFormat(Type);
 }
 
-QStringList ProjectNodeMime::Decode(const QMimeData* data, const Project& project)
+static QStringList DecodeNodes(const QByteArray& data, const Project& project)
 {
-    if (!Has(data)) return {};
-    const QJsonObject root = QJsonDocument::fromJson(data->data(Type)).object();
+    const QJsonObject root = QJsonDocument::fromJson(data).object();
     if (root.value(QStringLiteral("project")).toString() != ProjectKey(project)) return {};
     QStringList ids;
     for (const QJsonValue& value : root.value(QStringLiteral("nodes")).toArray())
         if (value.isString() && !value.toString().isEmpty()) ids.push_back(value.toString());
     return ids;
+}
+
+QStringList ProjectNodeMime::Decode(const QMimeData* data, const Project& project)
+{
+    return Has(data) ? DecodeNodes(data->data(Type), project) : QStringList{};
+}
+
+QStringList ProjectNodeMime::DecodeTreeNodes(const QMimeData* data, const Project& project)
+{
+    return data && data->hasFormat(TreeType) ? DecodeNodes(data->data(TreeType), project) : Decode(data, project);
 }
