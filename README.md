@@ -9,15 +9,12 @@ through the public plugin API.
 
 ## UI roadmap and code map
 
-The active goal is **production readiness across every UI roadmap item**.
-P1 and P2 describe implementation order; they are required work, not exclusions
-created by a smaller release profile. Current status: **IN_PROGRESS / NOT READY**.
-[UI_ROADMAP.md](docs/UI_ROADMAP.md) owns the complete module backlog;
-[UI_CODE_MAP.md](docs/UI_CODE_MAP.md) maps it to source and tests.
-[PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) is the single measured
-status/history table. Failed, running, historical and admitted records stay
-distinct; earlier bounded passes do not certify current code or close later work.
-[RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md) defines the remaining gates.
+[UI_ROADMAP.md](docs/UI_ROADMAP.md) is the plan: what works, what remains and
+what waits for a release or for external work.
+[UI_CODE_MAP.md](docs/UI_CODE_MAP.md) maps the modules to source and tests.
+[PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) holds the current test,
+installer and CI status. [RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md)
+describes the release checks.
 
 Implemented capabilities cover shared projects and model drafts; ASC/Z/HDF5
 source interpretation and metadata inspection; bounded original-source inspect/
@@ -589,8 +586,8 @@ matches the opened terrain, with no result/overlay presentation. The map display
 both authoring footprints and the shared
 `PreparedBuildingGeometry` cell/face preview for the displayed terrain grid;
 the final solver request is prepared independently and must match its root and
-catalogue bindings to share the same geometry. Measured history of these bounded interactions is retained centrally in
-[PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md#measured-status-and-history). See
+catalogue bindings to share the same geometry. Measured history of these bounded interactions is in the
+pre-2026-12-28 git history of [PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md). See
 [the detailed map workflow](docs/BUILDING_WORKFLOW.md#31-редактирование-на-terrain-карте).
 After opening a saved draft, explicitly verify its saved prepared domain before
 creating a calculation scenario; merely restoring a project does not start work.
@@ -604,7 +601,8 @@ path with both rigid-cell and object-load capabilities. Legacy CLI launches
 with buildings remain blocked. The optional physical provider computes
 `hydrostatic_exterior_pressure_v1` on sealed exterior vertical faces and returns
 forces/moments; dynamic impact, buoyancy, structural capacity and RF compliance
-remain outside that method. Measured history is retained in the readiness matrix. Follow
+remain outside that method. Earlier measured history is in the git history of
+docs/PRODUCTION_READINESS.md. Follow
 [the building workflow](docs/BUILDING_WORKFLOW.md) and
 [the buildings/RF roadmap](docs/UI_BUILDINGS_RF.md).
 

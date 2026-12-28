@@ -1206,8 +1206,9 @@ Linux/macOS, maximum-size stress и научный гейт P1 — **NOT EXECUTE
 ## 14. Полная готовность UI к эксплуатации — 2026-10-29
 
 Статус: **IN PROGRESS**. Пользователь поставил цель довести UI до production
-по всем пунктам. Матрица требований и текущий план:
-`docs/PRODUCTION_READINESS.md`. Закрытие L1–L7, HDF5 или отдельного CTest-прогона
+по всем пунктам. Матрица требований того времени — прежняя редакция
+`docs/PRODUCTION_READINESS.md` в истории git до 28.12.2026; текущий план —
+`docs/UI_ROADMAP.md`. Закрытие L1–L7, HDF5 или отдельного CTest-прогона
 не заменяет общую приёмку Q0–Q6. На первом шаге повторно проверяются текущие
 рабочие сценарии DLL и самостоятельная поставка UI без обязательного CLI.
 
@@ -1231,7 +1232,8 @@ ZIP/SBOM/provenance/SDK/Qt configuration — 24 fixtures PASS. CI обновлё
 фиксированный Qt с документацией и сохранение package evidence; GitHub run
 этими локальными проверками не доказан.
 
-Подробности и оставшиеся требования: `docs/PRODUCTION_READINESS.md`.
+Подробности и оставшиеся требования того времени: прежняя редакция
+`docs/PRODUCTION_READINESS.md` в истории git; текущий план — `docs/UI_ROADMAP.md`.
 Свидетельства: `out/production-2026-10-29/`. Остаются открытыми долговечная
 история DLL, typed observations и native geometry/result ports, сопоставление
 DLL-пакетов, realistic resource/lifetime проверка, чистая установка/upgrade и

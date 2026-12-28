@@ -10,12 +10,9 @@ checkout. Установленный UI содержит root README, 15 свя�
 guide/SDK links работают относительно пакета (SDK находится в
 `share/TsunamiSimUI/solver-sdk`), но исходные деревья в пакет не входят.
 
-Активная цель — production по всем пунктам M0–M7, включая P1/P2.
-Общий статус **IN_PROGRESS / NOT READY**. Эта карта описывает существующий
-код и отсутствующие модули, а не повторяет результаты прогонов.
-Единственная [measured matrix](PRODUCTION_READINESS.md#measured-status-and-history)
-хранит актуальные CI/resource/installer статусы и прошлые snapshot.
-[Полный roadmap](UI_ROADMAP.md) и [приёмка](RELEASE_ACCEPTANCE.md) обязательны.
+Эта карта описывает существующий код, а не результаты прогонов. Что работает
+и что осталось — в [плане](UI_ROADMAP.md), текущие результаты тестов,
+установки и CI — в [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md#measured-status-and-history).
 
 Прямое source-cell редактирование root/child ROI уже реализовано:
 DomainMapTools/DomainMapController → Project::setDomainPreparationDraft → один
@@ -145,7 +142,8 @@ SDK v3 source example — искусственный conformance signal, не in
 Закрытие с Save и отмена закрытия с невалидным текстом:
 [ModelDraftProjectWorkflowTests.cpp:337](../tests/ModelDraftProjectWorkflowTests.cpp#L337),
 [ModelDraftProjectWorkflowTests.cpp:367](../tests/ModelDraftProjectWorkflowTests.cpp#L367).
-Измеренная история P0 и последующих изменений — в центральной readiness matrix.
+Измеренная история P0 и последующих изменений — в истории git
+PRODUCTION_READINESS.md до 28.12.2026.
 
 ## 3. M1 — загрузка данных
 
@@ -400,12 +398,13 @@ polynomial sampling. Совпадение checksum подтверждает це
 
 Наличие harness или contract-теста не доказывает, что все шесть MSI-транзакций
 уже выполнены. Актуальную границу evidence смотреть в
-[roadmap, M6](UI_ROADMAP.md#8-m6--проверки-ci-и-поставка) и
+[плане, «Поставка и проверки»](UI_ROADMAP.md#4-поставка-и-проверки) и
 [RELEASE_ACCEPTANCE.md](RELEASE_ACCEPTANCE.md).
 
 Оба resource07 профиля завершены и независимо подтверждены для frozen snapshot.
 Их runtime/source предшествуют текущим M1/dispatcher followups; это не full
-current CI. Числа, identities и negative controls — только в central readiness.
+current CI. Числа, identities и negative controls — в истории git
+PRODUCTION_READINESS.md до 28.12.2026.
 Focused14 mutable-doc scope не распространяется на full CI: все пять guides
 должны быть frozen/captured до и после полного текущего CI. CI14 прошёл для
 прежнего package; current schema6 требует отдельного полного clean CI.
@@ -482,5 +481,6 @@ Focused14 mutable-doc scope не распространяется на full CI: 
 | M5.6/M7.6 | Engineering check layer/report — OPEN | BuildingResultMap/BuildingLoadPanel already display immutable footprint/load samples. Add check statuses, cases/combinations, profile/norm/provider/manifests/assumptions report; graph/map alone does not close engineering workflow. |
 | M6.5/M6.6 | Version admission реализован, actual higher-version/downgrade OPEN | [ReleaseVersion.cmake:1](../cmake/ReleaseVersion.cmake#L1), [ReleaseVersionTests.cmake](../tests/ReleaseVersionTests.cmake), [Invoke-WindowsCi.ps1:118](../scripts/Invoke-WindowsCi.ps1#L118), [main.cpp:197](../src/main.cpp#L197), [Verify-PortableRelease.ps1:119](../scripts/Verify-PortableRelease.ps1#L119): canonical version/cache/metadata/app token guards. Existing same-version harness ещё не доказывает actual0.1.1package или higher-version lifecycle. |
 
-Полный M6 backlog и все внешние gates — в roadmap; терминальные измерения
-и provenance относятся только к центральной readiness matrix.
+Текущий план поставки — в [UI_ROADMAP.md](UI_ROADMAP.md), текущие результаты —
+в [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md). Прежние подробные измерения —
+в истории git этого файла до 28.12.2026.

@@ -1,7 +1,8 @@
 # Project data storage
 
 S1–S5 and H1–H6 were verified in the Windows UI scope on 2026-10-28.
-Later R4 lifetime/resource records are tracked in `PRODUCTION_READINESS.md`.
+Later R4 lifetime/resource records were kept in `PRODUCTION_READINESS.md` until
+2026-12-28 and remain in its git history.
 The M1.1/M2.1 shared-raster increment is verified: 72/72 CTest, with reports and
 hashes under `out/m1-raster-2026-11-06/`. Earlier storage/P0 counts below apply
 to their recorded snapshots.

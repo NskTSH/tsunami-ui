@@ -44,7 +44,7 @@ models and workers retain explicit leases. Last-owner cleanup and dead-owner
 recovery operate through the trusted private-cache registry. Durable project,
 scenario and CLI references are copied to permanent owned assets before
 publication. See `PROJECT_STORAGE.md` for ownership and quota details and
-`PRODUCTION_READINESS.md` for current R4 verification status.
+`PRODUCTION_READINESS.md` for the current test status.
 
 Waiting for HDF5 serialization is cancellable. Each bounded write/extraction
 rechecks the physical disk reserve, including the final publication copy.

@@ -1,16 +1,11 @@
 # Full UI production acceptance
 
-Updated **2026-11-07**. The active goal covers **all UI roadmap items**, including
-P1/P2. Overall acceptance is OPEN. Windows x64 standalone UI is the current
-delivery target, not permission to omit GIS/out-of-core, geometry interchange,
-native analysis, child outputs, provider contracts or engineering UI.
-
-[UI_ROADMAP.md](UI_ROADMAP.md) defines the required backlog.
-[UI_CODE_MAP.md](UI_CODE_MAP.md) maps implementation and tests.
-[PRODUCTION_READINESS.md](PRODUCTION_READINESS.md#measured-status-and-history)
-is the single measured-result/history table. This document defines procedures;
-it does not duplicate transient counts or convert preparation/identity/boot
-records into product installation.
+Procedures for checking a release of the Windows x64 UI. What remains to be
+done is in [UI_ROADMAP.md](UI_ROADMAP.md); the current test, installer and CI
+status is in [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md#measured-status-and-history).
+[UI_CODE_MAP.md](UI_CODE_MAP.md) maps implementation and tests. A prepared or
+booted virtual machine is not an installation check: only an executed install
+counts.
 
 ## Responsibility and supported architecture
 
@@ -93,7 +88,8 @@ rendering is tested; later native numeric-width/layout and queue coordinator
 changes still need their own acceptance. Focused14 Queue/Dispatcher and the terminal broader runtime subset now passed.
 Those scopes do not admit the full CI, package or delivery lifecycle. Cross-resolution/time-policy comparison
 and numerical provider checkpoint/resume remain open.
-Current receipts and limits are recorded only in the readiness matrix.
+Earlier receipts and limits are in the pre-2026-12-28 git history of
+PRODUCTION_READINESS.md.
 
 Structural interchange must preserve object/case IDs, schema/method/provider
 versions, units/axes/reference points, time policy, input/asset/manifests SHA and
@@ -167,7 +163,8 @@ Do not edit MSI identity/provenance to manufacture a higher-version claim.
 [UPDATE_POLICY.md](UPDATE_POLICY.md) describes current policy and its historical
 execution limits; update it when new real version-scoped proof exists.
 A read-only identity or successfully collected postmortem cannot be re-labelled
-as executed MSI steps. The failed installer07 attempts are retained centrally;
+as executed MSI steps. The failed installer07 attempts are in the pre-2026-12-28
+git history of PRODUCTION_READINESS.md;
 native08 proved the canonical native-path cleanup correction on the real target,
 but the full sequence failed at fixture creation/verification timeout. New trace/
 partial-stream guards are instrumentation, not a completed retry. Preserve child
@@ -185,14 +182,16 @@ Recovery11 later completed the full same-version six-transaction cycle for
 frozen CI14, with actual native endings, traces, MSI logs and preserved old
 evidence. Its historical package scope must remain explicit. Task10's earlier
 root-parent archive failure and native08 failure remain FAILED. The result does
-not qualify current schema6 UI, higher-version upgrade or downgrade. Read the
-central measured table for the immutable report and independent audit status.
+not qualify the current UI (workspace schema 8), higher-version upgrade or
+downgrade. The immutable report and independent audit status are in the
+pre-2026-12-28 git history of [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md).
 ## G4: resources, recovery and controlled artifacts
 
 Both frozen snapshot07 resource profiles have independent completed admission
 with unchanged budgets. That result does not admit later M1/dispatcher changes,
 current full CI or the remaining UI backlog; affected source paths need their
-own checks. The central readiness table owns the combined receipt and metrics.
+own checks. The combined receipt and metrics are in the pre-2026-12-28 git
+history of PRODUCTION_READINESS.md.
 
 Run nominal and large complete cases, real low-disk admission/failure, cancel,
 slow-storage/flush/lease diagnostics and corruption/relocation controls against
@@ -203,8 +202,8 @@ success does not override a failed required cleanup.
 The user-authorized generated-file cleanup completed through the safer guarded
 variant after earlier rejected attempts; independent audits and the consolidated
 receipt record actual execution and preservation. Exact CI03 ZIP retention has
-separate correction evidence; it does not admit CI03 or a release. Use the central
-measured table, and require actual action receipts rather than planned byte totals. Preserve WIP, source,
+separate correction evidence; it does not admit CI03 or a release. Require actual
+action receipts rather than planned byte totals. Preserve WIP, source,
 current runtimes/proof and user projects; no broad recursive cleanup of the repo.
 
 ## G5: human pilot and release admission
@@ -221,7 +220,7 @@ publishing, Git commits/tags/pushes and messages to others are not implied by
 local implementation or verification. Overall production acceptance remains
 OPEN while any required UI feature or gate is unfulfilled.
 
-Historical results and failed attempts are retained in the central
-[measured matrix](PRODUCTION_READINESS.md#measured-status-and-history), with
-earlier detailed tooling context in the internal CI checkpoint of 2026-11-05
-(kept outside the public repository).
+Earlier archived evidence through 2026-11-07 is in the git history of
+[PRODUCTION_READINESS.md](PRODUCTION_READINESS.md), with earlier detailed
+tooling context in the internal CI checkpoint of 2026-11-05 (kept outside the
+public repository).
